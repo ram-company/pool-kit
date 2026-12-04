@@ -21,7 +21,7 @@ Add on-device photo search to this app with PoolKit. First read https://docs.poo
 ## 1. Add the package
 
 ```swift
-.package(url: "https://github.com/ram-company/pool-kit", exact: "0.4.0")
+.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.4.1"))
 ```
 
 In a Swift package of your own, the whole manifest reads:
@@ -34,7 +34,7 @@ let package = Package(
     name: "MyApp",
     platforms: [.iOS(.v18), .macOS(.v15), .visionOS(.v2)],
     dependencies: [
-        .package(url: "https://github.com/ram-company/pool-kit", exact: "0.4.0"),
+        .package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.4.1")),
     ],
     targets: [
         .target(name: "MyApp", dependencies: [.product(name: "PoolKit", package: "pool-kit")]),
@@ -42,7 +42,7 @@ let package = Package(
 )
 ```
 
-PoolKit's releases are tagged 0.x versions, and a 0.x release may change the API, so pin the exact version you build against with `exact:`; the [changelog](https://docs.pool.day/versions) lists what each one changed. Add the `PoolKit` product to your app's target. A guide that imports another module, such as `PoolPhotoLibrary`, names the product to add with it.
+PoolKit's releases are tagged 0.x versions. A patch release (0.4.x) never changes the API, and a breaking change always raises the minor version, so pin with `.upToNextMinor(from:)`; the [changelog](https://docs.pool.day/versions) lists what each one changed. Add the `PoolKit` product to your app's target. A guide that imports another module, such as `PoolPhotoLibrary`, names the product to add with it.
 
 The first build asks you to trust three Swift macros that arrive through a dependency, SQLiteData: `PerceptionMacros`, `StructuredQueriesMacros` and `StructuredQueriesSQLiteMacros`. Xcode shows a "Trust & Enable" prompt for each. On a build machine nobody can answer the prompts, so pass `-skipMacroValidation` to `xcodebuild` there.
 

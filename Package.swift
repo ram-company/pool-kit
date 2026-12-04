@@ -2,17 +2,13 @@
 
 import PackageDescription
 
-/// Set when these modules are built as binaries: stable interfaces, so a newer compiler still reads them.
-let binaryInterfaces: [SwiftSetting] = Context.environment["POOL_BINARY_INTERFACES"] == nil
-    ? [] : [.unsafeFlags(["-enable-library-evolution", "-emit-module-interface"])]
-
 /// The engine's settings, the same in every host: the Pool app builds the engine from this package.
 let engineSwiftSettings: [SwiftSetting] = [
     .swiftLanguageMode(.v6),
     .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
     .enableUpcomingFeature("InferIsolatedConformances"),
     .enableUpcomingFeature("InternalImportsByDefault"),
-] + binaryInterfaces
+]
 
 /// Every target but the engine: the settings the `pool` command-line tool's targets use.
 let strict: [SwiftSetting] = [
@@ -25,7 +21,7 @@ let strict: [SwiftSetting] = [
     .enableUpcomingFeature("MemberImportVisibility"),
     .treatWarning("ExplicitSendable", as: .error),
     .treatWarning("UnusedImportAccess", as: .error),
-] + binaryInterfaces
+]
 
 let package = Package(
     name: "PoolKit",
