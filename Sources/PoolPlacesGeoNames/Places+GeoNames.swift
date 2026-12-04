@@ -12,7 +12,7 @@ extension Places {
     /// One archive on a GitHub release: the GeoNames files, the outlines and their notice.
     public static let version = "2026.11"
     public static let megabytes = 47
-    static let archive = URL(string: "https://github.com/ram-company/pool-kit-binary/releases/download/places-\(version)/pool-places-\(version).tar.xz")!
+    static let archive = URL(string: "https://github.com/ram-company/pool-kit/releases/download/places-\(version)/pool-places-\(version).tar.xz")!
     static let archiveSHA256 = "409126b53a3e877e9aa2261746599f12425a6e1045d567ebbe1a0bd8aaec1036"
 
     public static let credit = "Place outlines © OpenStreetMap contributors (ODbL), via Overture Maps Foundation; includes geoBoundaries, Esri Community Maps and LINZ data (CC BY 4.0). Place names © GeoNames (CC BY 4.0)."

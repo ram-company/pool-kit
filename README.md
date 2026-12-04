@@ -77,10 +77,10 @@ Without `PHPhotoLibraryPreventAutomaticLimitedAccessAlert` set to `YES` in your 
 ## Install
 
 ```swift
-.package(url: "https://github.com/ram-company/pool-kit", branch: "main")
+.package(url: "https://github.com/ram-company/pool-kit", exact: "0.4.0")
 ```
 
-You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. The prebuilt tokenizer library has no Intel slice. Releases are tagged 0.x versions, and a 0.x release may change the API, so pin the exact version you build against; until the first tag, depend on `main`.
+You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. The prebuilt tokenizer library has no Intel slice. Releases are tagged 0.x versions, and a 0.x release may change the API, so pin the exact version you build against. The [changelog](https://docs.pool.day/versions) lists what each one changed.
 
 ## What's inside
 
