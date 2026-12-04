@@ -8,7 +8,8 @@ import Testing
 import UniformTypeIdentifiers
 
 /// Every picture, file and video the Photos source reads comes from its loader, asked as PhotoKit was asked before.
-struct ImageLoadingTests {
+// One test at a time: each stand-in here blocks a thread of Swift's cooperative pool, and a machine with few cores has few.
+@Suite(.serialized) struct ImageLoadingTests {
     static func record(_ id: String, width: Int = 400, height: Int = 300, kind: PhotoKind = .photo) -> PhotoRecord {
         PhotoRecord(
             id: id, source: PhotoLibrarySource.sourceID, contentSignature: "1", creationDate: nil, modificationDate: nil, location: nil,

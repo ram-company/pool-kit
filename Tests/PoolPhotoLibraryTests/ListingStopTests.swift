@@ -5,7 +5,8 @@ import Synchronization
 import Testing
 
 /// A listing whose caller is cancelled stops reading and gives no list.
-struct ListingStopTests {
+// One test at a time: each stand-in here blocks a thread of Swift's cooperative pool, and a machine with few cores has few.
+@Suite(.serialized) struct ListingStopTests {
     static let steps = 2_000
 
     final class Progress: Sendable {

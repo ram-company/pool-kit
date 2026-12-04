@@ -1,0 +1,110 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Pull requests from forks run this too: it reads the repository and needs no secret.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    # GitHub's Xcode 27 image has Xcode 27.2, the toolchain pool's releases are built with.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_27.2.app
+          swift --version
+
+      - name: Test
+        run: |
+          set -o pipefail
+          swift test --force-resolved-versions 2>&1 | tee "$RUNNER_TEMP/test.log"
+          # A run that tested nothing must fail.
+          grep -Eq "Test run with [1-9][0-9]* tests? in [0-9]+ suites? passed" "$RUNNER_TEMP/test.log"
+
+      - name: Check the privacy manifests name every required-reason API
+        run: .github/scripts/privacy-manifests.sh
+
+      - name: Check the third-party notices match the pins
+        run: |
+          set -euo pipefail
+          python3 Notices/notices.py . --check
+
+  # Beside the debug tests: Swift 6.4.2 miscompiled a typed catch in a task-group child under -O only.
+  release-test:
+    name: Test in release mode
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.2
+        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+
+      - name: Test in release mode
+        run: |
+          set -o pipefail
+          swift test -c release --force-resolved-versions 2>&1 | tee "$RUNNER_TEMP/test.log"
+          grep -Eq "Test run with [1-9][0-9]* tests? in [0-9]+ suites? passed" "$RUNNER_TEMP/test.log"
+
+  # The products ship in iOS and visionOS apps too; the tests above build them for macOS only.
+  devices:
+    name: Build for iOS and visionOS
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_27.2.app
+          xcodebuild -showsdks
+
+      - name: Build the products
+        run: |
+          set -euo pipefail
+          # Every library product: a new one is built without a change here.
+          schemes="$(swift package dump-package | python3 -c 'import json, sys; print(" ".join(p["name"] for p in json.load(sys.stdin)["products"] if "library" in p["type"]))')"
+          [ -n "$schemes" ]
+          for platform in iOS visionOS; do
+            for scheme in $schemes; do
+              # The engine's packages bring macros a fresh runner has never trusted.
+              xcodebuild -scheme "$scheme" -destination "generic/platform=$platform" -derivedDataPath "$RUNNER_TEMP/devices" -skipMacroValidation build -quiet
+            done
+          done
+
+      # A test with no availability mark is an app at the package's lowest OS versions: it builds only while what it
+      # calls works from there. `swift test` builds them for the lowest macOS; they run on the newest OS alone.
+      - name: Build the tests for the lowest iOS and visionOS
+        run: |
+          set -euo pipefail
+          echo "Lowest versions, from Package.swift: $(grep -oE '\.(iOS|macOS|visionOS)\(\.v[0-9_]+\)' Package.swift | tr '\n' ' ')"
+          for platform in iOS visionOS; do
+            xcodebuild build-for-testing -scheme PoolKit-Package -destination "generic/platform=$platform" -derivedDataPath "$RUNNER_TEMP/devices" -skipMacroValidation CODE_SIGNING_ALLOWED=NO -quiet
+          done
+
+      # The sample app takes the package from its own folder, as an app that adds PoolKit does.
+      - name: Build the sample app for iOS
+        working-directory: Examples/PhotoSearch
+        run: xcodebuild -project PhotoSearch.xcodeproj -scheme PhotoSearch -destination generic/platform=iOS -derivedDataPath "$RUNNER_TEMP/sample" -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet
