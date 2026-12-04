@@ -1,0 +1,337 @@
+internal import Accelerate
+import Foundation
+@_spi(PoolCLI) public import PoolModels
+@_spi(PoolCLI) public import PoolSearch
+import PoolSources
+
+/// Runs a `PhotoQuery` against an index: its filters and region boxes first, then exact region
+/// tests, then the model's scores over what is left.
+@_spi(PoolCLI) public struct Search<Failure: Error>: Sendable {
+    let index: any SearchIndex<Failure>
+    let people: any PeopleLookup<Failure>
+    let model: SearchModel
+    let backend: any EmbeddingBackend<Failure>
+    /// Whether an indexer holds the index's lock: while one does, a semantic search before the
+    /// first vector is not refused as never indexed.
+    let isIndexing: @Sendable () -> Bool
+
+    /// `backend` embeds text for `model`, the model the index's vectors come from.
+    public init(
+        index: any SearchIndex<Failure>, people: any PeopleLookup<Failure>, model: SearchModel, backend: any EmbeddingBackend<Failure>,
+        isIndexing: @escaping @Sendable () -> Bool,
+    ) {
+        self.index = index
+        self.people = people
+        self.model = model
+        self.backend = backend
+        self.isIndexing = isIndexing
+    }
+
+    public func results(for query: PhotoQuery) async throws(SearchError<Failure>) -> SearchResults {
+        let valid: PhotoQuery
+        do throws(QueryError) { valid = try query.validated() } catch { throw .invalidQuery(error) }
+        let query = try wrapped(people.resolving(index.settled(valid)))
+        let coverage = try wrapped(index.progress())
+        let partial = !coverage.isComplete
+        if query.hasSemanticPart, coverage.embedded == 0, coverage.total > 0, !isIndexing() {
+            throw .notIndexed(model: model.id)
+        }
+        if query.hasSemanticPart, partial, !query.allowPartial { throw .indexing(coverage) }
+
+        let target: [Float]?
+        if let ensemble = try await wrappedAsync(await Self.ensemble(query.texts, backend: backend)) {
+            target = ensemble
+        } else if let id = query.similarTo {
+            guard let vector = try wrapped(index.vector(for: id)) else {
+                throw try wrapped(index.records(ids: [id])).isEmpty ? .notFound(id) : .indexing(coverage)
+            }
+            target = Self.normalized(vector)
+        } else {
+            target = nil
+        }
+
+        var excluded = [[Float]]()
+        for text in query.excludedTexts { excluded.append(Self.normalized(try await wrappedAsync(await backend.embed(text: text)))) }
+        let hybrid = query.hybrid
+        let textRanks = hybrid ? try wrapped(index.wordRanks(for: query.texts, limit: Self.fusionDepth)) : [:]
+        let byScore = query.sort == .relevance && target != nil
+        // A video's score is its best frame's; frames are few thousand videos, so a map is cheap.
+        var bestFrame = [String: (score: Double, time: Double, excluded: Double)]()
+        if let target {
+            try wrapped(
+                index.scanFrames { id, time, vector in
+                    let value = Self.dot(target, vector)
+                    if value > (bestFrame[id]?.score ?? -.infinity) {
+                        bestFrame[id] = (value, time, excluded.reduce(-.infinity) { max($0, Self.dot($1, vector)) })
+                    }
+                })
+        }
+
+        /// Where a photo stands in this search; nil when a place, a region, the score floor or an
+        /// excluded text rules it out.
+        func standing(of id: String, at location: Coordinate?, vector: UnsafeBufferPointer<Float16>?) -> (score: Double?, area: AreaMatch?, moment: Duration?)? {
+            guard id != query.similarTo, query.containsPlace(id: id, location: location) else { return nil }
+            var area: AreaMatch?
+            if query.hasRegion {
+                guard let location else { return nil }
+                area = Self.nearestArea(query.areas, to: location)
+                if area == nil, !query.boxes.contains(where: { $0.contains(location) }) { return nil }
+            }
+            guard let target, let vector else { return (nil, area, nil) }
+            var value = Self.dot(target, vector), moment: Duration?
+            // An excluded text is compared with the picture the score came from: the frame, when one wins.
+            var against = -Double.infinity
+            if let frame = bestFrame[id], frame.score > value {
+                (value, moment, against) = (frame.score, Duration(seconds: frame.time), frame.excluded)
+            } else {
+                for text in excluded { against = max(against, Self.dot(text, vector)) }
+            }
+            if let minimum = query.minimumScore, value < minimum { return nil }
+            return against > value ? nil : (value, area, moment)
+        }
+
+        /// The best `depth` photos in order, and how many passed the filters.
+        func ranking(depth: Int) throws(SearchError<Failure>) -> (ranked: [Match], totalCount: Int) {
+            // Fusion always works on the same pool, so what a page holds does not depend on which page it is.
+            let k = max(depth, hybrid ? Self.fusionDepth : 0)
+            var totalCount = 0
+            var foundByWords = [String: Match]()
+            var top: TopK<Match>
+            if byScore {
+                // Score first with only ids, then read the winners' rows.
+                var best = TopK<Candidate>(capacity: k) { a, b in a.score != b.score ? a.score > b.score : a.id < b.id }
+                var fromText = [Candidate]()
+                try wrapped(
+                    index.scanVectors(query) { id, location, vector in
+                        guard let standing = standing(of: id, at: location, vector: vector), let score = standing.score else { return }
+                        totalCount += 1
+                        let candidate = Candidate(id: id, score: score, area: standing.area, moment: standing.moment)
+                        if textRanks[id] != nil { fromText.append(candidate) }
+                        best.insert(candidate)
+                    })
+                let records = Dictionary(
+                    try wrapped(index.records(ids: Array(Set(best.sorted.map(\.id) + fromText.map(\.id))))).map { ($0.id, $0) },
+                    uniquingKeysWith: { first, _ in first })
+                func match(_ candidate: Candidate) -> Match? {
+                    records[candidate.id].map { Match(photo: $0, score: candidate.score, area: candidate.area, moment: candidate.moment) }
+                }
+                top = TopK<Match>(capacity: k) { _, _ in false }
+                top.replace(with: best.sorted.compactMap(match))
+                for candidate in fromText { foundByWords[candidate.id] = match(candidate) }
+            } else {
+                top = TopK<Match>(capacity: k) { a, b in
+                    let dateA = a.photo.creationDate, dateB = b.photo.creationDate
+                    if dateA != dateB {
+                        return query.sort == .oldest
+                            ? (dateA ?? .distantFuture) < (dateB ?? .distantFuture)
+                            : (dateA ?? .distantPast) > (dateB ?? .distantPast)
+                    }
+                    // A total order, so offset pages never repeat or skip tied photos.
+                    return a.photo.id < b.photo.id
+                }
+                try wrapped(
+                    index.scan(query, withVectors: target != nil) { record, vector in
+                        guard let standing = standing(of: record.id, at: record.location, vector: vector) else { return }
+                        totalCount += 1
+                        top.insert(Match(photo: record, score: standing.score, area: standing.area, moment: standing.moment))
+                    })
+            }
+            guard hybrid else { return (top.sorted, totalCount) }
+            let head = Array(top.sorted.prefix(Self.fusionDepth))
+            let withWords = try wrapped(index.withWords(among: head.map(\.photo.id) + foundByWords.keys))
+            let fused = Self.fused(head, foundByWords: foundByWords, textRanks: textRanks, withWords: withWords)
+            let lifted = Set(fused.map(\.photo.id))
+            return (fused + top.sorted.dropFirst(Self.fusionDepth).filter { !lifted.contains($0.photo.id) }, totalCount)
+        }
+
+        let wanted = query.offset + query.limit
+        // Folding needs candidates beyond the page to fill it after near-duplicates go.
+        var depth = wanted * (query.distinct ? 4 : 1)
+        var (ranked, totalCount) = try ranking(depth: depth)
+        if query.distinct {
+            // One past the page says whether a next page holds anything.
+            var kept = try distinct(ranked, upTo: wanted + 1)
+            // The pool ran out before that while more photos pass the filters: look deeper.
+            while kept.count <= wanted, ranked.count < totalCount {
+                depth *= 4
+                (ranked, totalCount) = try ranking(depth: depth)
+                kept = try distinct(ranked, upTo: wanted + 1)
+            }
+            ranked = kept
+        }
+        let page = try reasoned(Array(ranked.dropFirst(query.offset).prefix(query.limit)), for: query)
+        let hasMore = query.distinct ? ranked.count > wanted : totalCount > query.offset + page.count
+        var results = SearchResults(matches: page, totalCount: totalCount, hasMore: hasMore, coverage: coverage, partial: partial)
+        results.filterCoverage = try wrapped(index.filterCoverage(for: query))
+        results.resolved = query.resolution.resolvedPlaces
+        results.resolvedFilters = query.resolution.resolvedFilters
+        return results
+    }
+
+    /// The page with why each photo is on it, from what the settled `query` asked and the index holds,
+    /// whichever way it ranked. A photo that passed a `words` filter holds every one of its words, so only the
+    /// search text's words are read from its text.
+    private func reasoned(_ page: [Match], for query: PhotoQuery) throws(SearchError<Failure>) -> [Match] {
+        let ids = page.map(\.photo.id)
+        let asked = query.words.sorted().flatMap { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
+        let found = query.texts.isEmpty || ids.isEmpty ? [:] : try wrapped(index.wordsFound(of: query.texts, in: ids))
+        let categories = query.categories.isEmpty ? [:] : try wrapped(index.categories(of: ids))
+        return page.map { match in
+            var match = match
+            let ranked = (found[match.photo.id] ?? []).filter { word in !asked.contains { $0.caseInsensitiveCompare(word) == .orderedSame } }
+            if !asked.isEmpty || !ranked.isEmpty { match.reasons.append(.words(asked + ranked)) }
+            if let place = Self.place(of: match.photo, for: query) { match.reasons.append(.place(place)) }
+            if query.from != nil || query.to != nil { match.reasons.append(.dates(from: query.from, to: query.to)) }
+            if let category = categories[match.photo.id] { match.reasons.append(.category(category)) }
+            return match
+        }
+    }
+
+    /// The place a photo passed the query's place filter by: its own place when it is filed under a name asked
+    /// for, or the name of the outline it lies inside. Nil without a place filter.
+    static func place(of photo: PhotoRecord, for query: PhotoQuery) -> String? {
+        guard !query.places.isEmpty || !query.resolution.placeAreas.isEmpty else { return nil }
+        if query.resolution.placeAreas.isEmpty || query.resolution.placeNamedIDs.contains(photo.id) { return photo.place }
+        guard let location = photo.location else { return nil }
+        return query.resolution.placeAreas.first { $0.match(location) != nil }?.name
+    }
+
+    /// `query` as a plain text search runs it: ranked by words too once the index holds text read from
+    /// any photo. A query with no search text, or in date order, has nothing to rank by words and stays as it is.
+    public func rankedByWordsWhenRead(_ query: PhotoQuery) throws(SearchError<Failure>) -> PhotoQuery {
+        guard !query.hybrid, !query.texts.isEmpty, query.sort == .relevance else { return query }
+        var query = query
+        query.hybrid = try wrapped(index.holdsReadText())
+        return query
+    }
+
+    /// A photo scored before its row is read.
+    private struct Candidate { let id: String; let score: Double; let area: AreaMatch?; let moment: Duration? }
+
+    /// How many results by vector and by words take part in hybrid fusion.
+    static var fusionDepth: Int { 1000 }
+
+    /// Reciprocal rank fusion (k = 60) among the photos that have words (text read from them, or a
+    /// description): each list adds 1 / (60 + rank), so a photo both lists rank well rises, and one
+    /// only its words find can still enter. Scores stay the image similarity; `fusion` carries the
+    /// value that ordered each photo with words.
+    ///
+    /// `byVector` is the fusion pool, the first `fusionDepth` photos by image. Inside it a photo
+    /// without words keeps its place, so a library that is partly read ranks no worse than images
+    /// alone. A photo `foundByWords` from beyond the pool joins it, so the image ranking after the
+    /// pool starts that many places later, in its own order.
+    static func fused(_ byVector: [Match], foundByWords: [String: Match], textRanks: [String: Int], withWords: Set<String>) -> [Match] {
+        let present = Set(byVector.map(\.photo.id))
+        let byImage = (byVector + foundByWords.values.filter { !present.contains($0.photo.id) })
+            .sorted { ($0.score ?? -1, $1.photo.id) > ($1.score ?? -1, $0.photo.id) }
+        let wordy = byImage.filter { withWords.contains($0.photo.id) }
+        let imageRank = Dictionary(uniqueKeysWithValues: wordy.enumerated().map { ($1.photo.id, $0 + 1) })
+        func fusion(_ match: Match) -> Double {
+            1 / Double(60 + (imageRank[match.photo.id] ?? wordy.count))
+                + (textRanks[match.photo.id].map { 1 / Double(60 + $0) } ?? 0)
+        }
+        var reordered = wordy.map { match in
+            var match = match
+            match.fusion = fusion(match)
+            return match
+        }.sorted { a, b in
+            let (fa, fb) = (a.fusion ?? 0, b.fusion ?? 0)
+            return fa != fb ? fa > fb : a.photo.id < b.photo.id
+        }.makeIterator()
+        return byImage.map { withWords.contains($0.photo.id) ? reordered.next() ?? $0 : $0 }
+    }
+
+    /// Two photos this similar are one moment; measured on area review sheets.
+    static var duplicateSimilarity: Float { 0.9 }
+
+    /// The first `count` photos of `ranked` after each group of near-duplicates folds into its first.
+    private func distinct(_ ranked: [Match], upTo count: Int) throws(SearchError<Failure>) -> [Match] {
+        var kept = [(match: Match, vector: [Float])]()
+        for match in ranked {
+            if kept.count == count { break }
+            // A photo without a vector yet has no look to compare: it stays.
+            let vector = try wrapped(index.vector(for: match.photo.id)).map(Self.normalized) ?? []
+            if kept.allSatisfy({ $0.vector.isEmpty || vector.isEmpty || vDSP.dot($0.vector, vector) < Self.duplicateSimilarity }) { kept.append((match, vector)) }
+        }
+        return kept.map(\.match)
+    }
+
+    /// The wordings' average direction: steadier than any single wording. Nil without text.
+    static func ensemble(_ texts: [String], backend: any EmbeddingBackend<Failure>) async throws(Failure) -> [Float]? {
+        var sum: [Float]?
+        for text in texts {
+            let vector = normalized(try await backend.embed(text: text))
+            sum = sum.map { vDSP.add($0, vector) } ?? vector
+        }
+        return sum.map(normalized)
+    }
+
+    private static func nearestArea(_ areas: [Area], to point: Coordinate) -> AreaMatch? {
+        var best: AreaMatch?
+        for (index, area) in areas.enumerated() {
+            guard let meters = area.match(point), meters < (best?.meters ?? .infinity) else { continue }
+            best = AreaMatch(index: index, name: area.name, meters: meters.rounded())
+        }
+        return best
+    }
+
+    /// Cosine similarity: the engine's vectors are unit length, so a dot product with the
+    /// unit-length target, read straight from the stored half floats.
+    static func dot(_ target: [Float], _ vector: UnsafeBufferPointer<Float16>) -> Double {
+        guard target.count == vector.count, let halves = vector.baseAddress else { return 0 }
+        // Widen the half floats and multiply with Accelerate: several times faster than a scalar loop.
+        return withUnsafeTemporaryAllocation(of: Float.self, capacity: target.count) { floats in
+            var source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: halves), height: 1, width: vImagePixelCount(target.count), rowBytes: target.count * 2)
+            var destination = vImage_Buffer(data: floats.baseAddress, height: 1, width: vImagePixelCount(target.count), rowBytes: target.count * 4)
+            vImageConvert_Planar16FtoPlanarF(&source, &destination, vImage_Flags(kvImageNoFlags))
+            var sum: Float = 0
+            vDSP_dotpr(target, 1, floats.baseAddress!, 1, &sum, vDSP_Length(target.count))
+            return Double(sum)
+        }
+    }
+
+    /// `vector` at unit length; a vector of zeros as it is.
+    public static func normalized(_ vector: [Float]) -> [Float] {
+        let norm = sqrt(vDSP.sumOfSquares(vector))
+        return norm > 0 ? vDSP.divide(vector, norm) : vector
+    }
+
+    /// Runs a call into the index or the people lookup, wrapping what it throws.
+    private func wrapped<T>(_ call: @autoclosure () throws(Failure) -> T) throws(SearchError<Failure>) -> T {
+        do throws(Failure) { return try call() } catch { throw .failed(error) }
+    }
+
+    private func wrappedAsync<T>(_ call: @autoclosure () async throws(Failure) -> T) async throws(SearchError<Failure>) -> T {
+        do throws(Failure) { return try await call() } catch { throw .failed(error) }
+    }
+}
+
+/// The best `capacity` elements seen so far, by `areInIncreasingOrder` (best first). Memory stays
+/// at `capacity` however many elements stream past.
+struct TopK<Element> {
+    private(set) var sorted: [Element] = []
+    let capacity: Int
+    let areInIncreasingOrder: (Element, Element) -> Bool
+
+    init(capacity: Int, by areInIncreasingOrder: @escaping (Element, Element) -> Bool) {
+        self.capacity = capacity
+        self.areInIncreasingOrder = areInIncreasingOrder
+        sorted.reserveCapacity(capacity + 1)
+    }
+
+    /// Takes an already ordered list as is.
+    mutating func replace(with ordered: [Element]) {
+        sorted = Array(ordered.prefix(capacity))
+    }
+
+    mutating func insert(_ element: Element) {
+        if sorted.count == capacity, let last = sorted.last, !areInIncreasingOrder(element, last) { return }
+        var low = 0, high = sorted.count
+        while low < high {
+            let mid = (low + high) / 2
+            if areInIncreasingOrder(sorted[mid], element) { low = mid + 1 } else { high = mid }
+        }
+        sorted.insert(element, at: low)
+        if sorted.count > capacity { sorted.removeLast() }
+    }
+}

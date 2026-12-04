@@ -1,0 +1,788 @@
+import CoreGraphics
+public import Foundation
+public import Observation
+@_spi(PoolCLI) import PoolCategories
+@_spi(PoolCLI) public import PoolIndex
+@_spi(PoolCLI) import PoolIndexPipeline
+@_spi(PoolCLI) public import PoolLicensing
+@_spi(PoolCLI) import PoolLicensingURLSession
+@_spi(PoolCLI) import PoolModels
+@_spi(PoolCLI) public import PoolSearch
+@_spi(PoolCLI) import PoolSearchGrammar
+@_spi(PoolCLI) import PoolSearchScan
+public import PoolSources
+import Synchronization
+@_spi(PoolCLI) import PoolPlaces
+
+/// Photo search for an app, built from a `PoolConfig`: `prepare` installs what is missing, `index`
+/// runs a pass over the config's photo library, `readText` reads the text in its photos, `search` asks
+/// the index. The index file opens at the first pass or search, and nothing else is read until a call
+/// needs it. Every write goes through one writer per directory holding the index's lock, a search's own
+/// removal of photos the person stopped sharing included; a search reads through a read-only store.
+///
+/// It is `Observable`: `status` and `modelDownload` say how a pass and an install go. Read them from
+/// any actor; a SwiftUI view that reads them redraws when they change, and on iOS 26, macOS 26 and visionOS 26
+/// `Observations { photos.status }` is a stream of them. Observers are told on the main thread, so one
+/// that reads on the main thread (`Observations` created on the main actor among them) hears every change after its read and always ends at the last value;
+/// it may see only the latest of several. Change handlers run on the main thread.
+public final class PhotoIndex: Sendable, Observable {
+    public let config: PoolConfig
+    /// Searches read through this; it never writes. It opened after the directory's install `generation`.
+    private let reader = Mutex<(generation: ModelInstallation.InstallStamp, store: OpenedIndex)?>(nil)
+    private let backend = Mutex<ModelBackend?>(nil)
+    let writer: IndexWriter
+    /// Counts removals of unshared photos, so a search that overlapped one runs again.
+    private let removals = Mutex(0)
+    /// What a search text can name, read once per revision of the directory's writer (a pass, a text job
+    /// or a removal, from any `PhotoIndex`) and per install.
+    private let names = Mutex<(read: (Int, ModelInstallation.InstallStamp), interpreter: QueryInterpreter, names: QueryNames)?>(nil)
+
+    /// Tells the server, at most once a day, that this app runs on a device, when the config has a publishable key.
+    let license: LicenseClient
+    /// The thumbnails, loads and prefetches of `PhotoIndex+Pictures`.
+    let pictures: Pictures
+
+    public convenience init(config: PoolConfig) {
+        self.init(
+            config: config,
+            license: LicenseClient(
+                key: config.publishableKey, appID: config.appID, directory: LicenseClient.appDirectory ?? config.directory,
+                transport: config.licenseTransport))
+    }
+
+    init(config: PoolConfig, license: LicenseClient) {
+        self.config = config
+        writer = IndexWriter.shared(for: config.directory)
+        writer.takeWrapUpTime(from: config.scheduler)
+        self.license = license
+        config.applyNeuralEngineCompile()
+        pictures = Pictures.shared(for: config.directory, store: config.thumbnails, library: config.photoLibrary)
+        if config.resumesUnfinishedWork { Resumption.arm(self) }
+    }
+
+    /// What the License Check knows, read without sending anything. It never changes what PoolKit does.
+    public var licenseStatus: LicenseStatus {
+        get async { await license.status }
+    }
+
+    /// What the index in the config's directory is doing: the running pass's latest status, from any
+    /// `PhotoIndex` of the directory in this process, background passes included. After a pass that
+    /// ends well it stays at that pass's last status (`.ready`, or `.paused` when the power setting paused it); after one that fails or is cancelled
+    /// it goes back to what it was before. `.idle` until a pass reports in this process, which says
+    /// nothing about what the index on disk holds. A call waiting behind another pass reads that pass.
+    public var status: IndexStatus { writer.status }
+
+    /// Work a call started and did not finish: cut short by a kill, a crash, a dead battery, a stop or the
+    /// power setting. The first time the app is active after a launch, at each later activation while work is
+    /// left, and while the app is open after a wait when a call leaves it, or once the heat or Low Power Mode that
+    /// paused it lifts, PoolKit goes on with it by itself
+    /// (`PoolConfig.resumesUnfinishedWork`, on by default; without a scheduler, as on a Mac, as soon as the
+    /// `PhotoIndex` is made); with `keepsCurrent` on, a background wake does too. Either way at most one batch
+    /// per encoder is redone. Read from the directory, so it holds across launches.
+    public var unfinished: [UnfinishedWork] { WorkIntents(directory: config.directory).all }
+
+    /// Where the last `prepare()` on the config's directory in this process stands, whichever
+    /// `PhotoIndex` ran it.
+    public var modelDownload: ModelDownload { writer.installation.download }
+
+    /// Installs what the config's search model and photo labeler need that is missing, through the
+    /// config's downloader; `modelDownload` follows it. Calling it again fetches nothing that is there.
+    /// A config without `installMissing` fetches nothing; every `PhotoIndex` of its directory in this
+    /// process still reads the category files there afresh, and on iOS and visionOS they stay out of backups, as
+    /// after an install. Calls on one directory run one at a time in a process. Across processes (an app and its
+    /// extension) the standard install holds a lock file there only to finish, after its downloads, since a
+    /// suspended app must hold none. One cancelled while it waits, for an earlier call or another process,
+    /// throws `model.cancelled` and leaves the install incomplete. It runs off the caller's actor, as `index`,
+    /// `readText`, `search` and `interpret` do; `registerBackgroundTasks()` and `setKeepsCurrent(_:)` run on the caller's.
+    @concurrent public func prepare() async throws(PhotoIndexError) {
+        try await prepare { _ in }
+    }
+
+    #if compiler(>=6.4) && canImport(Foundation, _version: 5027)
+    /// `prepare()`, reporting into `progress` as well: its counts are the bytes of `modelDownload`, with
+    /// `totalByteCount` and `completedByteCount` set, and it finishes when the call succeeds. When the
+    /// call throws, Foundation counts the subprogress as done once it returns.
+    @available(macOS 27, iOS 27, visionOS 27, *)
+    @concurrent public func prepare(progress: consuming Subprogress) async throws(PhotoIndexError) {
+        let manager = progress.start(totalCount: nil)
+        try await prepare { download in
+            guard let total = download.totalBytes else { return }
+            manager.setCounts { completed, count in
+                completed = Int(download.completedBytes)
+                count = Int(total)
+            }
+            manager.totalByteCount = UInt64(total)
+            manager.completedByteCount = UInt64(download.completedBytes)
+        }
+        manager.finish()
+    }
+    #endif
+
+    private func prepare(report: @escaping @Sendable (ModelDownload) -> Void) async throws(PhotoIndexError) {
+        #if os(iOS) || os(visionOS)
+        // Also when a later file fails: what was installed before it stays out of backups.
+        defer { StorageProtection.excludeFromBackup(ownedBy: config.directory) }
+        #endif
+        guard let installMissing = config.installMissing else { return try await writer.installation.install(report: report, nil) }
+        try await writer.installation.install(report: report, network: { [downloader = config.downloader] in downloader.waitingForNetwork() }) { [config] progress throws(PhotoIndexError) in
+            try await installMissing(config.model, config.downloader, progress)
+        }
+    }
+
+    /// Runs one pass over the config's photo library with the config's options, then puts photos into
+    /// their auto albums; `status` follows it. Asked while a pass of the same
+    /// directory runs in this process, it joins the pass that starts after that one, which every caller
+    /// asking meanwhile shares, so a change the caller saw is never missed; while another process
+    /// indexes the directory it throws `IndexError.indexerRunning`. Cancel the task to leave: the call
+    /// throws `.indexing(.cancelled)`, and the last caller to leave stops the pass, which writes nothing
+    /// more, rolls back what it was writing and returns once the database is let go. Nothing saved is
+    /// lost: the next pass resumes from the last saved batch, so it embeds again only the batches that
+    /// were in flight, one per encoder. `.ready` is not the end of a pass: it reports the embedding before auto albums, and a
+    /// cancel after it still throws, with every vector already saved. Before anything else, photos the person no longer shares leave the
+    /// index. With access to selected photos the pass indexes exactly the selection; when the library
+    /// changes while it runs (the person edits the selection), it reads the library once more before it returns.
+    @discardableResult
+    @concurrent public func index() async throws(PhotoIndexError) -> IndexSummary {
+        try await index(options: config.indexOptions)
+    }
+
+    #if compiler(>=6.4) && canImport(Foundation, _version: 5027)
+    /// `index()`, reporting into `progress` as well: each photo counts once as the library lists it, once as
+    /// the listing is saved and once as it is embedded, 30 steps count the model's load, and one unit more, which only a call that succeeds completes, since auto albums
+    /// and a second look at a library that changed come after the embedding. A source that cannot count
+    /// its photos ahead counts only the embedding. A second look may raise the total. When the call throws,
+    /// Foundation counts the subprogress as done once it returns.
+    @available(macOS 27, iOS 27, visionOS 27, *)
+    @discardableResult
+    @concurrent public func index(progress: consuming Subprogress) async throws(PhotoIndexError) -> IndexSummary {
+        let manager = progress.start(totalCount: nil)
+        let steps = Mutex(IndexSteps())
+        let summary = try await index(options: config.indexOptions) { status in
+            guard let counts = steps.withLock({ $0.after(status) }) else { return }
+            manager.setCounts { completed, total in
+                completed = counts.completed
+                total = counts.total + 1
+            }
+        }
+        manager.finish()
+        return summary
+    }
+    #endif
+
+    /// A pass with `options` instead of the config's, through the same writer; passes asked by one `owner`
+    /// (this index unless given) coalesce, so different options never share a pass. `time` keeps the app running for it.
+    func index(
+        options: IndexOptions, owner: AnyObject? = nil, time: BackgroundTime = .wrapUp, progress: @escaping IndexWriter.Publish = { _ in },
+    ) async throws(PhotoIndexError) -> IndexSummary {
+        await DeviceConditions.prepare()
+        license.noteUse()
+        // A pass cut short with the app open is tried again after a wait; one left by a wake waits for the app.
+        defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
+        let isBackgroundWake = time.isWake
+        let passed = try await writer.pass(for: owner ?? self, time: time, open: opener(.writing), progress: progress) { [self] store, publish in
+            let intents = WorkIntents(directory: config.directory)
+            // keepsCurrent's passes skip iCloud: they write no entry and end a cut pass's only once nothing waits on iCloud.
+            let skipsICloud = options.remoteWorkers == 0 && config.indexOptions.remoteWorkers > 0
+            let owned = skipsICloud ? intents.all.filter { $0.kind == .index } : [UnfinishedWork(kind: .index, started: .now)]
+            if !skipsICloud { owned.forEach(intents.begin) }
+            let pass = IndexingSignposts.begin("Pass")
+            defer { IndexingSignposts.end(pass) }
+            do throws(PhotoIndexError) {
+                // Read before the listing, so a change during the pass is never missed.
+                let revision = config.photoLibrary?.changeRevision
+                var summary = try await onePass(store, options: options, isBackgroundWake: isBackgroundWake, publish: publish)
+                if summary.paused == nil, config.photoLibrary?.changeRevision != revision {
+                    var options = options
+                    options.limit = options.limit.map { max(0, $0 - summary.embedded) }
+                    // Loaded behind this listing, the model would load again even with nothing new to embed.
+                    options.loadsModelWhileListing = false
+                    summary = summary.followed(by: try await onePass(store, options: options, isBackgroundWake: isBackgroundWake, publish: publish))
+                }
+                if summary.paused == nil, !skipsICloud || summary.unavailable == 0 { owned.forEach(intents.end) }
+                return .success(summary)
+            } catch PhotoIndexError.index(.cancelled) {
+                return .failure(.indexing(.cancelled))
+            } catch {
+                return .failure(error)
+            }
+        }
+        await deliverWatchMatches()
+        return passed
+    }
+
+    private func onePass(
+        _ store: OpenedIndex, options: IndexOptions, isBackgroundWake: Bool, publish: @escaping IndexWriter.Publish,
+    ) async throws(PhotoIndexError) -> IndexSummary {
+        if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
+        var options = options
+        options.pause = config.power.check(device: config.device, every: config.deviceSampling, isBackgroundWake: isBackgroundWake)
+        options.heard = { [writer] in writer.heardWork() }
+        try saveRegisteredWatches(in: store)
+        let indexer = try indexer(on: store)
+        let summary = try await following(indexer, publish: publish) { await self.pass(indexer, options: options) }.get()
+        await pictures.keepIndexed(in: store)
+        try await checkNewPhotosAgainstWatches(in: store, after: summary)
+        return summary
+    }
+
+    func indexer(on store: OpenedIndex) throws(PhotoIndexError) -> Indexer<PhotoIndexError> {
+        Indexer(store: store, embedding: try model(), text: config.textReader, places: PlacesAdapter(base: config.places))
+    }
+
+    /// Runs `work` and publishes every status `indexer` reports meanwhile, its last one included.
+    func following<T>(_ indexer: Indexer<PhotoIndexError>, publish: @escaping IndexWriter.Publish, _ work: () async -> T) async -> T {
+        let heard = Mutex<IndexStatus?>(nil)
+        // Watched before the work starts: a watch the task opened later would miss what the pass said first.
+        let statuses = indexer.updates
+        // A new indexer starts at `.idle`, which says no pass has reported: it is never published.
+        let updates = Task {
+            for await status in statuses where status != .idle {
+                heard.withLock { $0 = status }
+                publish(status)
+            }
+        }
+        let result = await work()
+        updates.cancel()
+        await updates.value
+        let last = indexer.status
+        if last != .idle, heard.withLock({ $0 != last }) { publish(last) }
+        return result
+    }
+
+    /// Reads the text in the index's photos with the config's text reader, so `PhotoQuery.words` finds
+    /// them, `hybrid` ranks by them and so does `search(text:limit:)` from then on; `status` follows it as `.readingText`, then `.ready`. It reads the
+    /// stills the index holds that `query`'s filters leave in (every one by default; `kinds`, dates, albums
+    /// and the rest narrow it, and its texts, order and paging are not used) and whose text is unread, so
+    /// call it after `index()`; a photo is read once, and again after an edit. Videos are not read. It
+    /// reads the config's photo library only: a query whose `sources` leave that library out is refused.
+    /// A photo that cannot be loaded large enough to read now, such as one only in iCloud that the
+    /// library does not fetch, counts as `unreadable` and waits for the next call.
+    ///
+    /// It goes through the same writer as `index()`: asked while a pass or another text job of the
+    /// directory runs in this process, it waits for its turn, and while another process indexes the
+    /// directory it throws `IndexError.indexerRunning`. Cancel the task to leave: the call throws
+    /// `.indexing(.cancelled)`, the text saved so far stays, and the next call reads the rest. As before a
+    /// pass, photos the person no longer shares leave the index first. A filter by person is refused.
+    @discardableResult
+    @concurrent public func readText(in query: PhotoQuery = PhotoQuery()) async throws(PhotoIndexError) -> TextSummary {
+        try await readText(in: query, counts: nil)
+    }
+
+    #if compiler(>=6.4) && canImport(Foundation, _version: 5027)
+    /// `readText(in:)`, reporting into `progress` as well: its counts are the photos read of those
+    /// the job found unread when it began, and it finishes when the call succeeds. Photos that could not
+    /// be loaded are not counted as read. When the call throws, Foundation counts the subprogress as done once it returns.
+    @available(macOS 27, iOS 27, visionOS 27, *)
+    @discardableResult
+    @concurrent public func readText(in query: PhotoQuery = PhotoQuery(), progress: consuming Subprogress) async throws(PhotoIndexError) -> TextSummary {
+        let manager = progress.start(totalCount: nil)
+        let summary = try await readText(in: query) { read, unread in
+            guard unread > 0 else { return }
+            manager.setCounts { completed, total in
+                completed = min(read, unread)
+                total = unread
+            }
+        }
+        manager.finish()
+        return summary
+    }
+    #endif
+
+    /// The text job in its own run of the writer: a call may name other photos than the one before, so none joins another.
+    /// Inside a wake it reads only what is on the device.
+    func readText(
+        in query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, time: BackgroundTime = .wrapUp,
+    ) async throws(PhotoIndexError) -> TextSummary {
+        license.noteUse()
+        defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
+        let network = !time.isWake
+        return try await writer.pass(for: nil, time: time, open: opener(.writing), progress: { _ in }) { [self] store, publish in
+            let intents = WorkIntents(directory: config.directory)
+            let intent = UnfinishedWork(kind: .text, scope: query, started: .now)
+            intents.begin(intent)
+            let job = IndexingSignposts.begin("Read text")
+            defer { IndexingSignposts.end(job) }
+            do throws(PhotoIndexError) {
+                let summary = try await readText(store, query: query, counts: counts, network: network, publish: publish)
+                // Without the network, photos only in iCloud are left unread: the job stays for an opening that may fetch them.
+                if network || summary.unreadable == 0 { intents.end(intent) }
+                return .success(summary)
+            } catch PhotoIndexError.index(.cancelled) {
+                return .failure(.indexing(.cancelled))
+            } catch {
+                // A read that a stop interrupts fails as a storage error: whatever was thrown on the way out, the job was cancelled.
+                return .failure(Task.isCancelled ? .indexing(.cancelled) : error)
+            }
+        }
+    }
+
+    private func readText(
+        _ store: OpenedIndex, query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool,
+        publish: @escaping IndexWriter.Publish,
+    ) async throws(PhotoIndexError) -> TextSummary {
+        if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
+        do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
+        guard query.people.isEmpty else { throw .notSupported("Filtering by person is not built yet.") }
+        guard let source = config.photoLibrary else { return TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero) }
+        // The job lists nothing: without this, a source that refuses would read as photos that cannot be loaded.
+        do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
+        let scope: PhotoQuery, unread: Int
+        do throws(IndexError) { scope = try store.settled(query) } catch { throw .index(error) }
+        // Another indexed source would otherwise read as a library with nothing left to read.
+        guard scope.sources.isEmpty || scope.sources.contains(source.id) else {
+            throw .notSupported("Reading the text of a source other than the config's photo library is not built yet.")
+        }
+        do throws(IndexError) { unread = counts == nil ? 0 : try Self.unreadText(in: scope, of: source, store) } catch { throw .index(error) }
+        let indexer = try indexer(on: store)
+        publish(.readingText(read: 0, withText: 0))
+        let report = { @Sendable (status: IndexStatus) in
+            publish(status)
+            if case .readingText(let read, _) = status { counts?(read, unread) }
+        }
+        // A photo at reading size is far larger than at the model's: no more in flight than a pass loads at once.
+        let width = config.indexOptions.localWorkers
+        let result = await following(indexer, publish: report) { () async -> Result<TextSummary, PhotoIndexError> in
+            do throws(IndexingError<PhotoIndexError>) {
+                return .success(try await indexer.readText(source: source, query: scope, width: width, network: network))
+            } catch {
+                return .failure(PhotoIndexError(error))
+            }
+        }
+        let summary = try result.get()
+        try saveQueuedReads(in: store)
+        do throws(IndexError) { publish(.ready(try store.progress())) } catch { throw .index(error) }
+        return summary
+    }
+
+    /// How many stills of `scope` the text job has left to read, counted by the pages it reads.
+    private static func unreadText(in scope: PhotoQuery, of source: any AssetSource, _ store: OpenedIndex) throws(IndexError) -> Int {
+        guard let scoped = Indexer<PhotoIndexError>.scope(scope, to: source) else { return 0 }
+        var unread = 0, cursor: Int64 = 0
+        while true {
+            if Task.isCancelled { throw .cancelled }
+            let rows = try store.pendingText(scoped, after: cursor, limit: 1024)
+            guard let last = rows.last else { return unread }
+            unread += rows.count { scoped.containsRegion($0.record) }
+            cursor = last.rowID
+        }
+    }
+
+    /// What the index holds, read from the directory: it does not wait for a pass of this process to report,
+    /// as `status` does, so an app can tell at launch whether the library was indexed before. An index not made
+    /// yet holds nothing, and one a newer PoolKit must migrate is migrated first.
+    @concurrent public func progress() async throws(PhotoIndexError) -> IndexProgress {
+        let store = try await readable()
+        do throws(IndexError) { return try store.progress() } catch { throw .index(error) }
+    }
+
+    /// The index's progress, read without making, migrating or writing it; nil while there is no index to read.
+    func storedProgress() async -> IndexProgress? {
+        if let open = currentReader() { return try? open.progress() }
+        return try? opener(.reading)().progress()
+    }
+
+    /// The photos that match `query`, best first. Only photos the person shares now take part: before
+    /// the query is resolved, photos that left their selection leave the index, so none can be a
+    /// `similarTo` photo or count in totals, pages, coverage or names. While the library cannot say
+    /// what it shares (access denied, restricted, not asked, or unavailable) this throws that
+    /// source error instead of showing its photos, as `index()` does; while a pass holds the index and photos have left
+    /// the selection, it throws `index.indexer_running`.
+    @concurrent public func search(_ query: PhotoQuery) async throws(PhotoIndexError) -> SearchResults {
+        try await results(for: query, byWordsWhenRead: false)
+    }
+
+    /// `byWordsWhenRead`: rank by words too when the index holds read text, decided once the photos shared now are settled.
+    private func results(for query: PhotoQuery, byWordsWhenRead: Bool) async throws(PhotoIndexError) -> SearchResults {
+        license.noteUse()
+        let store = try await readable()
+        let search = Search<PhotoIndexError>(
+            index: StoreAdapter(store: store), people: IndexPeople(store: store, config: config), model: config.model, backend: try model(),
+            isIndexing: { [writer] in writer.isWriting })
+        // Twice at most: photos that left the selection while the search ran go, and it runs once more.
+        for _ in 0..<2 {
+            let removalsBefore = removals.withLock { $0 }
+            let scoped = try await keepReadable(reading: store, writing: nil)
+            if case .withheld(let reason) = scoped { throw .source(reason) }
+            let ownRemovals = scoped == .removed ? 1 : 0
+            let results: SearchResults
+            do throws(SearchError<PhotoIndexError>) {
+                results = try await search.results(for: byWordsWhenRead ? search.rankedByWordsWhenRead(query) : query)
+            } catch { throw PhotoIndexError(error) }
+            guard let source = config.photoLibrary else { return results }
+            switch await source.readable() {
+            case .all: return results
+            case .withheld(let reason): throw .source(reason)
+            case .only(let ids):
+                // A photo that left mid-search may have ranked or counted, not only been shown.
+                let held: Set<String>
+                do throws(IndexError) { held = try store.photoIDs(source: source.id) } catch { throw .index(error) }
+                if held.isSubset(of: ids), removals.withLock({ $0 }) == removalsBefore + ownRemovals,
+                   results.matches.allSatisfy({ $0.photo.source != source.id || ids.contains($0.photo.id) }) { return results }
+            }
+        }
+        throw .source(.unreadable("The photos the person shares kept changing while the search ran."))
+    }
+
+    /// The photos that show `text`, best first, up to `limit`, while indexing is still under way too.
+    /// Blank text is refused as an empty query. Until `readText` has found text in a photo it ranks by
+    /// what the photos show alone; from then on by that and the words in them together, as a query with
+    /// `hybrid` does, so a search for "invoice" also finds the photo the word is written in. A `Match`
+    /// that words helped order carries `fusion`, and `score` stays the image's similarity, so scores are
+    /// then not in order; `filterCoverage` says how many photos are still unread. For the ranking by
+    /// meaning alone, search a `PhotoQuery` with `texts`.
+    @concurrent public func search(text: String, limit: Int = 50) async throws(PhotoIndexError) -> SearchResults {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw .search(.invalidQuery(.empty)) }
+        var query = PhotoQuery()
+        query.texts = [text]
+        query.limit = limit
+        query.allowPartial = true
+        return try await results(for: query, byWordsWhenRead: true)
+    }
+
+    /// The text `readText` read from `photo`: nil while its text is unread or the index does not hold
+    /// the photo, and empty when it shows none. As for a search, photos the person no longer shares
+    /// leave the index first, and one they stop sharing while this reads gives nil; while the library
+    /// cannot say what it shares this throws that source error.
+    @concurrent public func text(of photo: PhotoRecord) async throws(PhotoIndexError) -> String? {
+        let store = try await readable()
+        if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
+        let held: PhotoRecord?, text: String?
+        do throws(IndexError) { (held, text) = (try store.records(ids: [photo.id]).first, try store.text(of: photo.id)) } catch { throw .index(error) }
+        guard let source = config.photoLibrary, held?.source == source.id else { return text }
+        switch await source.readable() {
+        case .all: return text
+        case .withheld(let reason): throw .source(reason)
+        case .only(let ids): return ids.contains(photo.id) ? text : nil
+        }
+    }
+
+    private func pass(_ indexer: Indexer<PhotoIndexError>, options: IndexOptions) async -> Result<IndexSummary, PhotoIndexError> {
+        let sources = [config.photoLibrary].compactMap(\.self)
+        do throws(IndexingError<PhotoIndexError>) {
+            let summary = try await indexer.update(sources: sources, options: options)
+            // Categories wait for a pass the power setting lets run, as the embedding does.
+            if case .stills = options.job, summary.paused == nil {
+                let screenshots: (any CategoryLabeling)?
+                do throws(ModelError) { screenshots = try config.makeScreenshotLabeler(config.model) } catch { return .failure(.lifted(error, installs: installs)) }
+                _ = try await indexer.labelCategories(screenshots: screenshots, photoHead: config.makePhotoLabeler(), heard: options.heard)
+            }
+            return .success(summary)
+        } catch {
+            return .failure(PhotoIndexError(error))
+        }
+    }
+
+    /// What `keepReadable` did.
+    enum Scoping: Equatable {
+        case unchanged, removed
+        case withheld(SourceError)
+    }
+
+    /// Deletes the config's library photos that the person no longer shares, through `writing` when the
+    /// caller holds the index and through the writer otherwise. Says when the library cannot say what it
+    /// shares, and throws `indexerRunning` when photos must go while another writer holds the index.
+    func keepReadable(reading store: OpenedIndex, writing: OpenedIndex?) async throws(PhotoIndexError) -> Scoping {
+        guard let source = config.photoLibrary else { return .unchanged }
+        let ids: Set<String>
+        // A pass asks with the index's lock held, and PhotoKit's answer under selected-photos access does not look at cancellation.
+        guard let readable = await Indexer<PhotoIndexError>.unlessCancelled({ await source.readable() }) else { throw .indexing(.cancelled) }
+        switch readable {
+        case .all: return .unchanged
+        case .withheld(let reason): return .withheld(reason)
+        case .only(let readable): ids = readable
+        }
+        let unshared = { () throws(PhotoIndexError) -> Bool in
+            do throws(IndexError) { return try !store.photoIDs(source: source.id).isSubset(of: ids) } catch { throw .index(error) }
+        }
+        guard try unshared() else { return .unchanged }
+        let remove = { (writable: OpenedIndex) throws(PhotoIndexError) -> Scoping in
+            let removed: Int
+            do throws(IndexError) { removed = try writable.keepOnly(ids, source: source.id) } catch { throw .index(error) }
+            guard removed > 0 else { return .unchanged }
+            self.removals.withLock { $0 += 1 }
+            self.writer.noteChange()
+            return .removed
+        }
+        if let writing { return try remove(writing) }
+        do throws(PhotoIndexError) {
+            return try await writer.exclusively(open: opener(.writing)) { writable throws(PhotoIndexError) in try remove(writable) }
+        } catch {
+            // Another search may have just removed the same photos.
+            guard case .index(.indexerRunning) = error, try !unshared() else { throw error }
+            return .unchanged
+        }
+    }
+
+    func opener(_ access: IndexAccess) -> IndexWriter.Open {
+        { [config] () throws(IndexError) -> OpenedIndex in try config.openIndex(config.model.signature, config.people, access) }
+    }
+
+    /// The interpreter for what the index can name now, read again after a pass or a removal. As for a search, photos
+    /// the person no longer shares leave first, so none lends its place a name.
+    func readNames() async throws(PhotoIndexError) -> (QueryInterpreter, QueryNames) {
+        license.noteUse()
+        // Read before the store is chosen, so names read from a store an install has replaced are never taken as current.
+        let generation = writer.installation.generation
+        let store = try await readable()
+        if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
+        let stamp = (writer.revision, generation)
+        if let cached = names.withLock({ $0 }), cached.read == stamp { return (cached.interpreter, cached.names) }
+        let read: QueryNames
+        do throws(IndexError) { read = try store.queryNames() } catch { throw .index(error) }
+        let interpreter = QueryInterpreter(vocabulary: QueryVocabulary(read))
+        names.withLock { $0 = (stamp, interpreter, read) }
+        return (interpreter, read)
+    }
+
+    /// The index for reading. One that does not exist yet or waits for a migration is made or migrated
+    /// by the writer first; while a pass holds it, the pass has done that.
+    func readable() async throws(PhotoIndexError) -> OpenedIndex {
+        // Read before opening, so an install that ends meanwhile is never taken as read.
+        let generation = writer.installation.generation
+        if let open = currentReader() { return open }
+        let open: OpenedIndex
+        do throws(IndexError) {
+            open = try opener(.reading)()
+        } catch {
+            if case .newerIndex = error { throw .index(error) }
+            var busy: PhotoIndexError?
+            do throws(PhotoIndexError) {
+                try await writer.exclusively(open: opener(.writing)) { _ throws(PhotoIndexError) in }
+            } catch .index(.indexerRunning(let pid)) {
+                // Another writer is making or migrating it now.
+                busy = .index(.indexerRunning(pid: pid))
+            }
+            do throws(IndexError) { open = try opener(.reading)() } catch { throw busy ?? StorageProtection.deferral(error, at: writer.database) }
+        }
+        return reader.withLock { reader in
+            if let reader, reader.generation == generation { return reader.store }
+            reader = (generation, open)
+            return open
+        }
+    }
+
+    /// The reader, unless an install of the directory has ended since it opened: the index reads the
+    /// installed category names when it opens.
+    private func currentReader() -> OpenedIndex? {
+        let generation = writer.installation.generation
+        return reader.withLock { reader in reader.flatMap { $0.generation == generation ? $0.store : nil } }
+    }
+
+    private var installs: Bool { config.installMissing != nil }
+
+    func model() throws(PhotoIndexError) -> ModelBackend {
+        try backend.withLock { backend throws(PhotoIndexError) in
+            if let backend { return backend }
+            do throws(ModelError) {
+                let made = ModelBackend(base: try config.makeEmbedding(config.model), installs: installs)
+                backend = made
+                return made
+            } catch {
+                throw .lifted(error, installs: installs)
+            }
+        }
+    }
+}
+
+/// The config's model, with its errors as the facade's.
+struct ModelBackend: EmbeddingBackend {
+    let base: any EmbeddingBackend<ModelError>
+    /// Whether the config has an installer, which decides what missing files mean.
+    let installs: Bool
+
+    var imageSide: CGFloat { base.imageSide }
+    var encoderOrder: [ComputeUnits] { base.encoderOrder }
+
+    func imageEncoders(count: Int) async throws(PhotoIndexError) -> [any ImageEncoding<PhotoIndexError>] {
+        do throws(ModelError) {
+            return try await base.imageEncoders(count: count).map { Encoder(base: $0, installs: installs) }
+        } catch {
+            throw .lifted(error, installs: installs)
+        }
+    }
+
+    func imageEncoder(_ units: ComputeUnits) async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError> {
+        do throws(ModelError) { return Encoder(base: try await base.imageEncoder(units), installs: installs) } catch { throw .lifted(error, installs: installs) }
+    }
+
+    func embed(text: String) async throws(PhotoIndexError) -> [Float] {
+        do throws(ModelError) { return try await base.embed(text: text) } catch { throw .lifted(error, installs: installs) }
+    }
+
+    struct Encoder: ImageEncoding {
+        let base: any ImageEncoding<ModelError>
+        let installs: Bool
+
+        var batchSize: Int { base.batchSize }
+
+        func embed(_ images: [CGImage]) async throws(PhotoIndexError) -> [[Float]?] {
+            do throws(ModelError) { return try await base.embed(images) } catch { throw .lifted(error, installs: installs) }
+        }
+
+        func settle() async { await base.settle() }
+        func unload() async { await base.unload() }
+    }
+}
+
+struct PlacesAdapter: PlaceLookupLoading {
+    let base: any PlaceLookupLoading<PlacesError>
+
+    var isInstalled: Bool { base.isInstalled }
+
+    func lookup() throws(PhotoIndexError) -> any PlaceLookup {
+        do throws(PlacesError) { return try base.lookup() } catch { throw .places(error) }
+    }
+}
+
+/// The index as search reads it, with its errors as the facade's.
+struct StoreAdapter: SearchIndex {
+    let store: any SearchIndex<IndexError>
+
+    func settled(_ query: PhotoQuery) throws(PhotoIndexError) -> PhotoQuery { try lift { () throws(IndexError) in try store.settled(query) } }
+    func progress() throws(PhotoIndexError) -> IndexProgress { try lift { () throws(IndexError) in try store.progress() } }
+    func vector(for id: String) throws(PhotoIndexError) -> [Float]? { try lift { () throws(IndexError) in try store.vector(for: id) } }
+    func records(ids: [String]) throws(PhotoIndexError) -> [PhotoRecord] { try lift { () throws(IndexError) in try store.records(ids: ids) } }
+
+    func wordRanks(for texts: [String], limit: Int) throws(PhotoIndexError) -> [String: Int] {
+        try lift { () throws(IndexError) in try store.wordRanks(for: texts, limit: limit) }
+    }
+
+    func withWords(among ids: [String]) throws(PhotoIndexError) -> Set<String> { try lift { () throws(IndexError) in try store.withWords(among: ids) } }
+    func holdsReadText() throws(PhotoIndexError) -> Bool { try lift { () throws(IndexError) in try store.holdsReadText() } }
+    func categories(of ids: [String]) throws(PhotoIndexError) -> [String: String] { try lift { () throws(IndexError) in try store.categories(of: ids) } }
+
+    func wordsFound(of texts: [String], in ids: [String]) throws(PhotoIndexError) -> [String: [String]] {
+        try lift { () throws(IndexError) in try store.wordsFound(of: texts, in: ids) }
+    }
+    func text(of id: String) throws(PhotoIndexError) -> String? { try lift { () throws(IndexError) in try store.text(of: id) } }
+
+    func filterCoverage(for query: PhotoQuery) throws(PhotoIndexError) -> [FilterCoverage] {
+        try lift { () throws(IndexError) in try store.filterCoverage(for: query) }
+    }
+
+    func scanFrames(_ visit: (String, Double, UnsafeBufferPointer<Float16>) throws -> Void) throws(PhotoIndexError) {
+        var thrown: (any Error)?
+        do throws(IndexError) {
+            try store.scanFrames { id, time, vector in
+                do { try visit(id, time, vector) } catch { thrown = error; throw error }
+            }
+        } catch { throw Self.reported(error, visitor: thrown) }
+    }
+
+    func scanVectors(_ query: PhotoQuery, _ visit: (_ id: String, _ location: Coordinate?, _ vector: UnsafeBufferPointer<Float16>) throws -> Void) throws(PhotoIndexError) {
+        var thrown: (any Error)?
+        do throws(IndexError) {
+            try store.scanVectors(query) { id, location, vector in
+                do { try visit(id, location, vector) } catch { thrown = error; throw error }
+            }
+        } catch { throw Self.reported(error, visitor: thrown) }
+    }
+
+    func scan(_ query: PhotoQuery, withVectors: Bool, _ visit: (PhotoRecord, UnsafeBufferPointer<Float16>?) throws -> Void) throws(PhotoIndexError) {
+        var thrown: (any Error)?
+        do throws(IndexError) {
+            try store.scan(query, withVectors: withVectors) { record, vector in
+                do { try visit(record, vector) } catch { thrown = error; throw error }
+            }
+        } catch { throw Self.reported(error, visitor: thrown) }
+    }
+
+    private func lift<T>(_ call: () throws(IndexError) -> T) throws(PhotoIndexError) -> T {
+        do throws(IndexError) { return try call() } catch { throw .index(error) }
+    }
+
+    /// A scan whose visitor threw reports the visitor's own error, not the store's.
+    private static func reported(_ error: IndexError, visitor: (any Error)?) -> PhotoIndexError {
+        (visitor as? PhotoIndexError) ?? .index(error)
+    }
+}
+
+extension IndexSummary {
+    /// Two passes of one call as one: what both did, and where the second left the index.
+    func followed(by next: IndexSummary) -> IndexSummary {
+        var sync = self.sync
+        for (source, later) in next.sync {
+            let earlier = sync[source]
+            sync[source] = SyncSummary(
+                inserted: (earlier?.inserted ?? 0) + later.inserted, updated: (earlier?.updated ?? 0) + later.updated,
+                deleted: (earlier?.deleted ?? 0) + later.deleted, total: later.total)
+        }
+        return IndexSummary(
+            sync: sync, embedded: embedded + next.embedded, failed: failed + next.failed, unavailable: next.unavailable,
+            fromLocal: fromLocal + next.fromLocal, fromRemote: fromRemote + next.fromRemote, encoders: max(encoders, next.encoders),
+            duration: duration + next.duration, embeddingDuration: embeddingDuration + next.embeddingDuration, progress: next.progress,
+            notAnswering: next.notAnswering, paused: next.paused, timedOut: next.timedOut)
+    }
+}
+
+/// A pass's photos as steps of a progress bar: each photo once as the library lists it, once as the listing is
+/// saved and once as it is embedded, so a bar moves from the listing's first count. Until the embedding starts
+/// the bar counts as many photos to embed as the library holds. A listing after the embedding started is a
+/// second look at a library that changed, and moves nothing; the bar never moves back.
+struct IndexSteps {
+    /// Each listing step's percent of the photos' listing share. Measured for 50,350 photos on an iPad Pro (M1)
+    /// in front: the photos 14.6 s and the albums 4.7 s; the people and the faces Photos names are not timed yet.
+    private static let listingPercent: KeyValuePairs<LibraryStep, Int> = [.photos: 68, .people: 5, .albums: 22, .namedFaces: 5]
+    /// Each saving step's percent of the photos' saving share. Measured for 50,350 photos on an iPad Pro (M1): the
+    /// photos 24.0 s, the albums 5.7 s and the events 10.7 s; naming places is not timed yet.
+    private static let savingPercent: KeyValuePairs<LibraryStep, Int> = [.photos: 56, .albums: 14, .events: 23, .places: 7]
+    /// Steps for waiting on the model, one for each second the pass says it still waits: a cold load took 25 to 30 s on that iPad.
+    static let modelSteps = 30
+
+    private var library = 0
+    private var waited = 0
+    private var embedding = false
+    private var completed = 0
+
+    /// The steps done and in all after `status`; nil when it gives nothing to count.
+    mutating func after(_ status: IndexStatus) -> (completed: Int, total: Int)? {
+        switch status {
+        case .readingLibrary(let listing?) where !embedding && listing.total > 0:
+            library = listing.total
+            return counted(share(of: Self.listingPercent, .photos, done: listing.total - listing.remaining, of: listing.total), of: before)
+        case .listingLibrary(let step) where !embedding && library > 0:
+            return counted(share(of: Self.listingPercent, step, done: 0, of: 1), of: before)
+        case .savingLibrary(let step, let done, let total) where !embedding && library > 0 && total > 0:
+            return counted(library + share(of: Self.savingPercent, step, done: done, of: total), of: before)
+        case .loadingModel where !embedding:
+            waited = min(waited + 1, Self.modelSteps - 1)
+            return counted(2 * library + waited, of: before)
+        case .embedding(let photos, _) where photos.total > 0:
+            embedding = true
+            let ahead = library > 0 || waited > 0 ? 2 * library + Self.modelSteps : 0
+            return counted(ahead + photos.total - photos.remaining, of: ahead + photos.total)
+        default:
+            return nil
+        }
+    }
+
+    /// The steps in all before the embedding starts: the library listed and saved, and the model's wait.
+    private var before: Int { 3 * library + Self.modelSteps }
+
+    /// The library's steps once `step` of `shares` is `done` of `total` rows through.
+    private func share(of shares: KeyValuePairs<LibraryStep, Int>, _ step: LibraryStep, done: Int, of total: Int) -> Int {
+        let ahead = shares.prefix { $0.key != step }.reduce(0) { $0 + $1.value }
+        let percent = shares.first { $0.key == step }?.value ?? 0
+        return library * (ahead * total + percent * min(done, total)) / (100 * total)
+    }
+
+    private mutating func counted(_ done: Int, of total: Int) -> (completed: Int, total: Int) {
+        completed = min(max(completed, done), total)
+        return (completed, total)
+    }
+}
+
+#if compiler(>=6.4) && canImport(Foundation, _version: 5027)
+@available(macOS 27, iOS 27, visionOS 27, *)
+extension ProgressManager {
+    /// Completed: a total never set, or 0, becomes 1.
+    func finish() {
+        setCounts { completed, total in
+            let all = max(total ?? 1, 1)
+            total = all
+            completed = all
+        }
+    }
+}
+#endif

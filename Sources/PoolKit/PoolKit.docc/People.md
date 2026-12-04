@@ -1,0 +1,72 @@
+# People
+
+Read faces with a face model you choose, group them into people, name them, and search by person.
+
+`PhotoIndex` reads faces, groups them into people, lets the person name and correct them, and searches by person. PoolKit ships no face model: you choose one and set it on the config. Reading and grouping faces is local, and PoolKit sends nothing about faces anywhere.
+
+## Choose a face model
+
+`PoolConfig.faces` is a `FaceSetup`: the model that reads faces and the way faces are grouped. It is nil in the standard setup, so nothing about faces runs until you set it.
+
+```swift
+var config = PoolConfig.standard(directory: directory)
+config.faces = .openModel("sface", in: directory)   // an open model installed in the directory
+let photos = PhotoIndex(config: config)
+```
+
+A face model sits behind two protocols in `PoolFaces`, so a model from any lab fits:
+
+- `FaceReading` takes a whole photo and returns its faces, each with a vector. A model brings its own way of finding faces.
+- `FaceGrouper` takes one model's vectors and what the person said, and returns groups of faces. It may throw `FaceModelError`, as a grouper in another process can; the stored groups then stay as they were.
+
+`FaceSetup.vision(source:makeEmbedder:)` pairs Apple Vision, which finds the faces, with any `FaceEmbedder`, and groups with PoolKit's own grouping. An adapter package can give a whole setup of its own, its own grouping included.
+
+## Read faces
+
+```swift
+let summary = try await photos.readFaces()       // after index()
+// summary.read, summary.faces, summary.unreadable, summary.groups
+```
+
+- It reads the stills the index holds, each once for each model. Screenshots are left out unless the query's `kinds` ask for them. `readFaces(in:)` takes a `PhotoQuery` whose filters narrow which photos are read.
+- `status` reports `.readingFaces(read:faces:)`, then `.ready`.
+- Cancel the task to stop. The faces saved so far stay, and the next call reads the rest.
+- Grouping comes last. A call stopped before it leaves the grouping owed, and the next call groups even when no photo is left to read.
+- A photo that cannot be loaded or read now counts as `unreadable` and waits for the next call.
+- A background wake never reads faces. Call `readFaces()` while the app is open.
+
+## List, name and correct people
+
+```swift
+let people = try await photos.people()           // named people first, then groups nobody named
+try await photos.name(people[0], as: "Maya")
+let faces = try await photos.faces(of: people[0])
+try await photos.reject(faces[3], from: people[0])   // "this is not Maya"
+try await photos.merge(people[4], into: people[0])   // "these are one person"
+```
+
+- `people()` lists the people named, most photos first, then the groups nobody named yet that are in two photos or more. A group's id, such as `g12`, holds only until faces are grouped again.
+- Each `PersonSummary` remembers what was shown. An edit made from it throws `people.changed` once the group or the people have changed since, and writes nothing: read `people()` again.
+- A name someone else has is refused with `people.name_taken`. To say a group is someone already named, merge it into them.
+- People Photos names are listed too, and can be renamed, corrected and merged like anyone else. The first edit makes them someone of the record.
+- As for a search, photos the person stopped sharing leave the index before people are read, so their faces never show. A correction about a face that has left is refused with `people.changed`.
+- What the person said is kept in `PoolConfig.people`, a JSON file in the config's directory in the standard setup. It points at faces by photo and place in the photo, so it holds when faces are read again or by another model.
+
+## Search by person
+
+```swift
+var query = PhotoQuery()
+query.people = ["Maya"]
+query.alone = true                               // nobody else in the photo
+let matches = try await photos.search(query)
+```
+
+`query.people` takes a person's name, their id, `me`, or the id of a group nobody has named yet, so a tap on any row of `people()` can show that row's photos:
+
+```swift
+query.people = [person.id]                       // "p3", or "g12" for a group nobody named
+```
+
+A group's id holds only until faces are grouped again, after `readFaces()` reads new photos or after an edit. Then the id has either gone or names the group as it is now, which may hold more faces or fewer than the row showed. Naming a group also retires its id: search by the name. Read `people()` again for the ids as they are.
+
+A name or id nobody goes by throws `people.unknown_person`. Without `config.faces`, a query that names someone throws `not_supported`.

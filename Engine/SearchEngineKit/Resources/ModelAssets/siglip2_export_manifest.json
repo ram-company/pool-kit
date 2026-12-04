@@ -1,0 +1,41 @@
+{
+  "source_model": "ViT-B-16-SigLIP2",
+  "pretrained_tag": "webli",
+  "model_impl": "open_clip",
+  "asset_prefix": "siglip2_base_patch16_224",
+  "precision": "float16",
+  "model_type": "siglip2_openclip",
+  "embedding_dim": 768,
+  "components": [
+    "batch",
+    "text"
+  ],
+  "image_size": 224,
+  "image_rescale_factor": 0.00392156862745098,
+  "image_mean": [
+    0.5,
+    0.5,
+    0.5
+  ],
+  "image_std": [
+    0.5,
+    0.5,
+    0.5
+  ],
+  "image_inputs": {
+    "batch": "colorImage"
+  },
+  "text_max_length": 64,
+  "text_tokenizer": "Gemma SentencePiece",
+  "text_tokenizer_repo": "timm/ViT-B-16-SigLIP2",
+  "text_tokenizer_model_repo": "google/siglip2-base-patch16-224",
+  "text_cleaning": "open_clip canonicalize: replace underscores, remove ASCII punctuation, lowercase, collapse whitespace",
+  "text_inputs": [
+    "input_ids",
+    "attention_mask"
+  ],
+  "compression": {
+    "type": "kmeans_palettization",
+    "nbits": 8
+  }
+}

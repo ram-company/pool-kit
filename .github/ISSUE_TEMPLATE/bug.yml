@@ -1,0 +1,25 @@
+name: Bug
+description: A crash, a hang, or a search that returned something wrong.
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you called, and what came back. Paste a stack trace for a crash.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: For a search, describe the photo you expected in words. Please do not attach people's photos.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The PoolKit commit or version, the platform and its version, and the device
+      placeholder: "main at 1a2b3c4, iOS 18.4, iPhone 15"
+    validations:
+      required: true

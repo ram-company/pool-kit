@@ -1,0 +1,341 @@
+import CoreGraphics
+import Foundation
+@_spi(PoolCLI) import PoolFaceGrouping
+import PoolFacesTesting
+import PoolIndexTesting
+@_spi(PoolCLI) @testable import PoolKit
+import PoolSourcesTesting
+import Synchronization
+import Testing
+
+/// The time limit turns a job that never ends into a failure, not a hang.
+@Suite(.timeLimit(.minutes(1))) struct PeopleTests {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "poolkit-people-\(UUID().uuidString)")
+
+    /// Sixteen photos, each with one face: the first eight of one person, the rest of another. Each image has
+    /// its own width, which is how the reader tells them apart.
+    @available(macOS 26, iOS 26, visionOS 26, *)
+    private func config(library: ([PhotoRecord], [String: CGImage]) -> any AssetSource = { InMemoryAssetSource(records: $0, images: $1) }) throws -> PoolConfig {
+        var config = try writerConfig(directory: directory, count: 0, backend: SlowBackend(delay: .zero, batches: .init()))
+        var images = [String: CGImage](), vectors = [Int: [Float]](), faces = MadeUpFaces()
+        let records = try (0..<16).map { n in
+            let width = 16 + n
+            let context = try #require(CGContext(
+                data: nil, width: width, height: 12, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue,
+            ))
+            images["photo-\(n)"] = try #require(context.makeImage())
+            vectors[width] = faces.face(of: n < 8 ? 1 : 2)
+            return PhotoRecord(
+                id: "photo-\(n)", source: "memory", contentSignature: "1", creationDate: Date(timeIntervalSince1970: Double(n)),
+                modificationDate: nil, location: nil, kind: .photo, isScreenshot: false, isFavorite: false, pixelWidth: width, pixelHeight: 12, duration: .zero,
+            )
+        }
+        config.photoLibrary = library(records, images)
+        let reader = FixedFaceReader { [vectors] image in
+            vectors[image.width].map { values in
+                [FoundFace(
+                    box: FaceBox(x: 0.25, y: 0.25, width: 0.5, height: 0.5), pixels: 200, quality: 0.9, roll: 0, yaw: 0, pitch: 0, sharpness: nil,
+                    eyeOpenness: nil, vector: FaceVector(source: "made-up", revision: "1", confidence: nil, values: values))]
+            }
+        }
+        config.faces = FaceSetup(source: "made-up", makeReader: { reader }) { _ in
+            PoolFaceGrouper(options: FaceGrouping.Options(link: 0.85, minimumNeighbours: 3, accept: 0.6, merge: 0.85))
+        }
+        return config
+    }
+
+    private func photos(of names: Set<String>) -> PhotoQuery {
+        var query = PhotoQuery()
+        query.people = names
+        query.sort = .newest
+        query.limit = 100
+        return query
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func facesReadAreGroupedIntoPeopleTheAppNamesAndSearchesBy() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        try await index.index()
+        #expect(try await index.people().isEmpty)
+
+        let summary = try await index.readFaces()
+        #expect(summary.read == 16 && summary.faces == 16 && summary.groups == 2)
+        let groups = try await index.people()
+        #expect(groups.map(\.photoCount) == [8, 8] && groups.allSatisfy { $0.name == nil })
+
+        try await index.name(groups[0], as: "Maya")
+        let people = try await index.people()
+        let maya = try #require(people.first)
+        #expect(maya.name == "Maya" && maya.photoCount == 8 && people.count == 2)
+        #expect(try await index.faces(of: maya).count == 8)
+
+        let found = try await index.search(photos(of: ["Maya"]))
+        #expect(Set(found.matches.map(\.photo.id)) == Set(try await index.faces(of: maya).map(\.photo)))
+        #expect(found.matches.count == 8)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aGroupNobodyNamedIsSearchedByItsIdUntilItIsNamed() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        try await index.index()
+        try await index.readFaces()
+        let group = try #require(try await index.people().first)
+        #expect(group.name == nil && group.id.hasPrefix("g"))
+
+        let found = try await index.search(photos(of: [group.id]))
+        #expect(Set(found.matches.map(\.photo.id)) == Set(try await index.faces(of: group).map(\.photo)))
+        #expect(found.matches.count == 8)
+
+        // Named, the group goes by the person's id and name: its own id has gone, like one a regroup dropped.
+        try await index.name(group, as: "Maya")
+        for gone in [group.id, "g999"] {
+            do throws(PhotoIndexError) {
+                _ = try await index.search(photos(of: [gone]))
+                Issue.record("searched \(gone)")
+            } catch {
+                #expect(error.code == "people.unknown_person")
+            }
+        }
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aGroupsIdWinsOverAPersonNamedLikeIt() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        try await index.index()
+        try await index.readFaces()
+        let groups = try await index.people()
+        let unnamed = groups[0]
+        try await index.name(groups[1], as: unnamed.id.uppercased())
+        let row = try #require(try await index.people().first { $0.id == unnamed.id })
+
+        let found = try await index.search(photos(of: [unnamed.id]))
+        #expect(Set(found.matches.map(\.photo.id)) == Set(try await index.faces(of: row).map(\.photo)))
+        let named = try await index.search(photos(of: [unnamed.id.uppercased()]))
+        #expect(Set(named.matches.map(\.photo.id)).isDisjoint(with: found.matches.map(\.photo.id)))
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func anEditMadeFromPeopleReadBeforeAnotherEditIsRefused() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        try await index.index()
+        try await index.readFaces()
+        let groups = try await index.people()
+        try await index.name(groups[0], as: "Maya")
+        await #expect(throws: PhotoIndexError.self) { try await index.name(groups[1], as: "Lee") }
+        try await index.name(try await index.people()[1], as: "Lee")
+        #expect(Set(try await index.people().compactMap(\.name)) == ["Maya", "Lee"])
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func facesSavedByARunStoppedBeforeGroupingAreGroupedByTheNextRun() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = try config()
+        let index = PhotoIndex(config: config)
+        try await index.index()
+        // What a run cut before grouping leaves: every photo read for faces, and no groups.
+        let store = try config.openIndex(config.model.signature, config.people, .writing)
+        let rows = try store.pendingFaces(PhotoQuery(), source: "made-up", revision: "1", after: 0, limit: 100)
+        let reader = try #require(config.faces).makeReader()
+        var read = [(rowID: Int64, faces: [FoundFace])]()
+        for row in rows {
+            let image = try #require(await config.photoLibrary?.jobImage(for: row.record, side: 1200))
+            read.append((row.rowID, try await reader.faces(in: image)))
+        }
+        try store.saveFaces(read, source: "made-up", revision: "1")
+        #expect(try await index.people().isEmpty)
+
+        let summary = try await index.readFaces()
+        #expect(summary.read == 0 && summary.groups == 2)
+        #expect(try await index.people().count == 2)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func faceReadingLeftUnfinishedGoesOnAtTheNextOpening() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        config.resumesUnfinishedWork = true
+        try await PhotoIndex(config: config).index()
+        WorkIntents(directory: directory).begin(UnfinishedWork(kind: .faces, scope: PhotoQuery(), started: .now))
+
+        let reopened = PhotoIndex(config: config)
+        await Resumption.task(for: reopened)?.value
+        #expect(try await reopened.people().count == 2)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func faceReadingLeftUnfinishedIsDroppedWithoutAFaceSetup() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        config.faces = nil
+        config.resumesUnfinishedWork = true
+        try await PhotoIndex(config: config).index()
+        WorkIntents(directory: directory).begin(UnfinishedWork(kind: .faces, scope: PhotoQuery(), started: .now))
+
+        let reopened = PhotoIndex(config: config)
+        await Resumption.task(for: reopened)?.value
+        #expect(reopened.unfinished.isEmpty)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func withoutAFaceSetupPeopleAndSearchingByPersonAreRefused() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        config.faces = nil
+        let index = PhotoIndex(config: config)
+        try await index.index()
+        await #expect(throws: PhotoIndexError.self) { try await index.readFaces() }
+        await #expect(throws: PhotoIndexError.self) { try await index.search(photos(of: ["Maya"])) }
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func someoneOnlyPhotosNamesCanBeRenamedAndCorrected() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Photos names the first person in all eight of their photos, at the centre of the face.
+        let named = (0..<8).map { NamedFace(person: "photos-ana", name: "Ana", isOwner: false, photo: "photo-\($0)", x: 0.5, y: 0.5) }
+        let index = PhotoIndex(config: try config { NamingSource(base: InMemoryAssetSource(records: $0, images: $1), named: named) })
+        try await index.index()
+        try await index.readFaces()
+        let ana = try #require(try await index.people().first { $0.name == "Ana" })
+        #expect(ana.photoCount == 8)
+        let face = try #require(try await index.faces(of: ana).last)
+        try await index.reject(face, from: ana)
+        let after = try #require(try await index.people().first { $0.name == "Ana" })
+        #expect(after.photoCount == 7)
+        try await index.name(after, as: "Anna")
+        #expect(try await index.people().first?.name == "Anna")
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func peopleLeaveOutPhotosThePersonStoppedSharingAndAFaceThatLeftCannotBeCorrected() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sharing = Mutex<SharingSource?>(nil)
+        let config = try config { records, images in
+            let source = SharingSource(id: "memory", records: records, images: images)
+            sharing.withLock { $0 = source }
+            return source
+        }
+        let index = PhotoIndex(config: config)
+        try await index.index()
+        try await index.readFaces()
+        try await index.name(try await index.people()[0], as: "Maya")
+        let maya = try #require(try await index.people().first)
+        let faces = try await index.faces(of: maya)
+        let first = try #require(faces.first)
+        let source = try #require(sharing.withLock { $0 })
+        let kept = Set((0..<16).map { "photo-\($0)" }).subtracting([first.photo])
+        source.share(.only(kept))
+
+        let now = try #require(try await index.people().first { $0.name == "Maya" })
+        #expect(now.photoCount == 7)
+        #expect(try await index.faces(of: now).contains { $0.photo == first.photo } == false)
+        let decisions = try config.people.load().decisions.count
+        await #expect(throws: PhotoIndexError.self) { try await index.reject(first, from: now) }
+        #expect(try config.people.load().decisions.count == decisions)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aNameFromPhotosLeftBehindByARenameIsFreeAgain() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let named = (0..<8).map { NamedFace(person: "photos-ana", name: "Ana", isOwner: false, photo: "photo-\($0)", x: 0.5, y: 0.5) }
+        let index = PhotoIndex(config: try config { NamingSource(base: InMemoryAssetSource(records: $0, images: $1), named: named) })
+        try await index.index()
+        try await index.readFaces()
+        try await index.name(try #require(try await index.people().first { $0.name == "Ana" }), as: "Anna")
+        let other = try #require(try await index.people().first { $0.name == nil })
+        try await index.name(other, as: "Ana")
+        #expect(Set(try await index.people().compactMap(\.name)) == ["Anna", "Ana"])
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func anEditOfSomeonePhotosNoLongerNamesIsRefused() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let named = (0..<8).map { NamedFace(person: "photos-ana", name: "Ana", isOwner: false, photo: "photo-\($0)", x: 0.5, y: 0.5) }
+        let naming = Mutex<NamingSource?>(nil)
+        let config = try config { records, images in
+            let source = NamingSource(base: InMemoryAssetSource(records: records, images: images), named: named)
+            naming.withLock { $0 = source }
+            return source
+        }
+        let index = PhotoIndex(config: config)
+        try await index.index()
+        try await index.readFaces()
+        let ana = try #require(try await index.people().first { $0.name == "Ana" })
+        try #require(naming.withLock { $0 }).names.withLock { $0 = [] }
+        try await index.index()
+        #expect(try await index.people().contains { $0.name == "Ana" } == false)
+        await #expect(throws: PhotoIndexError.self) { try await index.name(ana, as: "Anna") }
+        #expect(try config.people.load().people.isEmpty)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aSearchTextNamingSomeoneIsReadAsThatPersonOnceTheConfigHasFaces() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        try await index.index()
+        try await index.readFaces()
+        try await index.name(try await index.people()[0], as: "Maya")
+        let maya = try #require(try await index.people().first { $0.name == "Maya" })
+        let read = try await index.interpret("Maya at the beach")
+        let person = try #require(read.candidates.first { if case .person = $0.payload { true } else { false } })
+        #expect(person.payload == .person(maya.id))
+        #expect(person.reason != .notSearchable)
+        #expect(try await index.search(read.query(accepting: [person.id])).matches.count == maya.photoCount)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFacePassNotesItsWorkUntilItEndsWell() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var broken = try config()
+        broken.faces = FaceSetup(source: "made-up", makeReader: { () throws(FaceModelError) -> any FaceReading in throw .unreadable("gone") }) { _ in
+            PoolFaceGrouper.tuned(for: "made-up")
+        }
+        try await PhotoIndex(config: broken).index()
+        await #expect(throws: PhotoIndexError.self) { try await PhotoIndex(config: broken).readFaces() }
+        let noted = try #require(PhotoIndex(config: broken).unfinished.first { $0.kind == .faces })
+        #expect(noted.scope == PhotoQuery())
+        try await PhotoIndex(config: try config()).readFaces()
+        #expect(PhotoIndex(config: broken).unfinished.contains { $0.kind == .faces } == false)
+    }
+
+    @Test func anAppBuildsPeopleAndFacesForItsOwnTests() {
+        let face = PersonFace(photo: "photo-1", box: FaceBox(x: 0.1, y: 0.2, width: 0.3, height: 0.3))
+        let maya = PersonSummary(id: "p1", name: "Maya", photoCount: 3, faceCount: 4, cover: face)
+        let group = PersonSummary(id: "g2", name: nil, photoCount: 2, faceCount: 2, cover: nil)
+        #expect(maya.name == "Maya" && maya.cover == face && group.name == nil)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aNameTwoPeopleShareIsNotReadAsEitherOfThem() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Photos names both people Maya: each is someone of their own.
+        let named = (0..<16).map { NamedFace(person: $0 < 8 ? "maya-one" : "maya-two", name: "Maya", isOwner: false, photo: "photo-\($0)", x: 0.5, y: 0.5) }
+        let index = PhotoIndex(config: try config { NamingSource(base: InMemoryAssetSource(records: $0, images: $1), named: named) })
+        try await index.index()
+        try await index.readFaces()
+        #expect(try await index.people().filter { $0.name == "Maya" }.count == 2)
+        let read = try await index.interpret("photos with Maya")
+        #expect(read.candidates.contains { if case .person = $0.payload { true } else { false } } == false)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aRefusedFaceQueryLeavesTheUnfinishedPassAlone() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var broken = try config()
+        broken.faces = FaceSetup(source: "made-up", makeReader: { () throws(FaceModelError) -> any FaceReading in throw .unreadable("gone") }) { _ in
+            PoolFaceGrouper.tuned(for: "made-up")
+        }
+        let index = PhotoIndex(config: broken)
+        try await index.index()
+        await #expect(throws: PhotoIndexError.self) { try await index.readFaces() }
+        var byPerson = PhotoQuery()
+        byPerson.people = ["Maya"]
+        await #expect(throws: PhotoIndexError.self) { try await index.readFaces(in: byPerson) }
+        #expect(index.unfinished.first { $0.kind == .faces }?.scope == PhotoQuery())
+    }
+}
+
+/// A source that also names people in its photos, as Photos does; its names may change between passes.
+private final class NamingSource: AssetSource {
+    let base: InMemoryAssetSource
+    let names: Mutex<[NamedFace]>
+
+    init(base: InMemoryAssetSource, named: [NamedFace]) {
+        self.base = base
+        names = Mutex(named)
+    }
+
+    var id: String { base.id }
+    func requireAccess() throws(SourceError) { try base.requireAccess() }
+    func assets() async throws(SourceError) -> [PhotoRecord] { try await base.assets() }
+    func namedFaces() async throws(SourceError) -> [NamedFace]? { names.withLock { $0 } }
+    func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage { try await base.image(for: asset, longSide: longSide) }
+}

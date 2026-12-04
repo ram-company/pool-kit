@@ -1,0 +1,162 @@
+import Darwin
+public import Foundation
+public import PoolSearch
+
+/// Work a call started and has not finished, kept on disk so reopening the app or a background wake can go
+/// on with it after a kill, a crash or a dead battery.
+public struct UnfinishedWork: Sendable, Hashable, Codable {
+    public enum Kind: String, Sendable, Hashable, Codable {
+        /// `index()` or `indexContinuingInBackground(title:subtitle:)`; `keepsCurrent`'s passes, which skip iCloud, write none.
+        case index
+        /// `readText(in:)`, over `scope`.
+        case text
+        /// `readFaces(in:)`, over `scope`.
+        case faces
+    }
+
+    public var kind: Kind
+    /// The photos the job covers; nil for a pass, which covers the library.
+    public var scope: PhotoQuery?
+    public var started: Date
+
+    public init(kind: Kind, scope: PhotoQuery? = nil, started: Date) {
+        self.kind = kind
+        self.scope = scope
+        self.started = started
+    }
+}
+
+/// The unfinished work of one index directory, one entry per kind. Each job keeps its own small file beside the
+/// index, `unfinished-<kind>-<start>.json`, written before the job starts and removed once it ends well, so one that
+/// stays says the job was cut short. A job only writes and removes its own file, so no two processes ever write
+/// over each other and there is no lock to hold or wait on. Each write is whole and survives power loss.
+struct WorkIntents: Sendable {
+    static let prefix = "unfinished-"
+
+    let directory: URL
+
+    init(directory: URL) {
+        self.directory = directory.standardizedFileURL
+    }
+
+    /// What is unfinished now, oldest first, the newest entry of each kind. Each entry is read on its own, so a file
+    /// this version cannot read is left out, and one an older version wrote gets defaults for fields added since.
+    var all: [UnfinishedWork] {
+        let work = records().map(\.work) + olderEntries().filter { !isRetired($0) }
+        let newest = Dictionary(work.map { ($0.kind, $0) }) { $0.started >= $1.started ? $0 : $1 }
+        return newest.values.sorted { $0.started < $1.started }
+    }
+
+    /// The one file older versions kept every entry in. Only read: a job that begins retires the entry of its kind
+    /// with a marker file of its own, so no stale snapshot of the shared file can ever bring an entry back.
+    var file: URL { directory.appending(path: Self.olderFileName) }
+    static let olderFileName = "unfinished.json"
+    private static let retiredPrefix = "unfinished-retired-"
+
+    private func olderEntries() -> [UnfinishedWork] {
+        guard let data = try? Data(contentsOf: file),
+              let stored = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let entries = stored["work"] as? [Any]
+        else { return [] }
+        return entries.compactMap(Self.entry)
+    }
+
+    private func retiredMarker(for work: UnfinishedWork) -> URL {
+        directory.appending(path: "\(Self.retiredPrefix)\(work.kind.rawValue)-\(Self.stamp(work)).json")
+    }
+
+    private func isRetired(_ work: UnfinishedWork) -> Bool {
+        FileManager.default.fileExists(atPath: retiredMarker(for: work).path)
+    }
+
+    /// An entry an older version wrote has no key for a scope field added since: it gets that field's default.
+    private static func entry(_ value: Any) -> UnfinishedWork? {
+        guard var entry = value as? [String: Any] else { return nil }
+        if let scope = entry["scope"] as? [String: Any] {
+            entry["scope"] = defaultScope().merging(scope) { $1 }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: entry) else { return nil }
+        return try? JSONDecoder().decode(UnfinishedWork.self, from: data)
+    }
+
+    private static func defaultScope() -> [String: Any] {
+        (try? JSONEncoder().encode(PhotoQuery())).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+    }
+
+    private static func stamp(_ work: UnfinishedWork) -> String {
+        String(work.started.timeIntervalSinceReferenceDate.bitPattern, radix: 16)
+    }
+
+    /// Notes `work` as started, replacing an entry of its kind. Its own file is written first and the older ones
+    /// removed after, so a cut between the two leaves both, and the newer stands for the kind.
+    func begin(_ work: UnfinishedWork) {
+        guard let data = try? JSONEncoder().encode(work), (try? DurableFile.write(data, to: file(for: work))) != nil else { return }
+        // By name, so a torn file of its kind goes too.
+        let own = file(for: work).lastPathComponent, kind = "\(Self.prefix)\(work.kind.rawValue)-"
+        for name in names() where name.hasPrefix(kind) && name != own { unlink(directory.appending(path: name).path) }
+        for older in olderEntries() where older.kind == work.kind && !isRetired(older) { try? DurableFile.write(Data(), to: retiredMarker(for: older)) }
+    }
+
+    /// Removes `work`, its job having ended well; an entry another job wrote since stays.
+    func end(_ work: UnfinishedWork) {
+        if olderEntries().contains(work), !isRetired(work) { try? DurableFile.write(Data(), to: retiredMarker(for: work)) }
+        guard unlink(file(for: work).path) == 0 else { return }
+        DurableFile.syncFolder(of: file(for: work))
+    }
+
+    func file(for work: UnfinishedWork) -> URL {
+        directory.appending(path: "\(Self.prefix)\(work.kind.rawValue)-\(Self.stamp(work)).json")
+    }
+
+    private func names() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { $0.hasPrefix(Self.prefix) && !$0.hasPrefix(Self.retiredPrefix) && $0.hasSuffix(".json") }
+    }
+
+    private func records() -> [(file: URL, work: UnfinishedWork)] {
+        names().compactMap { name in
+            let file = directory.appending(path: name)
+            return (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) }.flatMap(Self.entry).map { (file, $0) }
+        }
+    }
+}
+
+/// A small file written whole: a new file under another name, synced, renamed into place, and the folder
+/// synced, so a power cut leaves either the old file or the new one.
+enum DurableFile {
+    static func write(_ data: Data, to file: URL) throws(PhotoIndexError) {
+        let folder = file.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let partial = file.path + ".partial-\(UUID().uuidString)"
+        let descriptor = open(partial, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw .index(.io("Cannot write \(file.path)")) }
+        let written = data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
+        let synced = flush(descriptor)
+        close(descriptor)
+        guard written == data.count, synced == 0 else {
+            unlink(partial)
+            throw .index(.io("Cannot write \(file.path)"))
+        }
+        #if os(iOS) || os(visionOS)
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: partial)
+        #endif
+        guard rename(partial, file.path) == 0 else {
+            unlink(partial)
+            throw .index(.io("Cannot write \(file.path)"))
+        }
+        syncFolder(of: file)
+    }
+
+    /// A rename or removal is in the folder: without this a power cut could bring the old entry back.
+    static func syncFolder(of file: URL) {
+        let folder = open(file.deletingLastPathComponent().path, O_RDONLY | O_CLOEXEC)
+        guard folder >= 0 else { return }
+        _ = flush(folder)
+        close(folder)
+    }
+
+    /// `fsync` leaves data in the drive's cache on Apple's systems; `F_FULLFSYNC` asks the drive to write it (fsync(2)).
+    private static func flush(_ descriptor: Int32) -> Int32 {
+        fcntl(descriptor, F_FULLFSYNC) == 0 ? 0 : fsync(descriptor)
+    }
+}

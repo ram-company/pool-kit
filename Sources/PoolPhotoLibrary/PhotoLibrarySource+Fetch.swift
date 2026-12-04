@@ -1,0 +1,87 @@
+public import CoreGraphics
+import Foundation
+internal import ImageIO
+internal import Photos
+import PoolPhotoLibraryInternals
+@_spi(PoolCLI) public import PoolSources
+import Synchronization
+
+extension PhotoLibrarySource {
+    /// The ways PhotoKit hands over one photo's pixels, for a benchmark to compare on photos that
+    /// are only in iCloud.
+    public enum FetchStrategy: String, Sendable, Codable, CaseIterable {
+        /// `requestImage` resized exactly: what the jobs use.
+        case image
+        /// `requestImage` with the fast resize, which may answer a little larger than asked.
+        case imageFast
+        /// `requestImageDataAndOrientation`: the encoded file, downsampled here.
+        case imageData
+        /// `PHAssetResourceManager.requestData` for the photo's own resource, downsampled here. Through
+        /// another loader, the same as `imageData`.
+        case resource
+        /// The smallest copy iCloud holds that is large enough, else the photo's own resource.
+        case derivative
+    }
+
+    public struct Fetched: Sendable {
+        public var image: CGImage
+        /// Bytes PhotoKit handed over, for the strategies that give the encoded file.
+        public var bytes: Int?
+    }
+
+    /// The copy on this device when it is large enough, else iCloud's smallest copy that is. The loader
+    /// is not asked to download a picture: it answers small and oddly shaped photos with a stand-in,
+    /// and its own resize of a long page capture is too narrow to read.
+    @concurrent
+    public func jobImage(for asset: PhotoRecord, side: CGFloat, network: Bool) async -> CGImage? {
+        guard case .success(let asset)? = try? await Self.within(.seconds(5), { [self] in await sized(asset) }) else { return nil }
+        func large(_ fetched: Fetched?) -> CGImage? {
+            guard let image = fetched?.image, AssetSources.isJobSized(image, width: asset.pixelWidth, height: asset.pixelHeight, side: side) else { return nil }
+            return image
+        }
+        if let image = large(await fetch(asset, shortSide: side, strategy: .image, network: false, timeout: .seconds(5))) { return image }
+        guard network, fetchesFromICloud, !Task.isCancelled else { return nil }
+        return large(await fetch(asset, shortSide: side, strategy: .derivative, network: true, timeout: .seconds(60)))
+    }
+
+    /// One photo at `shortSide` through `strategy`, or nil when it is not there, the fetch failed
+    /// or the timeout passed. Every strategy reads through the loader; the two encoded ones differ
+    /// only on PhotoKit's.
+    @concurrent
+    public func fetch(_ asset: PhotoRecord, shortSide: CGFloat, strategy: FetchStrategy, network: Bool, timeout: Duration) async -> Fetched? {
+        guard case .success(let asset)? = try? await Self.within(timeout, { [self] in await sized(asset) }) else { return nil }
+        let size = AssetSources.jobTargetSize(width: asset.pixelWidth, height: asset.pixelHeight, side: shortSide)
+        guard size.width > 0 else { return nil }
+        let loader = loader
+        switch strategy {
+        case .image, .imageFast:
+            let request = ImageRequest(size: size, resizesExactly: strategy == .image, allowsNetwork: network)
+            guard case .success(let image)? = try? await Self.within(timeout, { () async throws(ImageFailure) in
+                try await loader.image(for: asset, request: request)
+            }) else { return nil }
+            return Fetched(image: image, bytes: nil)
+        case .imageData, .resource, .derivative:
+            let photoKit = loader as? PhotoKitImageLoader
+            let load: @Sendable () async throws(ImageFailure) -> Data = switch (strategy, photoKit) {
+            case (.imageData, let photoKit?): { () async throws(ImageFailure) in try await photoKit.imageData(for: asset, allowsNetwork: network) }
+            case (.resource, let photoKit?): { () async throws(ImageFailure) in try await photoKit.resourceData(for: asset, shortSide: nil, allowsNetwork: network) }
+            case (.derivative, _):
+                { () async throws(ImageFailure) in
+                    try await loader.data(for: asset, request: ImageDataRequest(copy: .smallest(shortSide: min(size.width, size.height)), allowsNetwork: network))
+                }
+            default: { () async throws(ImageFailure) in try await loader.data(for: asset, request: ImageDataRequest(allowsNetwork: network)) }
+            }
+            guard case .success(let data)? = try? await Self.within(timeout, load) else { return nil }
+            return Self.downsampled(data, longSide: max(size.width, size.height)).map { Fetched(image: $0, bytes: data.count) }
+        }
+    }
+
+    private static func downsampled(_ data: Data, longSide: CGFloat) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: longSide,
+        ] as CFDictionary)
+    }
+}

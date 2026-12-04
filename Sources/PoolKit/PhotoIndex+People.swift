@@ -1,0 +1,367 @@
+public import Foundation
+@_spi(PoolCLI) public import PoolFaces
+@_spi(PoolCLI) import PoolFaceGrouping
+@_spi(PoolCLI) public import PoolIndex
+@_spi(PoolCLI) import PoolIndexPipeline
+@_spi(PoolCLI) import PoolLicensingURLSession
+@_spi(PoolCLI) import PoolPeople
+@_spi(PoolCLI) public import PoolSearch
+
+/// Someone in the photos: a person the app named, or a group of faces nobody has named yet.
+public struct PersonSummary: Sendable, Hashable, Identifiable {
+    /// `p3` for someone named; `g12` for a group nobody named, which holds only until faces are grouped again.
+    public var id: String
+    /// Nil for a group nobody has named yet.
+    public var name: String?
+    public var photoCount: Int
+    public var faceCount: Int
+    /// Their best picture: eyes open, facing the camera, large and sharp.
+    public var cover: PersonFace?
+    /// What the app was shown: an edit made from it is refused once the group or the record has changed.
+    let seen: Seen
+
+    struct Seen: Sendable, Hashable {
+        /// A group's faces; empty for someone named.
+        var faces: Set<FaceAnchor>
+        var revision: Int
+        /// Who an edit is about: someone of the record, or someone only a source names; nil for a group.
+        var person: PersonReference?
+    }
+
+    var isNamed: Bool { seen.person != nil }
+
+    /// A summary for an app's own tests and previews. Edits made from it are refused with `people.changed`:
+    /// only a summary `people()` read says what the person was shown.
+    public init(id: String, name: String?, photoCount: Int, faceCount: Int, cover: PersonFace?) {
+        self.init(id: id, name: name, photoCount: photoCount, faceCount: faceCount, cover: cover, seen: Seen(faces: [], revision: -1, person: nil))
+    }
+
+    init(id: String, name: String?, photoCount: Int, faceCount: Int, cover: PersonFace?, seen: Seen) {
+        self.id = id
+        self.name = name
+        self.photoCount = photoCount
+        self.faceCount = faceCount
+        self.cover = cover
+        self.seen = seen
+    }
+}
+
+/// One face of someone: in which photo, and where in it, as a share of the upright photo from its top left.
+public struct PersonFace: Sendable, Hashable {
+    /// The photo's id, as `PhotoRecord.id` gives it.
+    public var photo: String
+    public var box: FaceBox
+
+    public init(photo: String, box: FaceBox) {
+        self.photo = photo
+        self.box = box
+    }
+
+    var anchor: FaceAnchor { FaceAnchor(photo: photo, box: box) }
+}
+
+extension PhotoIndex {
+    /// Reads the faces in the index's stills with `config.faces` and groups them into people, so
+    /// `people()` lists them and `PhotoQuery.people` finds them; `status` follows it as `.readingFaces`,
+    /// then `.ready`. It reads the stills `query`'s filters leave in (every one by default; its texts,
+    /// order and paging are not used), screenshots only when its `kinds` ask for them, and each photo
+    /// once for each model. Call it after `index()`. A photo that cannot be loaded or read now counts as
+    /// `unreadable` and waits for the next call.
+    ///
+    /// It goes through the same writer as `index()`: it waits for a pass of this directory in this
+    /// process, and while another process indexes the directory it throws `IndexError.indexerRunning`.
+    /// Cancel the task to leave: the faces saved so far stay, and the next call reads the rest. Grouping
+    /// comes last, and a call that was stopped before it leaves it owed: the next call groups even when
+    /// no photo is left to read. A background wake never reads faces.
+    /// Until it ends well, `unfinished` holds a `.faces` entry with `query`, so a pass cut short can be read again.
+    @discardableResult
+    @concurrent public func readFaces(in query: PhotoQuery = PhotoQuery()) async throws(PhotoIndexError) -> FaceSummary {
+        try await readFaces(in: query, counts: nil)
+    }
+
+    #if compiler(>=6.4) && canImport(Foundation, _version: 5027)
+    /// `readFaces(in:)`, reporting into `progress` as well: its counts are the photos read of those the job found
+    /// unread when it began, and it finishes when the call succeeds, grouping included. Photos that could not be
+    /// read are not counted as read. When the call throws, Foundation counts the subprogress as done once it returns.
+    @available(macOS 27, iOS 27, visionOS 27, *)
+    @discardableResult
+    @concurrent public func readFaces(in query: PhotoQuery = PhotoQuery(), progress: consuming Subprogress) async throws(PhotoIndexError) -> FaceSummary {
+        let manager = progress.start(totalCount: nil)
+        let summary = try await readFaces(in: query) { read, unread in
+            guard unread > 0 else { return }
+            manager.setCounts { completed, total in
+                completed = min(read, unread)
+                total = unread
+            }
+        }
+        manager.finish()
+        return summary
+    }
+    #endif
+
+    /// The face job in its own run of the writer; `counts` hears the photos read and those unread when it began.
+    func readFaces(in query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?) async throws(PhotoIndexError) -> FaceSummary {
+        guard let setup = config.faces else { throw .notSupported("Reading faces needs a face model: set config.faces.") }
+        // A refused query must not replace the unfinished pass it would have saved over.
+        do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
+        guard query.people.isEmpty else { throw .notSupported("Reading the faces of photos chosen by person is not built yet.") }
+        license.noteUse()
+        defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
+        return try await writer.pass(for: nil, open: opener(.writing), progress: { _ in }) { [self] store, publish in
+            let intents = WorkIntents(directory: config.directory)
+            let intent = UnfinishedWork(kind: .faces, scope: query, started: .now)
+            intents.begin(intent)
+            do throws(PhotoIndexError) {
+                let summary = try await readFaces(store, query: query, setup: setup, counts: counts, publish: publish)
+                intents.end(intent)
+                return .success(summary)
+            } catch PhotoIndexError.index(.cancelled) {
+                return .failure(.indexing(.cancelled))
+            } catch {
+                return .failure(Task.isCancelled ? .indexing(.cancelled) : error)
+            }
+        }
+    }
+
+    private func readFaces(
+        _ store: OpenedIndex, query: PhotoQuery, setup: FaceSetup, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?,
+        publish: @escaping IndexWriter.Publish,
+    ) async throws(PhotoIndexError) -> FaceSummary {
+        if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
+        let index = try Self.peopleIndex(store)
+        var summary = FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil)
+        var model: (source: String, revision: String)?
+        if let source = config.photoLibrary {
+            // The job lists nothing: without this, a source that refuses would read as photos that cannot be loaded.
+            do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
+            let scope: PhotoQuery
+            do throws(IndexError) { scope = try store.settled(query) } catch { throw .index(error) }
+            guard scope.sources.isEmpty || scope.sources.contains(source.id) else {
+                throw .notSupported("Reading the faces of a source other than the config's photo library is not built yet.")
+            }
+            let reader: any FaceReading
+            do throws(FaceModelError) { reader = try setup.makeReader() } catch { throw .faces(error) }
+            model = (reader.source, reader.revision)
+            let unread: Int
+            do throws(IndexError) { unread = counts == nil ? 0 : try Self.unreadFaces(in: scope, of: source, reader: reader, store) } catch { throw .index(error) }
+            let indexer = try indexer(on: store)
+            publish(.readingFaces(read: 0, faces: 0))
+            let report = { @Sendable (status: IndexStatus) in
+                publish(status)
+                if case .readingFaces(let read, _) = status { counts?(read, unread) }
+            }
+            // A photo at reading size is far larger than at the model's: no more in flight than a pass loads at once.
+            let width = config.indexOptions.localWorkers
+            let result = await following(indexer, publish: report) { () async -> Result<FaceSummary, PhotoIndexError> in
+                do throws(IndexingError<PhotoIndexError>) {
+                    return .success(try await indexer.readFaces(source: source, query: scope, reader: reader, width: width))
+                } catch {
+                    return .failure(PhotoIndexError(error))
+                }
+            }
+            summary = try result.get()
+        }
+        let record = try Self.record(config.people)
+        do throws(GroupingError<IndexError>) {
+            summary.groups = try People.regroup(
+                index: index, record: record, sources: [setup.source], source: model?.source ?? setup.source, revision: model?.revision,
+                grouper: { source, _ in setup.makeGrouper(source) },
+            ).groups
+        } catch {
+            if Task.isCancelled { throw .indexing(.cancelled) }
+            switch error {
+            case .index(let error): throw .index(error)
+            case .grouper(let error): throw .faces(error)
+            }
+        }
+        do throws(IndexError) {
+            publish(.ready(try store.progress()))
+        } catch {
+            throw Task.isCancelled ? .indexing(.cancelled) : .index(error)
+        }
+        try saveQueuedReads(in: store)
+        return summary
+    }
+
+    /// The stills `scope` leaves in that `reader`'s model has not read, counted as the face job pages them.
+    private static func unreadFaces(in scope: PhotoQuery, of source: any AssetSource, reader: any FaceReading, _ store: OpenedIndex) throws(IndexError) -> Int {
+        guard var scoped = Indexer<PhotoIndexError>.scope(scope, to: source) else { return 0 }
+        if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
+        var unread = 0, cursor: Int64 = 0
+        while true {
+            if Task.isCancelled { throw .cancelled }
+            let rows = try store.pendingFaces(scoped, source: reader.source, revision: reader.revision, after: cursor, limit: 1024)
+            guard let last = rows.last else { return unread }
+            unread += rows.count { scoped.containsRegion($0.record) }
+            cursor = last.rowID
+        }
+    }
+
+    /// Everyone in the photos: the people the app named, most photos first, then the groups nobody has
+    /// named yet that are in two photos or more, largest first. Throws `not_supported` without `config.faces`;
+    /// until `readFaces()` has run it holds only the people the record or the library names. Each
+    /// row's `id` searches its photos through `PhotoQuery.people`; a group's id holds until faces are grouped again.
+    @concurrent public func people() async throws(PhotoIndexError) -> [PersonSummary] {
+        let (people, record) = try await current()
+        let named = people.people.filter { !$0.hidden }.map { view in
+            PersonSummary(
+                id: view.id, name: view.name, photoCount: view.photoRows.count, faceCount: view.faces.count,
+                cover: people.bestShots(of: view.faces, limit: 1).first.map(Self.face),
+                seen: .init(faces: [], revision: record.revision, person: Self.reference(view)))
+        }
+        let unnamed = people.groups.filter(Self.isListed).map { group in
+            PersonSummary(
+                id: Self.id(of: group), name: nil, photoCount: group.photoCount, faceCount: group.faces.count,
+                cover: people.bestShots(of: group.faces, limit: 1).first.map(Self.face),
+                seen: .init(faces: Set(group.faces.compactMap { people.faces[$0]?.anchor }), revision: record.revision, person: nil))
+        }
+        return named + unnamed
+    }
+
+    /// The faces of `person`, best pictures first and one a photo while there are others, up to `limit`.
+    @concurrent public func faces(of person: PersonSummary, limit: Int = 24) async throws(PhotoIndexError) -> [PersonFace] {
+        let (people, _) = try await current()
+        let faces: [Int64]
+        if person.isNamed {
+            guard let view = people.person(matching: person.id) else { throw .people(.unknownPerson(person.id, known: people.people.map(\.name))) }
+            faces = view.faces
+        } else {
+            faces = try Self.group(person, in: people).faces
+        }
+        return people.bestShots(of: faces, limit: limit).map(Self.face)
+    }
+
+    /// Names `person`: a group nobody named becomes someone of that name, and someone named goes by
+    /// `name` from now on. A name someone else has is refused (`people.name_taken`, `people.name_in_use`):
+    /// to say a group is someone already named, `merge` it into them. Refused with `people.changed` when
+    /// the group or the people have changed since `people()` read them.
+    @concurrent public func name(_ person: PersonSummary, as name: String) async throws(PhotoIndexError) {
+        try await edit(person) { people throws(PhotoIndexError) in
+            if let named = person.seen.person { return [.rename(named, to: name)] }
+            return [.name(faces: people.exemplars(of: try Self.group(person, in: people).faces), name: name, merge: false)]
+        }
+    }
+
+    /// "This is not them": `face` leaves `person`, who must be someone named, and never joins them again.
+    @concurrent public func reject(_ face: PersonFace, from person: PersonSummary) async throws(PhotoIndexError) {
+        guard let named = person.seen.person else { throw .people(.invalid("Name the group first: only someone named can be told a face is not them.")) }
+        try await edit(person) { people throws(PhotoIndexError) in
+            // The face must still be theirs: one that left with its photo or an edit would be a correction about nothing.
+            let found = People.Anchors(Array(people.faces.values), resolving: [face.anchor]).face(at: face.anchor)
+            guard let found, people.facePerson[found] == person.id else { throw .people(.changed) }
+            return [.reject(faces: [face.anchor], from: named)]
+        }
+    }
+
+    /// "These are one person": `person`, someone named or a group nobody named, becomes `other`, who must be named.
+    @concurrent public func merge(_ person: PersonSummary, into other: PersonSummary) async throws(PhotoIndexError) {
+        guard let into = other.seen.person else { throw .people(.invalid("Merge into someone named: name the group first.")) }
+        try await edit(person, other) { people throws(PhotoIndexError) in
+            if let from = person.seen.person { return [.merge(from: from, into: into)] }
+            return [.assign(faces: people.exemplars(of: try Self.group(person, in: people).faces), to: into)]
+        }
+    }
+
+    /// One save of `changes`, worked out on the people as they are now, refused when any of `seen` has changed.
+    private func edit(_ seen: PersonSummary..., changes: (People) throws(PhotoIndexError) -> [PeopleChange]) async throws(PhotoIndexError) {
+        let (people, record) = try await current()
+        guard seen.allSatisfy({ $0.seen.revision == record.revision }) else { throw .people(.changed) }
+        // Someone only a source named must still be named there: an edit would otherwise bring them back.
+        for summary in seen {
+            if case .imported(let known)? = summary.seen.person, !people.people.contains(where: { $0.imported == known.key }) { throw .people(.changed) }
+        }
+        let wanted = try changes(people)
+        // A source's name taken over by someone of the record goes by what the record says now, so it is free again.
+        let imported = people.imported.filter { known in !record.people.contains { $0.imported == known.key } }
+        do throws(PeopleError) { try config.people.apply(wanted, imported: imported, expecting: record.revision) } catch { throw .people(error) }
+    }
+
+    /// The people as the index and the record give them now, and that record. As for a search, photos the
+    /// person no longer shares leave the index first, and it reads again when more leave meanwhile.
+    private func current() async throws(PhotoIndexError) -> (People, PeopleRecord) {
+        guard let setup = config.faces else { throw .notSupported("People need a face model: set config.faces and call readFaces().") }
+        let store = try await readable()
+        for _ in 0..<2 {
+            if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
+            guard let source = config.photoLibrary else { return try Self.current(store, setup: setup, store: config.people) }
+            let before: Set<String>
+            do throws(IndexError) { before = try store.photoIDs(source: source.id) } catch { throw .index(error) }
+            let read = try Self.current(store, setup: setup, store: config.people)
+            switch await source.readable() {
+            case .all: return read
+            case .withheld(let reason): throw .source(reason)
+            case .only(let ids):
+                // The read is checked by the photos it holds, not by the index now, which another call may have pruned since.
+                let shown = Set(read.0.faces.values.map(\.photo)).intersection(before)
+                let held: Set<String>
+                do throws(IndexError) { held = try store.photoIDs(source: source.id) } catch { throw .index(error) }
+                if shown.isSubset(of: ids), held.isSubset(of: ids) { return read }
+            }
+        }
+        throw .source(.unreadable("The photos the person shares kept changing while people were read."))
+    }
+
+    static func current(_ store: OpenedIndex, setup: FaceSetup, store record: any PeopleStore) throws(PhotoIndexError) -> (People, PeopleRecord) {
+        let index = try peopleIndex(store), saved = try self.record(record)
+        do throws(IndexError) {
+            return (try People.current(index: index, record: saved, sources: [setup.source]), saved)
+        } catch {
+            throw .index(error)
+        }
+    }
+
+    static func record(_ store: any PeopleStore) throws(PhotoIndexError) -> PeopleRecord {
+        do throws(PeopleError) { return try store.load() } catch { throw .people(error) }
+    }
+
+    static func peopleIndex(_ store: OpenedIndex) throws(PhotoIndexError) -> any PeopleIndex<IndexError> {
+        guard let index = store as? any PeopleIndex<IndexError> else { throw .notSupported("This config's index cannot say who is in a photo.") }
+        return index
+    }
+
+    /// The group `person` was read from, while it still has exactly the faces it had.
+    private static func group(_ person: PersonSummary, in people: People) throws(PhotoIndexError) -> People.GroupView {
+        guard let group = people.groups.first(where: { group in
+            group.faces.count == person.seen.faces.count && Set(group.faces.compactMap { people.faces[$0]?.anchor }) == person.seen.faces
+        }) else { throw .people(.changed) }
+        return group
+    }
+
+    private static func face(_ record: FaceRecord) -> PersonFace { PersonFace(photo: record.photo, box: record.box) }
+
+    /// A group nobody named that `people()` lists, and `query.people` takes by its id.
+    static func isListed(_ group: People.GroupView) -> Bool {
+        group.person == nil && !group.ignored && !group.mixed && group.photoCount >= 2
+    }
+
+    static func id(of group: People.GroupView) -> String { "g\(group.id)" }
+
+    /// Someone of the record by id, or someone only a source names by the source's own id, which the record adopts on the first edit.
+    private static func reference(_ view: People.PersonView) -> PersonReference {
+        guard let key = view.imported else { return .known(view.id) }
+        return .imported(ImportedPerson(key: key, name: view.name, isOwner: view.isOwner))
+    }
+}
+
+/// Who the names in a query are, from the faces the index read and the record of people.
+struct IndexPeople: PeopleLookup {
+    let store: OpenedIndex
+    let config: PoolConfig
+
+    func people(named names: [String]) throws(PhotoIndexError) -> [PersonPhotos] {
+        guard let setup = config.faces else { throw .notSupported("Searching by person needs a face model: set config.faces and call readFaces().") }
+        let (people, _) = try PhotoIndex.current(store, setup: setup, store: config.people)
+        return try names.map { name throws(PhotoIndexError) in
+            // A group's id holds until faces are grouped again: then it has gone, or names the group as it is now.
+            // It wins over a person whose name only matches it in another case, such as `G1`.
+            if let group = people.groups.first(where: { PhotoIndex.isListed($0) && PhotoIndex.id(of: $0) == name }) {
+                let rows = Set(group.faces.compactMap { people.faces[$0]?.photoRow })
+                return PersonPhotos(person: PersonRef(id: name, name: name), photoRows: rows.sorted(), faces: group.faces)
+            }
+            guard let person = people.person(matching: name) else {
+                throw .people(.unknownPerson(name, known: people.people.map(\.name)))
+            }
+            return person.photos
+        }
+    }
+}

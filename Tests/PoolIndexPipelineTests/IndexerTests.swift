@@ -1,0 +1,355 @@
+import CoreGraphics
+import Foundation
+@_spi(PoolCLI) import PoolCategories
+@_spi(PoolCLI) import PoolCategoriesTesting
+@_spi(PoolCLI) import PoolIndex
+@_spi(PoolCLI) @testable import PoolIndexPipeline
+@_spi(PoolCLI) import PoolIndexTesting
+@_spi(PoolCLI) import PoolModels
+@_spi(PoolCLI) import PoolPlaces
+@_spi(PoolCLI) import PoolPlacesTesting
+import PoolSearch
+@_spi(PoolCLI) import PoolSources
+import PoolSourcesTesting
+import Synchronization
+import Testing
+
+/// Each image's average colour as its vector, so a stored vector says which image it was made from.
+struct ColorBackend: EmbeddingBackend {
+    var imageSide: CGFloat { 64 }
+
+    func imageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> { Encoder() }
+
+    func embed(text: String) async throws(ModelError) -> [Float] { [0, 0, 0] }
+
+    struct Encoder: ImageEncoding {
+        var batchSize: Int { 2 }
+
+        func embed(_ images: [CGImage]) async throws(ModelError) -> [[Float]?] { images.map(Self.color) }
+
+        static func color(_ image: CGImage) -> [Float]? {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let drawn = pixel.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(
+                    data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue,
+                ) else { return false }
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                return true
+            }
+            return drawn ? pixel.prefix(3).map { Float($0) / 255 } : nil
+        }
+    }
+}
+
+/// Place names that are always installed, from a few places.
+struct FixedPlaceNames: PlaceLookupLoading {
+    let places: [Places.Place]
+
+    var isInstalled: Bool { !places.isEmpty }
+
+    func lookup() throws(ModelError) -> any PlaceLookup { FixedPlaceLookup(places) }
+}
+
+func image(red: CGFloat, green: CGFloat, blue: CGFloat) throws -> CGImage {
+    let context = try #require(CGContext(
+        data: nil, width: 16, height: 12, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue,
+    ))
+    context.setFillColor(red: red, green: green, blue: blue, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 16, height: 12))
+    return try #require(context.makeImage())
+}
+
+func record(_ id: String, date: Double, location: Coordinate? = nil) -> PhotoRecord {
+    PhotoRecord(
+        id: id, source: "memory", contentSignature: "1", creationDate: Date(timeIntervalSince1970: date),
+        modificationDate: nil, location: location, kind: .photo, isScreenshot: false, isFavorite: false,
+        pixelWidth: 16, pixelHeight: 12, duration: .zero,
+    )
+}
+
+/// A source that notes in `read` when it is listed, and can fail its photo or album listing. With
+/// `waitsFor`, its listing waits until that many listings have started, and notes whether they did;
+/// a watchdog lets every waiter go after 2 s, so listings run one at a time fail instead of hanging.
+struct ListingSource: AssetSource {
+    final class Log: Sendable {
+        let ids = Mutex<[String]>([])
+        let metEveryone = Mutex<[Bool]>([])
+        private let waiting = Mutex<[CheckedContinuation<Bool, Never>]>([])
+
+        func arrive(waitingFor count: Int) async {
+            let met = await withCheckedContinuation { continuation in
+                let released = waiting.withLock { waiting in
+                    guard ids.withLock({ $0.count }) >= count else {
+                        waiting.append(continuation)
+                        return [CheckedContinuation<Bool, Never>]()
+                    }
+                    defer { waiting = [] }
+                    return waiting + [continuation]
+                }
+                for waiter in released { waiter.resume(returning: true) }
+                if released.isEmpty {
+                    Task { [self] in
+                        try? await Task.sleep(for: .seconds(2))
+                        for waiter in waiting.withLock({ waiting in defer { waiting = [] }; return waiting }) { waiter.resume(returning: false) }
+                    }
+                }
+            }
+            metEveryone.withLock { $0.append(met) }
+        }
+    }
+
+    let id: String
+    let read: Log
+    var records: [PhotoRecord] = []
+    var waitsFor: Int?
+    var failure: SourceError?
+    var albumFailure: SourceError?
+
+    func requireAccess() throws(SourceError) { }
+
+    func assets() async throws(SourceError) -> [PhotoRecord] {
+        read.ids.withLock { $0.append(id) }
+        if let waitsFor { await read.arrive(waitingFor: waitsFor) }
+        if let failure { throw failure }
+        return records
+    }
+
+    func albums() async throws(SourceError) -> [PhotoAlbum] {
+        if let albumFailure { throw albumFailure }
+        return []
+    }
+
+    func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage { throw .missing }
+}
+
+/// A pass over handed-in photos: what it gives the index for each photo and what it reports.
+struct IndexerTests {
+    let store = InMemoryIndexStore()
+    let source: InMemoryAssetSource
+    static let tbilisi = Places.Place(
+        id: 611_717, name: "Tbilisi", names: ["Tbilisi"], region: "Tbilisi", countryCode: "GE", country: "Georgia",
+        population: 1_049_498, coordinate: Coordinate(latitude: 41.69411, longitude: 44.83368),
+    )
+
+    init() throws {
+        source = InMemoryAssetSource(
+            records: [record("red", date: 3), record("green", date: 2), record("located", date: 1, location: Coordinate(latitude: 41.69, longitude: 44.80))],
+            images: ["red": try image(red: 1, green: 0, blue: 0), "green": try image(red: 0, green: 1, blue: 0), "located": try image(red: 0, green: 0, blue: 1)],
+        )
+    }
+
+    func indexer(places: [Places.Place] = [], text: some TextReading = FixedTextReader(text: "")) -> Indexer<ModelError> {
+        Indexer(store: store, embedding: ColorBackend(), text: text, places: FixedPlaceNames(places: places))
+    }
+
+    @Test func aPassHandsTheIndexEachPhotosOwnVectorAndPlace() async throws {
+        let indexer = indexer(places: [Self.tbilisi])
+        let summary = try await indexer.update(sources: [source])
+        #expect(summary.sync[source.id] == SyncSummary(inserted: 3, updated: 0, deleted: 0, total: 3))
+        #expect((summary.embedded, summary.failed, summary.unavailable, summary.fromLocal, summary.fromRemote) == (3, 0, 0, 3, 0))
+        #expect(store.photo(id: "red")?.vector == [1, 0, 0])
+        #expect(store.photo(id: "green")?.vector == [0, 1, 0])
+        #expect(store.photo(id: "located")?.vector == [0, 0, 1])
+        #expect(store.photo(id: "located")?.place == .some(Self.tbilisi))
+        #expect(indexer.status == .ready(summary.progress))
+
+        let again = try await indexer.update(sources: [source])
+        #expect(again.embedded == 0)
+        #expect(again.encoders == 0)
+    }
+
+    @Test func aPhotoWithAVectorAndAFailureDoesNotHideAPendingOne() async throws {
+        let pair = InMemoryAssetSource(
+            records: [record("red", date: 2), record("green", date: 1)],
+            images: ["red": try image(red: 1, green: 0, blue: 0), "green": try image(red: 0, green: 1, blue: 0)],
+        )
+        _ = try store.sync(pair.records, source: pair.id)
+        let red = try #require(store.photo(id: "red")?.rowID)
+        try store.saveEmbeddings([(red, [1, 0, 0])], failures: [(red, "earlier")])
+
+        let summary = try await indexer().update(sources: [pair])
+        #expect(summary.embedded == 1)
+        #expect(store.photo(id: "green")?.vector == [0, 1, 0])
+    }
+
+    @Test func aMissingImageIsStoredAsUnavailable() async throws {
+        var source = source
+        source.images["green"] = nil
+        let summary = try await indexer().update(sources: [source])
+        #expect((summary.embedded, summary.unavailable) == (2, 1))
+        #expect(store.photo(id: "green")?.vector == nil)
+        #expect(store.photo(id: "green")?.failure != nil)
+    }
+
+    @Test func aPhotoThatRunsOutOfTimeOnThisMacStaysPending() async throws {
+        struct OutOfTime: AssetSource {
+            let id = "memory"
+            func requireAccess() throws(SourceError) { }
+            func assets() async throws(SourceError) -> [PhotoRecord] { [record("slow", date: 1)] }
+            func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage { throw .timedOut }
+            func indexingImage(for asset: PhotoRecord, side: CGFloat, lane: FetchLane) async throws(LoadTimedOut) -> CGImage? { throw LoadTimedOut() }
+        }
+        let summary = try await indexer().update(sources: [OutOfTime()])
+        #expect((summary.embedded, summary.unavailable) == (0, 1))
+        #expect(store.photo(id: "slow")?.failure == nil)
+    }
+
+    @Test func aPassOverOneSourceLeavesAnotherSourcesPhotosPending() async throws {
+        var blue = record("blue", date: 4)
+        blue.source = "other"
+        let other = InMemoryAssetSource(id: "other", records: [blue], images: ["blue": try image(red: 0, green: 0, blue: 1)])
+        _ = try store.sync(other.records, source: other.id)
+
+        let first = try await indexer().update(sources: [source])
+        #expect((first.embedded, first.unavailable) == (3, 0))
+        #expect(store.photo(id: "blue")?.failure == nil)
+
+        let second = try await indexer().update(sources: [other])
+        #expect(second.embedded == 1)
+        #expect(store.photo(id: "blue")?.vector == [0, 0, 1])
+    }
+
+    @Test func aFolderThatDoesNotAnswerLeavesItsPhotosAsTheyAreAndThePassGoesOn() async throws {
+        let folderID = AssetSources.folderIDPrefix + "/Users/me/Documents/Areas"
+        var kept = record("/Users/me/Documents/Areas/a.jpg", date: 5)
+        kept.source = folderID
+        var waiting = record("/Users/me/Documents/Areas/b.jpg", date: 6)
+        waiting.source = folderID
+        _ = try store.sync([kept, waiting], source: folderID)
+        try store.saveEmbeddings([(try #require(store.photo(id: kept.id)?.rowID), [1, 1, 1])], failures: [])
+        let album = PhotoAlbum(id: "/Users/me/Documents/Areas/Trips", title: "Trips", kind: .folder, photoIDs: [kept.id])
+        try store.syncAlbums([album], source: folderID, keepingPeople: false)
+        let folder = InMemoryAssetSource(
+            id: folderID, records: [], images: [waiting.id: try image(red: 1, green: 1, blue: 1)],
+            failure: .notAnswering(path: "/Users/me/Documents/Areas"),
+        )
+
+        let summary = try await indexer().update(sources: [folder, source])
+        #expect(summary.notAnswering == [folderID])
+        #expect(summary.sync.keys.sorted() == [source.id])
+        #expect(summary.embedded == 3)
+        // Not listed, so not dropped; not loaded, so neither embedded nor stored as unavailable.
+        #expect(store.photo(id: kept.id)?.vector == [1, 1, 1])
+        #expect(store.photo(id: waiting.id)?.vector == nil)
+        #expect(store.photo(id: waiting.id)?.failure == nil)
+        #expect(store.albums(source: folderID) == [album])
+    }
+
+    /// A share can answer the photo listing and stall on the album listing, which opens the folder again.
+    @Test func aFolderWhoseAlbumsDoNotAnswerKeepsEveryPhotoAsItWas() async throws {
+        let folderID = AssetSources.folderIDPrefix + "/Volumes/Share/Photos"
+        var photo = record("/Volumes/Share/Photos/a.jpg", date: 5)
+        photo.source = folderID
+        _ = try store.sync([photo], source: folderID)
+        try store.saveEmbeddings([(try #require(store.photo(id: photo.id)?.rowID), [1, 1, 1])], failures: [])
+        var edited = photo
+        edited.contentSignature = "2"
+        let folder = ListingSource(id: folderID, read: ListingSource.Log(), records: [edited], albumFailure: .notAnswering(path: "/Volumes/Share/Photos"))
+
+        let summary = try await indexer().update(sources: [folder])
+        #expect(summary.notAnswering == [folderID])
+        #expect(store.photo(id: photo.id)?.record.contentSignature == "1")
+        #expect(store.photo(id: photo.id)?.vector == [1, 1, 1])
+    }
+
+    @Test func aLibraryThatRefusesItsListingKeepsEveryPhoto() async throws {
+        _ = try await indexer().update(sources: [source])
+        let unavailable = SourceError.unreadable("The Photos library is not available now.")
+        let refusing = ListingSource(id: source.id, read: ListingSource.Log(), failure: unavailable)
+
+        await #expect(throws: IndexingError<ModelError>.source(unavailable)) { try await indexer().update(sources: [refusing]) }
+        #expect(store.photo(id: "red")?.vector == [1, 0, 0])
+        #expect(try store.photoIDs(source: source.id).count == 3)
+    }
+
+    @Test func foldersThatDoNotAnswerAreWaitedForTogether() async throws {
+        let read = ListingSource.Log()
+        let folders = (0..<3).map { index in
+            ListingSource(
+                id: AssetSources.folderIDPrefix + "/Users/me/Documents/\(index)", read: read,
+                waitsFor: 3, failure: .notAnswering(path: "/Users/me/Documents/\(index)"),
+            )
+        }
+        let summary = try await indexer().update(sources: folders + [source])
+        // Every folder's listing was under way before any of them gave up.
+        #expect(read.metEveryone.withLock { $0 } == [true, true, true])
+        #expect(summary.notAnswering == folders.map(\.id))
+        #expect(summary.embedded == 3)
+    }
+
+    @Test func foldersAreReadAfterTheOtherSources() async throws {
+        let read = ListingSource.Log()
+        let folder = ListingSource(id: AssetSources.folderIDPrefix + "/Volumes/Disk/Photos", read: read)
+        let library = ListingSource(id: "photos", read: read)
+        _ = try await indexer().update(sources: [folder, library])
+        #expect(read.ids.withLock { $0 } == ["photos", folder.id])
+    }
+
+    @Test func aBackendFailureStopsThePassAsTheBackendsOwn() async throws {
+        let indexer = Indexer(store: store, embedding: FailingBackend(), text: FixedTextReader(text: ""), places: FixedPlaceNames(places: []))
+        let error = await #expect(throws: IndexingError<ModelError>.self) { try await indexer.update(sources: [source]) }
+        #expect(error == .failed(.loadFailed("no model")))
+    }
+
+    @Test func textIsSavedFromTheReaderItIsHanded() async throws {
+        let indexer = indexer(text: FixedTextReader { ColorBackend.Encoder.color($0) == [1, 0, 0] ? "menu" : "" })
+        _ = try await indexer.update(sources: [source])
+        let summary = try await indexer.readText(source: source, query: PhotoQuery())
+        #expect((summary.read, summary.withText, summary.unreadable) == (3, 1, 0))
+        #expect(store.photo(id: "red")?.text == .some("menu"))
+        // Read, with no text in it.
+        #expect(store.photo(id: "green")?.text == .some(nil))
+    }
+
+    @Test func aMixedBatchKeepsEachPhotosOwnLabel() async throws {
+        let food = CategoryLabel(category: "Food", inPool: true, confidence: 0.9, margin: 0.5, zeroShotCategory: nil)
+        let screen = CategoryLabel(category: "Screenshot", inPool: true, confidence: 0.9, margin: 0.5, zeroShotCategory: nil)
+        let head = FixedCategoryLabeler(answers: [[1]: food, [2]: screen])
+        let (saved, screens) = try await Indexer<ModelError>.labelPhotos(
+            [(1, true, [1]), (2, false, [1]), (3, false, [2]), (4, false, [3]), (5, true, [2]), (6, false, [1])], photoHead: head,
+        )
+        #expect(saved.map(\.rowID) == [2, 6])
+        #expect(saved.allSatisfy { $0.label == food })
+        #expect(screens.map(\.rowID) == [1, 3, 4, 5])
+        let failing = FixedCategoryLabeler(failure: .unreadable("gone"))
+        await #expect(throws: IndexingError<ModelError>.photoLabeler(.unreadable("gone"))) {
+            try await Indexer<ModelError>.labelPhotos([(1, false, [1])], photoHead: failing)
+        }
+    }
+
+    @Test func photosAfterAPageNoLabelerCanLabelStillGetTheirAlbum() async throws {
+        let count = Indexer<ModelError>.categoryPage + 8
+        var records = (0..<count).map { record("p\($0)", date: Double($0)) }
+        for index in records.indices { records[index].isScreenshot = true }
+        _ = try store.sync(records, source: "memory", position: nil)
+        let rows = Dictionary(uniqueKeysWithValues: store.photos.map { ($0.record.id, $0.rowID) })
+        // The first page's photos have a vector no labeler knows.
+        let vectors = (0..<count).map { (rowID: rows["p\($0)"]!, vector: $0 < Indexer<ModelError>.categoryPage ? [Float(9)] : [1]) }
+        try store.saveEmbeddings(vectors, failures: [])
+        let food = CategoryLabel(category: "Food", inPool: true, confidence: 0.9, margin: 0.5, zeroShotCategory: nil)
+        let labelled = try await indexer().labelCategories(screenshots: FixedCategoryLabeler(answers: [[1]: food]), photoHead: nil)
+        #expect(labelled == 8)
+    }
+
+    @Test func screenshotsAndPhotosTheHeadIsSureShowAScreenGoToTheAppsHead() {
+        func label(_ category: String, inPool: Bool) -> CategoryLabel {
+            CategoryLabel(category: category, inPool: inPool, confidence: 0.9, margin: 0.5, zeroShotCategory: nil)
+        }
+        #expect(Indexer<ModelError>.photoHeadLabel(isScreenshot: true, label("Food", inPool: true)) == nil)
+        #expect(Indexer<ModelError>.photoHeadLabel(isScreenshot: false, label("Screenshot", inPool: true)) == nil)
+        #expect(Indexer<ModelError>.photoHeadLabel(isScreenshot: false, nil) == nil)
+        #expect(Indexer<ModelError>.photoHeadLabel(isScreenshot: false, label("Screenshot", inPool: false))?.category == "Screenshot")
+        #expect(Indexer<ModelError>.photoHeadLabel(isScreenshot: false, label("Food", inPool: true))?.category == "Food")
+    }
+}
+
+/// A backend whose model never loads.
+struct FailingBackend: EmbeddingBackend {
+    var imageSide: CGFloat { 64 }
+
+    func imageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> { throw .loadFailed("no model") }
+
+    func embed(text: String) async throws(ModelError) -> [Float] { throw .loadFailed("no model") }
+}

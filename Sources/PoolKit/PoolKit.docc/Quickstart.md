@@ -1,0 +1,144 @@
+# Quickstart
+
+Add PoolKit, fetch the models once, index the photo library and search it, all on the device.
+
+PoolKit is the engine behind [Pool](https://pool.day): models, processing and search that understand photos and screenshots, as one Swift package for iOS, macOS and visionOS. It turns photos and text into vectors with Google's SigLIP 2 on the device, keeps them in SQLite, and searches them by what the photos show. Photos never leave the device.
+
+## With a coding agent
+
+Paste this into Claude Code, Codex, Cursor or another coding agent, in your app's project:
+
+```text
+Add on-device photo search to this app with PoolKit. First read https://docs.pool.day/llms-full.txt, which is PoolKit's whole documentation in one file. Follow its Quickstart step by step and use only the API it shows. Ask me before you add the package or change Info.plist.
+```
+
+## Requirements
+
+- iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. Everything on this page works from those versions; [newer systems add a few things](doc:Quickstart#What-newer-systems-add).
+- Access to the Photos library, full or to [selected photos](doc:LimitedAccess).
+- No key while you build and test. An app in production needs a free [publishable key](doc:Keys).
+
+## 1. Add the package
+
+```swift
+.package(url: "https://github.com/ram-company/pool-kit", branch: "main")
+```
+
+In a Swift package of your own, the whole manifest reads:
+
+```swift
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "MyApp",
+    platforms: [.iOS(.v18), .macOS(.v15), .visionOS(.v2)],
+    dependencies: [
+        .package(url: "https://github.com/ram-company/pool-kit", branch: "main"),
+    ],
+    targets: [
+        .target(name: "MyApp", dependencies: [.product(name: "PoolKit", package: "pool-kit")]),
+    ]
+)
+```
+
+PoolKit's releases are tagged 0.x versions, and a 0.x release may change the API, so pin the exact version you build against with `exact:`; the [changelog](https://docs.pool.day/versions) lists what each one changed. Before the first tag, depend on `main`, as above. Add the `PoolKit` product to your app's target. A guide that imports another module, such as `PoolPhotoLibrary`, names the product to add with it.
+
+The first build asks you to trust three Swift macros that arrive through a dependency, SQLiteData: `PerceptionMacros`, `StructuredQueriesMacros` and `StructuredQueriesSQLiteMacros`. Xcode shows a "Trust & Enable" prompt for each. On a build machine nobody can answer the prompts, so pass `-skipMacroValidation` to `xcodebuild` there.
+
+> Note:
+> This step is changing this week: PoolKit's source is being published at this address. Until it is, the repository is private, so write to licensing@pool.day for access.
+
+## 2. Ask for photos
+
+Your app asks for access first, with a usage description (`NSPhotoLibraryUsageDescription`):
+
+```swift
+await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+```
+
+PoolKit never shows this prompt itself. On iOS and visionOS the person may share only some photos, and PoolKit then indexes exactly those: see [Selected photos](doc:LimitedAccess).
+
+## 3. Index and search
+
+```swift
+import PoolKit
+
+var config = PoolConfig.standard(directory: .applicationSupportDirectory.appending(path: "PoolKit"))
+// Optional, for production only: not needed while you build and test.
+config.publishableKey = Bundle.main.object(forInfoDictionaryKey: "PoolKitPublishableKey") as? String
+let photos = PhotoIndex(config: config)
+try await photos.prepare()  // the model files, once
+try await photos.index()  // cancel the task to stop; the next call goes on from there
+let results = try await photos.search(text: "dog on a beach")
+for match in results.matches { print(match.photo.id, match.score ?? 0) }
+```
+
+Each match says why it matched in `match.reasons`: the words it holds, its place, the dates or its category. See [Why a photo matched](doc:Search#Why-a-photo-matched).
+
+Everything throws `PhotoIndexError`, with a stable `code`, `isRetryable` and a `suggestion`. [Errors](doc:Errors) lists every code.
+
+To show a match, ask PoolKit for its picture: `try await photos.thumbnail(for: match.photo, fitting: size)`, with `size` in pixels. [Pictures](doc:Pictures) has the grid version, which shows something at once and then the sharp picture. `match.photo.id` stays the photo's PhotoKit local identifier, for anything else your app does with it. Every `async` call but `setKeepsCurrent(_:)` runs off the caller's actor. `setKeepsCurrent(_:)` and the calls that only record what the app asks for, such as `registerBackgroundTasks()`, run on it.
+
+`PhotoIndex` is `Observable`: `status` says what a pass is doing and `modelDownload` how far `prepare()` has got. A SwiftUI view that reads them redraws as they change:
+
+```swift
+struct IndexingProgress: View {
+    let photos: PhotoIndex
+
+    var body: some View {
+        switch photos.status {
+        case .idle:
+            // No pass yet in this process: show progress only while prepare() runs.
+            switch photos.modelDownload {
+            case .checking: ProgressView()
+            case .downloading: ProgressView(value: photos.modelDownload.fractionCompleted)
+            case .waitingForNetwork: ProgressView(value: photos.modelDownload.fractionCompleted) { Text("Waiting for Wi-Fi") }
+            default: EmptyView()
+            }
+        case .embedding(let progress, _): ProgressView(value: Double(progress.total - progress.remaining), total: Double(max(progress.total, 1)))
+        case .paused(.lowPower, _): Text("Paused for Low Power Mode")
+        case .ready(let progress): Text("\(progress.embedded) photos indexed")
+        default: ProgressView()
+        }
+    }
+}
+```
+
+Without SwiftUI, follow `status` with `Observations` or `withObservationTracking`: [Show progress](doc:Indexing#Show-progress) has both. On a Mac the model files download without reporting their bytes on the way, so `modelDownload` moves only as each file arrives, in a few large steps that can go from 0 to done.
+
+On iOS 27, macOS 27 and visionOS 27, hand `prepare(progress:)` and `index(progress:)` a `Subprogress` to report into your own `ProgressManager`. See [Indexing and progress](doc:Indexing).
+
+Indexing pauses in Low Power Mode and when the device is hot; `config.power` changes that (see [Power](doc:Indexing#Power)). Work that a kill, a crash or a dead battery cut short goes on by itself the next time the app is active, and a pass stopped while the app is open is tried again after a short wait (see [Stop and resume](doc:Indexing#Stop-and-resume)).
+
+## 4. Let the download finish in the background
+
+On iOS and visionOS the model files download on a background session, so the download goes on when the person leaves your app. When it ends while your app is not running, the system starts the app in the background; hand that event to PoolKit:
+
+```swift
+WindowGroup { ContentView() }
+    .backgroundTask(.urlSession) { identifier in
+        await photos.handleBackgroundDownloadEvents(for: identifier)
+    }
+```
+
+An app that leaves this out loses nothing: the next `prepare()` takes the finished files. [Models and downloads](doc:Models#When-the-person-leaves-the-app) has the app delegate version.
+
+On iOS and visionOS, PoolKit also keeps the index current [in the background](doc:Indexing#In-the-background) once your app opts in. To find people too, set a face model and call `readFaces()`; see [People](doc:People).
+
+## What newer systems add
+
+The standard setup, the Photos source, indexing and search work from iOS 18, macOS 15 and visionOS 2. Newer systems add:
+
+- From iOS 26: `indexContinuingInBackground(title:subtitle:)` keeps a first index the person starts running after they leave your app, with its progress shown by the system. See [Indexing and progress](doc:Indexing).
+- From iOS 26, macOS 26 and visionOS 26: `Observations { photos.status }` is an async sequence of the status. A photo from the Photos library also carries its file type and the date it was added, `contentType` and `addedDate` on its record; below 26 both are `nil`.
+- From iOS 27, macOS 27 and visionOS 27: the `Subprogress` calls above, and the captions, keywords and ratings set in Photos, which `PhotoQuery.caption` and `PhotoQuery.minimumRating` filter by.
+
+## Next
+
+- [The sample app](https://github.com/ram-company/pool-kit/tree/main/Examples/PhotoSearch): every step on this page in one screen on the person's own library, in the package's `Examples/PhotoSearch` folder, to build and run on an iPhone.
+- [Indexing and progress](doc:Indexing): the statuses, cancelling, running again, and keeping the index current in the background.
+- [Search and filters](doc:Search): dates, regions, kinds, albums, similar photos, paging, and reading a typed search.
+- [Selected photos](doc:LimitedAccess): when the person shares only some photos.
+- [Models and downloads](doc:Models): what `prepare` fetches and on which networks.
+- [What's inside](doc:Libraries): replace the photo source, the downloader or any other piece.

@@ -1,0 +1,279 @@
+# PoolKit
+
+> On-device photo search for Apple platforms, as a Swift package. It embeds photos and text with
+> Google's SigLIP 2 on the device, keeps one vector per photo in a SQLite file, and searches by what
+> the photos show. It is the engine of the Pool app and of the `pool` command-line tool.
+
+Platforms: iOS 18, visionOS 2 and macOS 15 on Apple silicon, Swift 6.2, the standard setup and the Photos source
+included. Package: https://github.com/ram-company/pool-kit, released as tagged 0.x versions: pin the exact version, and depend on `main` until the first tag.
+Licence: Pool Source-Available License 1.0 (https://pool.day/sdk/license): free to build and test; production use needs a free publishable key; free up to 100,000 monthly active devices.
+
+## Quickstart
+
+```swift
+import PoolKit
+
+var config = PoolConfig.standard(directory: .applicationSupportDirectory.appending(path: "PoolKit"))
+// Optional, for production only: not needed while you build and test.
+config.publishableKey = Bundle.main.object(forInfoDictionaryKey: "PoolKitPublishableKey") as? String
+let photos = PhotoIndex(config: config)
+try await photos.prepare()
+try await photos.index()
+let results = try await photos.search("dog on a beach")
+for match in results.matches { print(match.photo.id, match.score ?? 0) }
+```
+
+The key is optional while you build and test: PoolKit never checks it in Debug builds, the Simulator or unit tests, and a blank key is no key. To keep it out of source control, put `POOLKIT_PUBLISHABLE_KEY = pool_pk_…` in a git-ignored `Secrets.xcconfig`, include it from a committed xcconfig with `#include? "Secrets.xcconfig"`, and set `PoolKitPublishableKey` to `$(POOLKIT_PUBLISHABLE_KEY)` in Info.plist; PoolKit never reads the key from Info.plist or the environment itself. With a key, it tells platform.pool.day at most once a day, in the background, that your app runs on a device, sending only the key, your bundle identifier and a random install ID; search, indexing and models never wait on it. `await photos.licenseStatus` says what it found.
+
+- Ask for Photos access first (`PHPhotoLibrary.requestAuthorization(for: .readWrite)` and
+  `NSPhotoLibraryUsageDescription`); without it `index()` and `search` throw `.source(.access(...))`.
+- Access to selected photos (`PhotoLibrarySource.access == .limited`, iOS and visionOS only) indexes exactly the selection.
+  Each pass lists it again and removes photos that left it before any model work; a later move to full
+  access embeds only new photos. `PhotoLibrarySource.readableCount()` says how many photos the app can read;
+  `PhotoLibrarySource.presentPicker(from:)` (iOS and visionOS) lets the person change the selection and then fires every
+  `PhotoLibrarySource.changes()` stream. Index again on each change and search again. Changes to the library
+  (`apply`, `changeableAlbums`) still need full access. Set `PHPhotoLibraryPreventAutomaticLimitedAccessAlert`
+  to `YES` in the app's Info.plist when the app offers its own picker button, or the system asks once per launch.
+- `PhotoIndex(config:)` reads nothing. The index file opens at the first `index` or `search`.
+- `prepare()` installs what is missing: SigLIP 2's files and the photo categories head, through
+  the config's downloader. Calling it again fetches nothing that is there. Calls on one directory run one
+  at a time, also across processes (an install holds a lock file there); one cancelled while it waits
+  throws `model.cancelled`.
+- `index()` runs one pass over the config's photo library with the config's `IndexOptions`,
+  then puts photos into auto albums. It returns an `IndexSummary`.
+- `readText(in: PhotoQuery = PhotoQuery())` reads the text in the stills the index holds that the
+  query's filters leave in (its texts, order and paging are not used), with the config's `textReader`
+  (Apple Vision in the standard setup), and returns a `TextSummary` (`read`, `withText`, `unreadable`,
+  `seconds`). It reads the config's photo library only: a query whose `sources` leave it out throws `.notSupported`. A pass never reads text, so call it after `index()`: `PhotoQuery.words` and `hybrid` see
+  only photos it has read, and `SearchResults.filterCoverage` says how many (`covered` of `of`, empty
+  when all are read). It reads a photo once, and again after an edit. It writes through the same writer
+  as `index()` in a run of its own: it waits behind a running pass and never joins one, and while another
+  process indexes the directory it throws `.index(.indexerRunning)`. `status` reports
+  `.readingText(read:withText:)`, then `.ready`. A cancel throws `.indexing(.cancelled)` and keeps the
+  text saved so far. A photo that cannot be loaded at reading size now (only in iCloud and not fetched)
+  counts as `unreadable` and waits for the next call. Background passes do not read text.
+- `PhotoIndex` is `Observable`. Read these from any actor; a SwiftUI view that reads them redraws when
+  they change, and on iOS 26, macOS 26 and visionOS 26 `Observations { photos.status }` is a stream of them.
+  Observers are told on the main thread: one that reads on the main thread (a SwiftUI view, `Observations`
+  created on the main actor, `withObservationTracking` there) hears every change after its read and always ends at
+  the last value, though it may see only the latest of several. Change handlers run on the main thread.
+  - `status: IndexStatus` is what the index in the config's directory is doing, for every `PhotoIndex`
+    of that directory in this process, background passes included (`.embedding(IndexProgress, photosPerSecond:)`,
+    `.ready(IndexProgress)`, ...). `.idle` until a pass reports in this process; a pass that ends well
+    leaves its last status, one that fails or is cancelled puts back the one from before it.
+  - `modelDownload: ModelDownload` is where the last `prepare()` on the directory stands: `.notStarted`
+    (none finished in this process, or the last one failed), `.checking`, `.downloading(completedBytes:totalBytes:)`,
+    `.nothingToFetch` or `.done(totalBytes:)`. `fractionCompleted` is 0 to 1 in every state, and
+    `completedBytes` and `totalBytes` never need a division by zero. Bytes move one file at a time.
+  - On iOS 18, macOS 15 or visionOS 2, follow it with `withObservationTracking` on the main actor, registering again
+    from `onChange` in a `Task { @MainActor in ... }`; that reads the latest value, not every value.
+- On iOS 27, macOS 27 and visionOS 27, `prepare(progress: consuming Subprogress)`, `index(progress: consuming Subprogress)`
+  and `readText(in:progress:)` report into the caller's `ProgressManager` tree: the bytes of `modelDownload`,
+  the photos of each `.embedding`, and the photos read of those unread when the call began. Each finishes when its call succeeds. When a call throws, Foundation counts its subprogress as done once the call returns, as for any subprogress let go early, so check the error. Cancel the task to stop: the call throws
+  `.indexing(.cancelled)`, and the pass writes nothing more, rolls back what it was writing and returns once
+  the database is let go, within the encoder batch in flight. Nothing saved is lost: the next pass resumes
+  from the last saved batch. `.ready` is not the end of a pass: auto albums run after it, and a cancel then
+  still throws, with every vector saved. Asked while a pass of the same
+  directory runs in this process, `index()` joins the next pass, which every caller asking meanwhile
+  shares; while another process indexes the directory it throws `.index(.indexerRunning)`.
+- Every write to the index (a pass, a migration, removing photos the person stopped sharing) holds the
+  lock file in the config's `directory`, whatever `openIndex` is set to. A search reads through a
+  read-only store; one that finds no index, or one waiting for a migration, has the writer make or
+  migrate it first.
+- On iOS and visionOS the config's `directory` and everything in it (the index, its `-wal`, `-shm` and lock, the
+  models) gets the protection class `completeUntilFirstUserAuthentication` at the first write, so a pass
+  the system starts while the device is locked can read and write them. Before the first unlock after a
+  restart, calls throw `.protectedData` (retryable) and change nothing.
+- `search(_ query: PhotoQuery)` returns `SearchResults` (`matches`, `totalCount`). `search(_ text:limit:)`
+  searches plain text (blank text is refused) and returns results while indexing is still under way.
+- `search` shows only photos the person shares now (`AssetSource.readable()`). Before it resolves the
+  query, photos that left their selection are removed from the index with their vectors, text, faces,
+  album memberships and places, so none can rank, count or be a `similarTo` photo; `index()` removes them
+  first too. Removal is logical: the rows are gone, but their bytes may stay in the file's free pages
+  until SQLite reuses them. While the library cannot say what the person shares (access denied,
+  restricted, not asked, or the library unavailable), `search` throws `.source(SourceError)` and keeps
+  the index for when it can. Search again when the library changes and when the app becomes active.
+- Pictures: `thumbnail(for: match.photo, fitting: pixels)` gives a `CGImage` fitted inside `pixels`, from memory,
+  then `PoolConfig.thumbnails` (by default `FileThumbnailStore` in the directory's `Thumbnails` folder), then
+  the photo's source, storing what it loads. `images(for:fitting:)` is an `AsyncStream<PictureStep>`: a smaller
+  stored thumbnail first (`isDegraded`), then the sharp picture. Callers asking for one picture at once share
+  one load. `prefetchThumbnails(for:fitting:)` and `cancelPrefetch(for:fitting:)` serve a scrolling grid, and
+  `memoryPolicy` (`.normal`, `.conserving`, `.minimal`) frees memory. A photo the person no longer shares
+  throws `picture.missing`, gives an empty stream, and leaves the store. Before any load, `cachedThumbnail(for:fitting:)`
+  (the picture itself when a load at that size left it in memory), `averageColor(of:)` and `tinyThumbnail(of:)`
+  answer synchronously from memory; the 48 px table is off unless `FileThumbnailStore.Limits(tinyThumbnails: true)`.
+  For a Photos photo the index has not listed yet, `PhotoLibrarySource.record(for: asset)` gives the record the
+  listing gives for that `PHAsset`, so its pictures load through `PhotoIndex` under the index's key.
+- Every call but `registerBackgroundTasks()`, `setKeepsCurrent(_:)`, `images(for:fitting:)`, the prefetch calls,
+  `memoryPolicy`, `cachedThumbnail(for:fitting:)`, `averageColor(of:)` and `tinyThumbnail(of:)` runs off the caller's actor; those return at once.
+- Every call throws `PhotoIndexError`. Each value keeps the failing piece's error (`.model(ModelError)`,
+  `.index(IndexError)`, `.indexing(IndexingError<Never>)`, `.search(SearchError<Never>)`,
+  `.download(DownloadError)`, `.category(CategoryError)`, `.places(PlacesError)`, `.picture(ImageFailure)`,
+  `.notSupported(String)`, `.protectedData`)
+  and has `code` (stable, like `model.download_failed`), `isRetryable` and `suggestion`.
+
+## Keeping the index current in the background (iOS and visionOS)
+
+PoolKit schedules its own background passes once the host opts in. The host writes:
+
+```swift
+@main struct PhotosApp: App {
+    let photos = PhotoIndex(config: .standard(directory: .applicationSupportDirectory.appending(path: "PoolKit")))
+    init() {
+        do { try photos.registerBackgroundTasks() } catch { print(error.code, error.suggestion) }  // before launch ends
+    }
+    var body: some Scene { WindowGroup { ContentView(photos: photos) } }
+}
+// where the person turns it on:
+try await photos.setKeepsCurrent(true)
+```
+
+and in Info.plist:
+
+```xml
+<key>BGTaskSchedulerPermittedIdentifiers</key>
+<array><string>$(PRODUCT_BUNDLE_IDENTIFIER).pool.maintenance</string></array>
+<key>UIBackgroundModes</key>
+<array><string>processing</string></array>
+```
+
+- `registerBackgroundTasks()` registers `<bundle id>.pool.maintenance` once; call it before the app finishes
+  launching. A missing Info.plist entry throws `.scheduling(.missingInfoPlistEntry(key:value:))`, whose
+  `suggestion` names it. Adding `BGTaskSchedulerPermittedIdentifiers` turns off the legacy background fetch
+  callback (`application(_:performFetchWithCompletionHandler:)`) for the app; the host's own task ids stay its own.
+- `setKeepsCurrent(true)` is remembered across launches. Each wake asks for its successor first, removes what
+  left the library, then indexes only photos on the device (photos only in iCloud stay pending, never
+  failed); it waits for the charger while more than 500 photos on the device are left, waits longer after wakes that
+  find nothing (15 min doubling to 24 h), and stops within the encoder batch in flight when the system
+  takes the time back. The app becoming active also runs such a pass, which
+  stops before the app is suspended when the person leaves meanwhile. `setKeepsCurrent(false)` cancels only
+  PoolKit's request.
+- `indexContinuingInBackground(title: "Indexing your photos")` (iOS 26 only) runs a first index the person started as the
+  system's continued-processing task: it keeps going after they leave the app, with progress under the app's
+  name. Info.plist: `$(PRODUCT_BUNDLE_IDENTIFIER).pool.index.*` in `BGTaskSchedulerPermittedIdentifiers`. No
+  room now: it runs as `index()`. Stopped: throws `indexing.cancelled`, and the next `index()` goes on.
+- `unfinished` lists work a call started and did not finish (`.index`, or `.text` with its scope), kept on
+  disk. The first time the app is active after a launch, it goes on by itself while the app is open, with or
+  without `keepsCurrent` (`config.resumesUnfinishedWork`, on by default); with `keepsCurrent` a wake goes on
+  too, reading text only from photos on the device. A kill redoes at most one batch per
+  encoder; a power cut may also redo the last batches reported saved.
+- `config.power` decides when indexing may use the device: `.pauseOnLowPower` (default; Low Power Mode, critical
+  heat, serious heat on battery), `.onlyWhileCharging` (wakes also ask for the charger), `.always`, or
+  `.custom { conditions in … ? .pause : .run }` over `PowerConditions`. A paused pass keeps what it embedded,
+  returns `IndexSummary.paused`, and `status` is `.paused(reason, progress)`; search keeps working.
+- `lastBackgroundPass` says what the last wake did: `.finished`, `.interrupted`, `.deferred(code:)`
+  (locked since restart, library unavailable, another writer) or `.failed(code:)`, with the index's progress.
+- The Simulator registers the task but refuses the request (`scheduling.unavailable`) and never runs it.
+
+## Understanding a search
+
+Search reads its text literally. To offer what the text names as filters the person can take or leave:
+
+```swift
+let reading = try await photos.interpret("receipts from last spring in Tokyo")
+var chosen = reading.certain  // English dates, places and kinds the index can filter by; nothing else
+for candidate in reading.candidates {
+    let words = reading.text[candidate.range]  // "last spring", "in Tokyo"; utf16Range(of:) for NSString offsets
+    // A chip: chosen when `chosen.contains(candidate.id)`, offered with a "?" when it is `.suggested`.
+}
+// The person taps chips: insert or remove ids, at most one of the candidates sharing a `group`.
+var query = reading.query(accepting: chosen)  // unaccepted words stay in the search text where they were typed
+query.allowPartial = true
+let results = try await photos.search(query)
+```
+
+- `interpret(_:in:)` reads the text against the places this index has photos of and its auto albums;
+  nothing is applied. With the standard config, places come only once the GeoNames places are installed
+  (`Places.install(in: directory.appending(path: Places.folderName), downloader:)`, `import PoolPlacesGeoNames`)
+  and a pass has read them; `prepare()` does not fetch them. `InterpretationContext.current()` (the default) is now, on the Gregorian calendar
+  in the device's time zone, with seasons read for the region's hemisphere; pass your own to pin it.
+- With nothing accepted, `query(accepting: [])` searches the text exactly as typed.
+- `certain` holds only English dates, places and media kinds, and a place only once every located photo
+  has its place read. People, text in the photo, exclusions, favourites, capture styles, sort, auto
+  albums and anything in German or Russian come back `.suggested` with a `reason`.
+- Each accepted or removed chip is a new query from the first page. Relative dates ("last spring") are
+  read once, so later pages of the same query (`query.offset`) keep the same dates.
+- An empty answer stays empty: no filter is dropped to find something.
+
+## Replacing a piece
+
+`PoolConfig` is a value of closures and values. Start from `.standard(directory:)` and set any property:
+`directory`, `photoLibrary`, `people`, `faces`, `model`, `makeEmbedding`, `openIndex`, `indexOptions`,
+`downloader`, `places`, `textReader`, `makeScreenshotLabeler`, `makePhotoLabeler`, `installMissing`, `scheduler`,
+`publishableKey`, `appID` (names the app for a process without a bundle identifier) and `licenseTransport`
+(sends the License Check's one request through your own networking).
+`openIndex(signature, people, access)` opens the index in `directory`: `.writing` may make and migrate it
+and is only asked while the index's lock is held, `.reading` must not write.
+For example, `config.photoLibrary = try FolderSource(root: folder)` indexes a folder of images
+(`import PoolFolderSource`), and `config.downloader = CannedDownloader()` (`import PoolDownloadsTesting`)
+keeps tests offline.
+`installMissing` is optional, and the initializer leaves it nil: with no installer, `prepare()` fetches nothing
+but makes every `PhotoIndex` of the directory open its index again through `openIndex` (a model backend already made is kept), and a load that finds no model files throws `.installsNothing` (code `model.not_installed`), whose suggestion
+says to put the files in `directory` or pass an installer. `.standard(directory:)` installs.
+
+## Modules
+
+- `PoolKit`: the interfaces in one import, `PoolConfig`, `PhotoIndex` and `PhotoIndexError`.
+- `PoolSources`: the `AssetSource` protocol, the photo record, and library changes as values.
+- `PoolFolderSource`: a photo source over a folder of images and videos.
+- `PoolSourcesTesting`: in-memory photo sources.
+- `PoolPhotoLibrary`: the Apple Photos source on PhotoKit (full access, or selected photos on iOS and visionOS).
+- `PoolPhotoLibraryInternals`: a protocol for what a Photos source may ask of undocumented macOS interfaces.
+- `PoolFaces`: the `FaceEmbedder` protocol, face vectors and the face gate.
+- `PoolFacesVision`: finds faces with Apple Vision.
+- `PoolFacesCoreML`: face vectors from an open face model on Core ML.
+- `PoolFaceGrouping`: groups face vectors into people.
+- `PoolFacesTesting`: made-up face vectors and a fixed face embedder.
+- `PoolPeople`: the `PeopleStore` protocol and the people record's rules.
+- `PoolPeopleFile`: the people record as one JSON file.
+- `PoolPeopleTesting`: in-memory people stores.
+- `PoolSearch`: `PhotoQuery`, `SearchResults`, `IndexProgress`, `SearchError`, and the `SearchIndex` protocol.
+- `PoolSearchScan`: `Search`, which runs a query over a `SearchIndex`, and `AreaSearch`.
+- `PoolSearchTesting`: an in-memory index and a fixed people lookup.
+- `PoolDownloads`: the `Downloader` protocol, network policy and checksums.
+- `PoolDownloadsURLSession`: a downloader on `URLSession`.
+- `PoolLicensing`: `PublishableKey`, `LicenseStatus`, `LicensePlan`, and the `LicenseTransport` protocol with `LicenseReply` and `LicenseTransportError`.
+- `PoolLicensingURLSession`: the License Check, which `PhotoIndex` runs, and `URLSessionLicenseTransport`.
+- `PoolDownloadsTesting`: `CannedDownloader`, which answers from set replies and records requests.
+- `PoolModels`: the model catalog, `SearchModel`, and the `EmbeddingBackend` protocol.
+- `PoolModelsSigLIP`: SigLIP 2: installs its files and embeds photos and text.
+- `PoolModelsCoreML`: other models converted to Core ML.
+- `PoolModelsTesting`: a backend with fixed vectors.
+- `PoolCategories`: auto album labels and the `CategoryLabeling` protocol.
+- `PoolCategoriesHead`: labels photos that are not screenshots with Pool's linear head.
+- `PoolCategoriesTesting`: a labeler with set answers.
+- `PoolSearchGrammar`: reads dates, places, kinds and other filters out of a search text by rules.
+- `PoolPlaces`: places and place lookups.
+- `PoolPlacesGeoNames`: offline place names and outlines from a GeoNames archive.
+- `PoolPlacesTesting`: a lookup over a few fixed places.
+- `PoolIndex`: the index protocols, `IndexStatus`, `IndexSummary`, `IndexOptions`, `IndexError`, `IndexingError`.
+- `PoolIndexSQLite`: the index as one SQLite file (`PhotoStore`).
+- `PoolIndexPipeline`: `Indexer`, the indexing pass.
+- `PoolIndexTesting`: an in-memory index store and a fixed text reader.
+- `PoolTextVision`: reads text in photos with Apple Vision.
+- `SearchEngineKit`: the engine the Pool app compiles: SigLIP 2 embedding and SQLite vector search.
+- `IndexingPipelineKit`: indexes a stream of items at least once and resumes where it stopped.
+
+## What stays on the device
+
+- Photos, their vectors, the index file, the people record and search queries never leave the device.
+  On iOS and visionOS, what PoolKit makes in the config's directory (the index and its companions, `Models`, `Places`,
+  the category head) is marked to be left out of device backups (`isExcludedFromBackup`) by `prepare()` and
+  every write; the directory itself and `people.json` are the app's to decide. A restored device has no
+  index, models or places and indexes again: call `prepare()` at every launch (it fetches only what is
+  missing), since a background wake never downloads, and install the places again.
+- The network is used to install files and, with a publishable key, for the License Check: `prepare()`
+  fetches SigLIP 2's files and the photo categories head, each checked by SHA-256, through the config's
+  downloader, and through Photos a pass fetches copies of photos that are only in iCloud. On iOS and
+  visionOS the standard downloader refuses expensive networks.
+- The standard index lives in the directory you give, as `index.sqlite`.
+- One undocumented Core ML option: on the M6 and A20 Pro, models compile only the program split across both
+  Neural Engines. On unless the app sets `config.fasterNeuralEngineCompile = false`; an undocumented option
+  can draw questions in App Store review. Its speed gain for PoolKit's models is not measured yet.
+
+## Not built yet
+
+- Searching by person through `PhotoIndex`: a query that names people throws `.notSupported`.
+- The other opt-in jobs through `PhotoIndex`: reading faces, the app that made a photo (`creators`) and
+  descriptions. Only a host with its own composition runs them, on `Indexer`.
+- Applying what a search text names without the person choosing it: `interpret` only offers candidates.
