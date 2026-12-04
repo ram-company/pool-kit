@@ -4,75 +4,27 @@
   <img alt="PoolKit: on-device photo search, in your app" src=".github/assets/header-light.png" width="100%">
 </picture>
 
-PoolKit is the photo search engine behind [Pool](https://pool.day), as a Swift package for iOS 18, macOS 15 and visionOS 2. It turns photos and text into vectors with Google's SigLIP 2 on the device, keeps them in SQLite, and searches them by what the photos show. It goes online for files: the model files and the photo category head when your app calls `prepare`, and the place data when it installs it, each once and checked by SHA-256; and, through Photos, copies of photos and videos that are only in iCloud when indexing or your app asks for them. With a publishable key it also sends the License Check below. Photos, vectors and search text stay on the device.
+<p align="center">On-device photo search for your iOS, macOS and visionOS app.</p>
 
-## Quickstart
+<p align="center">
+  <a href="#install">
+    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.4.0" />
+  </a>
+  <a href="https://docs.pool.day/quickstart">
+    <img src=".github/assets/chips/platforms.svg" alt="iOS 18, macOS 15 and visionOS 2" />
+  </a>
+  <a href="LICENSE.md">
+    <img src=".github/assets/chips/license.svg" alt="Pool Source-Available License 1.0" />
+  </a>
+</p>
+
+PoolKit is the photo search engine behind [Pool](https://pool.day), as a Swift package. It searches a photo library by what the photos show, and it runs on the device: photos, vectors and search text never leave it.
 
 ```swift
-import PoolKit
-
-var config = PoolConfig.standard(directory: .applicationSupportDirectory.appending(path: "PoolKit"))
-// Optional, for production only: not needed while you build and test.
-config.publishableKey = Bundle.main.object(forInfoDictionaryKey: "PoolKitPublishableKey") as? String
-let photos = PhotoIndex(config: config)
-try await photos.prepare()  // the model files, once
-try await photos.index()  // cancel the task to stop; the next call resumes from the last saved batch
 let results = try await photos.search(text: "dog on a beach")
-for match in results.matches { print(match.photo.id, match.score ?? 0) }
 ```
 
-The key is optional while you build and test: PoolKit never checks it in Debug builds, the Simulator or unit tests, and a blank key is no key. To keep it out of source control, put `POOLKIT_PUBLISHABLE_KEY = pool_pk_…` in a git-ignored `Secrets.xcconfig`, include it from a committed xcconfig with `#include? "Secrets.xcconfig"`, and set `PoolKitPublishableKey` to `$(POOLKIT_PUBLISHABLE_KEY)` in Info.plist; PoolKit never reads the key from Info.plist or the environment itself. With a key, it tells platform.pool.day at most once a day, in the background, that your app runs on a device, sending only the key, your bundle identifier and a random install ID; search, indexing and models never wait on it. `await photos.licenseStatus` says what it found.
-
-`PhotoIndex` is `Observable`, so a SwiftUI view shows progress by reading it:
-
-```swift
-struct IndexingProgress: View {
-    let photos: PhotoIndex
-
-    var body: some View {
-        switch photos.status {
-        case .idle:
-            // No pass yet in this process: show progress only while prepare() runs.
-            switch photos.modelDownload {
-            case .checking: ProgressView()
-            case .downloading: ProgressView(value: photos.modelDownload.fractionCompleted)
-            default: EmptyView()
-            }
-        case .embedding(let progress, _): ProgressView(value: Double(progress.total - progress.remaining), total: Double(max(progress.total, 1)))
-        case .ready(let progress): Text("\(progress.embedded) photos indexed")
-        default: ProgressView()
-        }
-    }
-}
-```
-
-On iOS 27, macOS 27 and visionOS 27, `prepare(progress:)`, `index(progress:)` and `readText(in:progress:)` also take a `Subprogress` from your own `ProgressManager`.
-
-A pass does not read text. `try await photos.readText()` reads the text in the photos the index holds with Apple Vision, so `PhotoQuery.words` finds photos by the words in them, `hybrid` ranks by them too, and so does a plain `search(text: "…")` from then on (`text(of:)` reads one photo's text back); pass a `PhotoQuery` to read only some, such as screenshots. It reads each photo once, waits for its turn behind a running pass, and `SearchResults.filterCoverage` says how many photos it has read.
-
-`PoolConfig.standard(directory:)` works from iOS 18, macOS 15 and visionOS 2 and needs access to the Photos library, full or to selected photos, which your app asks for first (`PHPhotoLibrary.requestAuthorization(for: .readWrite)`, with a usage description); replace any piece of the config with your own. A config you build with `PoolConfig`'s initializer has no installer unless you pass `installMissing`: `prepare()` then installs nothing, and a missing model throws `model.not_installed` saying so. Everything throws `PhotoIndexError`, with a stable `code`, `isRetryable` and a `suggestion`; its `localizedDescription` is the suggestion and the code, and never carries names, ids or paths. A cancelled pass is always `indexing.cancelled`, also when cancelled after `.ready` (auto albums run after it; nothing saved is lost). Search shows only the photos the person shares now: before it runs, photos they stopped sharing leave the index with everything read from them (removed as rows; their bytes may stay in the file's free pages until SQLite reuses them), and while the library cannot say what they share, `search` and `index()` throw `source.access_denied` or a sibling code instead. `photos.interpret("receipts from last spring in Tokyo")` reads the dates, places and kinds a search names as candidates your app offers as chips; `search(reading.query(accepting: chosen))` runs what the person chose, and search stays literal until they choose. On iOS and visionOS, `try photos.registerBackgroundTasks()` before launch ends and `try await photos.setKeepsCurrent(true)` keep the index current in the background, with `$(PRODUCT_BUNDLE_IDENTIFIER).pool.maintenance` under `BGTaskSchedulerPermittedIdentifiers` and `processing` under `UIBackgroundModes` in Info.plist. Searching by person needs a face model: set `config.faces` and call `readFaces()`. Not there yet: searching by the app that made a photo, and by descriptions.
-
-## Selected photos
-
-On iOS and visionOS a person can share only some photos (`PhotoLibrarySource.access == .limited`). PoolKit indexes exactly those: each pass lists the current selection, removes photos that left it before any model work, and embeds only what is new, so moving to full access later re-embeds nothing. Search never shows a photo that left the selection, even before the next pass. A host shows the state and offers more photos with what PoolKit already has:
-
-```swift
-import PoolPhotoLibrary
-
-let shared = await PhotoLibrarySource.readableCount()     // "12 photos are available"
-let changes = PhotoLibrarySource.changes()                // before the picker, so its closing is heard
-Task {
-    for await _ in changes {                              // selection edits and the picker closing
-        try? await photos.index()
-        // search again: results shown before the change may hold a photo no longer shared
-    }
-}
-if PhotoLibrarySource.access == .limited {
-    await PhotoLibrarySource.presentPicker(from: viewController)  // "Add more"
-}
-```
-
-Without `PHPhotoLibraryPreventAutomaticLimitedAccessAlert` set to `YES` in your app's Info.plist, the system asks the person once per launch whether to select more photos, the first time the app reads the library. Set the key when your app offers its own "Add more" button; leave it out when it has none, so the person still has a way to share more. Only Settings can turn selected photos into full access, and the next pass keeps every photo already indexed. macOS has no selected-photos mode.
+On an iPhone 17 Pro Max, a search over 50,000 photos takes 0.11 s.
 
 ## Install
 
@@ -80,9 +32,66 @@ Without `PHPhotoLibraryPreventAutomaticLimitedAccessAlert` set to `YES` in your 
 .package(url: "https://github.com/ram-company/pool-kit", exact: "0.4.0")
 ```
 
-You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. The prebuilt tokenizer library has no Intel slice. Releases are tagged 0.x versions, and a 0.x release may change the API, so pin the exact version you build against. The [changelog](https://docs.pool.day/versions) lists what each one changed.
+Add the `PoolKit` product to your target. You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. Releases are tagged 0.x versions, and a 0.x release may change the API, so pin the exact version you build against. The [changelog](https://docs.pool.day/versions) lists what each one changed.
+
+Building, testing and evaluating need no key. An app in production needs a free publishable key: [Keys](https://docs.pool.day/keys).
+
+## Quick start
+
+```swift
+import PoolKit
+
+let config = PoolConfig.standard(directory: .applicationSupportDirectory.appending(path: "PoolKit"))
+let photos = PhotoIndex(config: config)
+try await photos.prepare()  // the model files, once (about 376 MB)
+try await photos.index()    // cancel the task to stop; the next call resumes from the last saved batch
+let results = try await photos.search(text: "dog on a beach")
+for match in results.matches { print(match.photo.id, match.score ?? 0) }
+```
+
+Your app asks for access to Photos first (`PHPhotoLibrary.requestAuthorization(for: .readWrite)`, with a usage description). `PhotoIndex` is `Observable`, so a SwiftUI view shows progress by reading `photos.status`. Everything throws `PhotoIndexError`, with a stable `code`, `isRetryable` and a `suggestion`.
+
+[Quickstart](https://docs.pool.day/quickstart) walks through each step, and [`Examples/PhotoSearch`](Examples/PhotoSearch) is a one-screen sample app with pictures, reasons and people.
+
+| Guide | What it covers |
+|---|---|
+| [Search](https://docs.pool.day/search) | Filters by date, place, kind, album and person, similar photos, and the words in photos after `readText()` |
+| [Indexing](https://docs.pool.day/indexing) | Progress, pauses for heat and power, and a first index that goes on after the person leaves the app |
+| [Pictures](https://docs.pool.day/pictures) | Thumbnails for a grid, a tiny placeholder and an average colour |
+| [Selected photos](https://docs.pool.day/limited-access) | When a person shares only some photos |
+| [Watches](https://docs.pool.day/watches) | Hear about new photos that match a query |
+| [People](https://docs.pool.day/people) and [Places](https://docs.pool.day/places) | Faces grouped and named, and place names offline |
+
+## How it works
+
+- **One vector per photo, made on the device.** A pass embeds photos with Google's SigLIP 2 through Core ML and keeps each photo's details and its vector in one SQLite file, never its pixels. On iOS and visionOS the standard setup uses the Neural Engine and the CPU, never the GPU.
+- **A search is a comparison.** Your text becomes a vector with the same model, and the photos that pass the filters are ranked by how close their vectors are to it.
+- **Index once, then keep it current.** A pass resumes from the last saved batch after a stop or a relaunch, and later passes read what changed in the library instead of listing it whole.
+- **Replace any piece.** Each capability is an interface module with its implementations beside it. `PoolConfig.standard(directory:)` puts the defaults together, and your app injects its own or a fake.
+- **One engine.** The Pool app compiles these same files, so what you ship searches the way Pool does.
+
+## Speed
+
+On an iPhone 17 Pro Max with 50,409 photos, a first index embeds 77 photos a second. The whole first pass took 30 minutes, 18 of them waiting for the phone to cool. A search then takes 0.11 s, and the first after a launch 0.40 s. That is one phone and one library.
+
+## Privacy
+
+- Photos, vectors and search text stay on the device.
+- PoolKit goes online for files, each once and checked by SHA-256: the model files and the photo category head when your app calls `prepare`, and the place data when your app installs it. Through Photos it also fetches copies of photos and videos that are only in iCloud, when indexing or your app asks for them.
+- With a publishable key it sends the License Check: at most once a day, in the background, it tells platform.pool.day that your app runs on a device, with only the key, your bundle identifier and a random install ID. Never in Debug builds, the Simulator or unit tests.
+
+[Privacy](https://docs.pool.day/privacy) has the details.
+
+## Documentation
+
+[Quickstart](https://docs.pool.day/quickstart) · [Search](https://docs.pool.day/search) · [Indexing](https://docs.pool.day/indexing) · [Pictures](https://docs.pool.day/pictures) · [Selected photos](https://docs.pool.day/limited-access) · [Watches](https://docs.pool.day/watches) · [People](https://docs.pool.day/people) · [Places](https://docs.pool.day/places) · [Models](https://docs.pool.day/models) · [Keys](https://docs.pool.day/keys) · [Errors](https://docs.pool.day/errors) · [API reference](https://docs.pool.day/api/overview) · [Changelog](https://docs.pool.day/versions)
 
 ## What's inside
+
+`import PoolKit` brings in everything an app calls. Each capability is also a library of its own, so an app can link only the interfaces it uses.
+
+<details>
+<summary>Every library</summary>
 
 | Library | What it does |
 |---|---|
@@ -131,11 +140,7 @@ You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. The pr
 | `SearchEngineKit` | Embeds photos and text with SigLIP 2, keeps one vector per photo in SQLite, and searches by text, by a similar photo and by category. |
 | `IndexingPipelineKit` | Indexes a stream of items at least once and resumes where it stopped, with the queue, workers and store you give it. |
 
-Each capability gets an interface module of protocols and value types, and implementations in modules of their own, so your app links only the interfaces it uses and injects the implementations it wants, or fakes. The photo sources' interface, `PoolSources`, and its folder implementation are here, and so are faces: the `PoolFaces` interface, the open face model and grouping, and people: the `PoolPeople` interface and its JSON file, the values of a search, `PoolSearch`, and the search that runs a query, `PoolSearchScan`, and auto albums: the `PoolCategories` interface and the photo head. So is the Apple Photos source, `PoolPhotoLibrary`. `import PoolKit` brings in the interfaces, and `PoolConfig.standard(directory:)` puts the default implementations together. Plumbing that only `pool` replaces, such as the index and its jobs, the people record, the place lookups, the search model's backend, the category labelers, the license transport and background scheduling, is marked `@_spi(PoolCLI)`: it stays public, but a plain `import PoolKit` does not show it, and it carries no compatibility promise. The parts that use interfaces macOS does not document live in a separate package, `pool-kit-spi`, so an app that does not use them never downloads them.
-
-- **Photos stay with your app.** The engine reads pixels only through the `AssetProvider` you pass in, and never imports Photos itself.
-- **Models are files your app fetches.** `ModelAssetSearchPaths` points the engine at them. The package carries only the tokenizer and the model's export manifest, so it stays small.
-- **One engine.** The Pool app compiles these same files, so what you ship searches the way Pool does.
+</details>
 
 ## Used by
 
