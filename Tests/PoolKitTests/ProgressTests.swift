@@ -361,7 +361,7 @@ import Testing
         #expect(index.modelDownload == .done(totalBytes: 100))
     }
 
-    @Test @available(macOS 27, iOS 27, visionOS 27, *) func aSubprogressOfIndexMovesWhileTheLibraryIsListed() async throws {
+    @Test(.timeLimit(.minutes(1))) @available(macOS 27, iOS 27, visionOS 27, *) func aSubprogressOfIndexMovesWhileTheLibraryIsListed() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         var config = try writerConfig(directory: directory, count: 40, backend: SlowBackend(delay: .zero, batches: .init()))
         let parent = ProgressManager(totalCount: 1)
@@ -370,7 +370,8 @@ import Testing
         // Listing the photos is 68 of the first 40.
         let steps: @Sendable (Int) -> Double = { Double($0 * 68 / 100) }
         config.photoLibrary = try CountingListing(config) { listed in
-            for await fraction in Observations({ parent.fractionCompleted }) where abs(fraction * 151 - steps(listed)) < 0.001 { break }
+            // Polled: the pass moves `parent` from its own task, and an observer never hears a change made between its read and its registration.
+            while !Task.isCancelled, abs(parent.fractionCompleted * 151 - steps(listed)) >= 0.001 { try? await Task.sleep(for: .milliseconds(1)) }
             fractions.withLock { $0.append(parent.fractionCompleted) }
         }
         try await PhotoIndex(config: config).index(progress: parent.subprogress(assigningCount: 1))
