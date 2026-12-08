@@ -65,7 +65,7 @@ import PoolSources
         }
         // A video's score is its best frame's; frames are few thousand videos, so a map is cheap.
         var bestFrame = [String: (score: Double, time: Double, excluded: Double)]()
-        // Each text's best frame, for `Match.textScores` with several texts.
+        // Each text's best frame, for `Match.textScores`.
         var bestFramePerText = [String: [Double]]()
         if let target {
             try wrapped(
@@ -74,10 +74,8 @@ import PoolSources
                     if value > (bestFrame[id]?.score ?? -.infinity) {
                         bestFrame[id] = (value, time, excluded.reduce(-.infinity) { max($0, Self.dot($1, vector)) })
                     }
-                    if textTargets.count > 1 {
-                        let scores = Self.dots(textTargets, vector)
-                        bestFramePerText[id] = bestFramePerText[id].map { zip($0, scores).map { max($0, $1) } } ?? scores
-                    }
+                    let scores = Self.dots(textTargets, vector)
+                    bestFramePerText[id] = bestFramePerText[id].map { zip($0, scores).map { max($0, $1) } } ?? scores
                 })
         }
 

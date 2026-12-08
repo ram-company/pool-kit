@@ -84,6 +84,11 @@ private func match(_ id: String, _ score: Double) -> Match { Match(photo: record
         let match = try #require(try await search(index, texts: ["a dog": [1, 0, 0], "a cat": [0, 1, 0]]).results(for: query).matches.first)
         #expect(match.textScores.map { ($0 * 100).rounded() } == [100, 100])
         #expect(match.moment == .seconds(1))
+
+        // With one text the frame that wins gives both the score and the text's score.
+        let single = try #require(try await search(index, texts: ["a cat": [0, 1, 0]]).results(for: self.query("a cat")).matches.first)
+        #expect(single.textScores.map { ($0 * 100).rounded() } == [100])
+        #expect(single.score.map { ($0 * 100).rounded() } == 100)
     }
 
     @Test func aSearchBeforeAnyVectorIsRefusedAsNeverIndexedUnlessAnIndexerIsAtWork() async {
