@@ -26,7 +26,7 @@ extension PhotoIndex {
     ///
     /// Registering an id again replaces its text and sensitivity; the watch keeps its start and its inbox.
     ///
-    /// `.strict`, `.standard` and `.loose` need a bar for the config's search model (SigLIP 2's are provisional until measured); on a model without one
+    /// `.strict`, `.standard` and `.loose` need a bar for the config's search model (SigLIP 2's are measured on public images); on a model without one
     /// this throws `.unmeasuredBar` and registers nothing, and `.minimumScore(_:)` works with any model.
     public func watch(
         _ id: String, for text: String, sensitivity: WatchSensitivity = .standard, onMatch: (@Sendable ([WatchMatch]) async -> Void)? = nil,
@@ -237,9 +237,10 @@ final class WatchRegistry: Sendable {
 
 /// The similarity a new photo must reach, per model and sensitivity.
 enum WatchBars {
-    /// Provisional, not yet measured: to be replaced by the precision and recall measurement on public images.
+    /// The lowest bars at which 90 %, 75 % and 50 % of matches are right, for the text as typed, measured on COCO
+    /// val2017's 80 classes on 2026-12-08.
     static let measured: [String: (strict: Double, standard: Double, loose: Double)] = [
-        "siglip2": (0.16, 0.13, 0.10),
+        "siglip2": (0.100, 0.085, 0.065),
     ]
 
     /// Nil for a preset on a model with no measured bar: such a watch finds nothing until the app sets its own score.
