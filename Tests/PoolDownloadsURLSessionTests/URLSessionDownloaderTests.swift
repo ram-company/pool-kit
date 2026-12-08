@@ -82,6 +82,20 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         #expect(try String(contentsOf: file, encoding: .utf8) == "weights")
     }
 
+    /// On a Mac the standard setup downloads on a session of its own: its bytes must reach `prepare()`'s progress too.
+    @Test func aHandedSessionSaysItsBytesOnTheWay() async throws {
+        let server = try await FileServer.start()
+        defer { server.stop() }
+        server.serve("weights.bin", TransfersTests.body)
+        let heard = Mutex<[Int64]>([])
+        let (file, status) = try await URLSessionDownloader(configuration: .ephemeral).download(URLRequest(url: server.url("weights.bin"))) { bytes in
+            heard.withLock { $0.append(bytes) }
+        }
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(status == 200)
+        #expect(heard.withLock { $0.last } == Int64(TransfersTests.body.count) && heard.withLock { $0 == $0.sorted() })
+    }
+
     @Test func aRefusedDownloadReportsItsStatusAndIsNotThrown() async throws {
         let downloader = StubProtocol.session(host: "missing.downloads.test", answer: .body(Data(), status: 404))
         let (file, status) = try await downloader.download(from: try #require(URL(string: "https://missing.downloads.test/a.bin")))

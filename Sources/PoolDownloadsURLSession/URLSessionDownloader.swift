@@ -1,5 +1,6 @@
 public import Foundation
 public import PoolDownloads
+import Synchronization
 
 /// Downloads through a `URLSession`; a policy narrower than the standard one rides on every request it sends.
 public struct URLSessionDownloader: Downloader {
@@ -44,13 +45,14 @@ public struct URLSessionDownloader: Downloader {
         try await download(request) { _ in }
     }
 
-    /// The handed session downloads in one call and reports no bytes on the way.
     public func download(
         _ request: URLRequest, received: @escaping @Sendable (_ bytes: Int64) -> Void,
     ) async throws(DownloadError) -> (file: URL, status: Int?) {
         if let transfers { return try await transfers.download(request, policy: policy, received: received) }
+        let bytes = ReceivedBytes(received)
         do {
-            let (file, response) = try await session.download(for: policy.shaped(request))
+            let (file, response) = try await session.download(for: policy.shaped(request), delegate: bytes)
+            bytes.finish()
             return (file, (response as? HTTPURLResponse)?.statusCode)
         } catch {
             throw Self.failure(error)
@@ -81,5 +83,45 @@ public struct URLSessionDownloader: Downloader {
         case is CancellationError, URLError.cancelled: .cancelled
         default: .failed(error.localizedDescription)
         }
+    }
+}
+
+/// The bytes a handed session's download has received. The async `download(for:delegate:)` calls neither a task
+/// delegate's `didWriteData` nor moves the task's `progress` until the end (macOS 27.2, a 92 MB file), but the task's
+/// `countOfBytesReceived` grows as bytes arrive: this reads it every quarter second.
+private final class ReceivedBytes: NSObject, URLSessionTaskDelegate, Sendable {
+    private let received: @Sendable (Int64) -> Void
+    private let watch = Mutex<(task: URLSessionTask?, reading: Task<Void, Never>?, last: Int64)>((nil, nil, 0))
+
+    init(_ received: @escaping @Sendable (Int64) -> Void) {
+        self.received = received
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        let reading = Task { [weak self, weak task] in
+            while (try? await Task.sleep(for: .milliseconds(250))) != nil, let task {
+                self?.report(task.countOfBytesReceived)
+            }
+        }
+        watch.withLock { $0 = (task, reading, $0.last) }
+    }
+
+    /// Stops reading and says the last count: the file is whole.
+    func finish() {
+        let (task, reading) = watch.withLock { ($0.task, $0.reading) }
+        reading?.cancel()
+        if let task { report(task.countOfBytesReceived) }
+    }
+
+    deinit { watch.withLock { $0.reading?.cancel() } }
+
+    /// In order, each count once.
+    private func report(_ bytes: Int64) {
+        let isNew = watch.withLock { watch in
+            guard bytes > watch.last else { return false }
+            watch.last = bytes
+            return true
+        }
+        if isNew { received(bytes) }
     }
 }
