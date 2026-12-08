@@ -31,8 +31,10 @@ import Testing
         server.serve("small.bin", Self.small, afterHold: true)
         let port = server.port
         await #expect(processExitsWith: .signal(SIGKILL)) { [port = port as UInt16, data = data as URL] in
-            try await Models.install(in: data, pins: KilledInstallTests.pins(port: port), downloader: URLSessionDownloader()) { done, _ in
-                if done > 0 { kill(getpid(), SIGKILL) }
+            // Progress counts bytes on the way too: the kill waits for the small file to be in place.
+            let placed = Models.directory(in: data).appending(path: "small.bin").path
+            try await Models.install(in: data, pins: KilledInstallTests.pins(port: port), downloader: URLSessionDownloader()) { _, _ in
+                if FileManager.default.fileExists(atPath: placed) { kill(getpid(), SIGKILL) }
             }
         }
         let folder = Models.directory(in: data)
