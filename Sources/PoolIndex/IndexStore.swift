@@ -155,8 +155,10 @@ public import PoolSources
 /// The faces a face model found in each still.
 @_spi(PoolCLI) public protocol FaceIndex<Failure>: Sendable {
     associatedtype Failure: Error
-    /// Stills matching `query` that no pass of this model and revision has read.
-    func pendingFaces(_ query: PhotoQuery, source: String, revision: String, after rowID: Int64, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord)]
+    /// Stills matching `query` that no pass of this model and revision has read, newest first, after `cursor`.
+    func pendingFaces(
+        _ query: PhotoQuery, source: String, revision: String, after cursor: PendingCursor?, limit: Int,
+    ) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]
     func saveFaces(_ results: [(rowID: Int64, faces: [FoundFace])], source: String, revision: String) throws(Failure)
 }
 

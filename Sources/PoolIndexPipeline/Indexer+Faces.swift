@@ -25,7 +25,7 @@ extension Indexer {
             width: max(1, width), batch: 32,
             page: { cursor throws(IndexError) in
                 let rows = try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256)
-                return (rows.filter { scope.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, rows.last?.rowID)
+                return (rows.filter { scope.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, rows.last?.cursor)
             },
             work: { (record: PhotoRecord) -> Result<[FoundFace], Failure>? in
                 guard let image = await source.jobImage(for: record, side: side) else { return nil }

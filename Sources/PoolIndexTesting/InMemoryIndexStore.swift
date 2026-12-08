@@ -355,10 +355,11 @@ import Synchronization
 
     // MARK: FaceIndex
 
-    public func pendingFaces(_ query: PhotoQuery, source: String, revision: String, after rowID: Int64, limit: Int) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord)] {
+    public func pendingFaces(
+        _ query: PhotoQuery, source: String, revision: String, after cursor: PendingCursor?, limit: Int,
+    ) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
         try access { state in
-            Self.byRow(state, after: rowID, limit: limit) { $0.record.kind != .video && $0.faces["\(source)|\(revision)"] == nil && Self.matches($0, query) }
-                .map { ($0.rowID, $0.record) }
+            Self.newestFirst(state, after: cursor, limit: limit) { $0.record.kind != .video && $0.faces["\(source)|\(revision)"] == nil && Self.matches($0, query) }
         }
     }
 

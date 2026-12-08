@@ -9,17 +9,25 @@ extension PhotoStore {
     // MARK: Reading faces
 
     /// Stills matching `query` that no pass of this source and revision has read for faces.
-    public func pendingFaces(_ query: PhotoQuery, source: String, revision: String, after rowID: Int64, limit: Int) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord)] {
+    /// Newest first, as embeddings are read: the people in recent photos show up first.
+    public func pendingFaces(
+        _ query: PhotoQuery, source: String, revision: String, after cursor: PendingCursor?, limit: Int,
+    ) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
+        let start = cursor ?? PendingCursor(creationDate: .greatestFiniteMagnitude, rowID: .max)
         var (clauses, arguments) = Self.filters(for: query)
         clauses += [
-            "photo.kind != 'video'", "photo.rowid > ?",
+            "photo.kind != 'video'", "(COALESCE(photo.creationDate, -1), photo.rowid) < (?, ?)",
             "NOT EXISTS (SELECT 1 FROM face_pass WHERE face_pass.photoID = photo.rowid AND face_pass.source = ? AND face_pass.revision = ?)",
         ]
-        _ = arguments.append(contentsOf: [rowID, source, revision, limit])
-        let sql = "SELECT photo.* FROM photo WHERE \(clauses.joined(separator: " AND ")) ORDER BY photo.rowid LIMIT ?"
+        _ = arguments.append(contentsOf: [start.creationDate, start.rowID, source, revision, limit])
+        let sql = "SELECT photo.*, COALESCE(photo.creationDate, -1) AS sortKey FROM photo WHERE \(clauses.joined(separator: " AND ")) "
+            + "ORDER BY COALESCE(photo.creationDate, -1) DESC, photo.rowid DESC LIMIT ?"
         let statementArguments = arguments
         return try read { db in
-            try Row.fetchAll(db, sql: sql, arguments: statementArguments).map { ($0["rowid"], Self.record($0)) }
+            // The raw stored key: a round trip through Date is not exact and could revisit the row.
+            try Row.fetchAll(db, sql: sql, arguments: statementArguments).map { row in
+                (row["rowid"], Self.record(row), PendingCursor(creationDate: row["sortKey"], rowID: row["rowid"]))
+            }
         }
     }
 

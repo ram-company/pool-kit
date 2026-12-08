@@ -29,7 +29,7 @@ import Testing
         try writeOldIndex(at: url)
         let store = try PhotoStore(url: url, signature: "test")
         #expect(try store.faceProgress() == PhotoStore.FaceProgress(photosRead: 0, faces: 0, grouped: 0, groups: 0))
-        #expect(try store.pendingFaces(PhotoQuery(), source: "apple-faceprint", revision: "1", after: 0, limit: 10).count == 3)
+        #expect(try store.pendingFaces(PhotoQuery(), source: "apple-faceprint", revision: "1", after: nil, limit: 10).count == 3)
         #expect(try store.faceGroups().isEmpty && store.peopleState().isEmpty && store.namedFaces().isEmpty)
     }
 

@@ -201,13 +201,14 @@ extension PhotoIndex {
     private static func unreadFaces(in scope: PhotoQuery, of source: any AssetSource, reader: any FaceReading, _ store: OpenedIndex) throws(IndexError) -> Int {
         guard var scoped = Indexer<PhotoIndexError>.scope(scope, to: source) else { return 0 }
         if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
-        var unread = 0, cursor: Int64 = 0
+        var unread = 0
+        var cursor: PendingCursor?
         while true {
             if Task.isCancelled { throw .cancelled }
             let rows = try store.pendingFaces(scoped, source: reader.source, revision: reader.revision, after: cursor, limit: 1024)
             guard let last = rows.last else { return unread }
             unread += rows.count { scoped.containsRegion($0.record) }
-            cursor = last.rowID
+            cursor = last.cursor
         }
     }
 

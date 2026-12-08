@@ -15,6 +15,20 @@ import Testing
         store = try PhotoStore(url: temporaryURL("store"), signature: "test")
     }
 
+    /// Listed oldest first, read newest first, a page at a time: the people in recent photos come first. A photo without a date comes last.
+    @Test func facesAreReadNewestFirstAcrossPages() throws {
+        let dated = (0..<5).map { record("\($0)", date: Date(timeIntervalSince1970: Double(1_000 + $0))) }
+        _ = try store.sync(dated + [record("undated", date: nil)], source: "a")
+        var order = [String](), cursor: PendingCursor?
+        while true {
+            let page = try store.pendingFaces(PhotoQuery(), source: "model", revision: "1", after: cursor, limit: 2)
+            guard let last = page.last else { break }
+            order += page.map(\.record.id)
+            cursor = last.cursor
+        }
+        #expect(order == ["4", "3", "2", "1", "0", "undated"])
+    }
+
     @Test func aPathAnotherSourceHoldsIsSkippedNotFatal() throws {
         _ = try store.sync([record("/p/1.jpg"), record("/p/t/2.jpg")], source: "folder:/p")
         let nested = try store.sync([record("/p/t/2.jpg", source: "folder:/p/t")], source: "folder:/p/t")
