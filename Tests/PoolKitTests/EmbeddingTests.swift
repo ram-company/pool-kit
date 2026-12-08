@@ -4,10 +4,33 @@ import ImageIO
 @_spi(PoolCLI) import PoolCategoriesTesting
 import PoolDownloadsTesting
 import PoolFolderSource
+import Synchronization
 @_spi(PoolCLI) import PoolIndexTesting
-@_spi(PoolCLI) import PoolKit
+@_spi(PoolCLI) @testable import PoolKit
 @_spi(PoolCLI) import PoolPeopleTesting
 import Testing
+
+/// An encoder that counts its loads, batches and unloads, and whose loads can wait or fail.
+private final class CountingEncoder: ImageEncoding, Sendable {
+    let counts = Mutex((loads: 0, batches: [Int](), unloads: 0))
+    let failNextLoad = Mutex(false)
+
+    var batchSize: Int { 2 }
+
+    func load() async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError> {
+        try? await Task.sleep(for: .milliseconds(20))
+        counts.withLock { $0.loads += 1 }
+        if failNextLoad.withLock({ defer { $0 = false }; return $0 }) { throw .model(.loadFailed("test")) }
+        return self
+    }
+
+    func embed(_ images: [CGImage]) async throws(PhotoIndexError) -> [[Float]?] {
+        counts.withLock { $0.batches.append(images.count) }
+        return images.map { [Float($0.width), 1] }
+    }
+
+    func unload() async { counts.withLock { $0.unloads += 1 } }
+}
 
 @Suite struct EmbeddingTests {
     let directory = FileManager.default.temporaryDirectory.appending(path: "poolkit-embedding-\(UUID().uuidString)")
@@ -53,6 +76,41 @@ import Testing
         #expect(try #require(red.similarity(to: text)) > 0.99)
         let scores = try await photos.similarities(of: try image(red: 0, green: 0, blue: 1), to: ["red", "green", "blue"])
         #expect(scores.map { $0.rounded() } == [0, 0, 1])
+    }
+
+    @Test func theLeaseLoadsOnceForCallsThatOverlapRunsFullBatchesRetriesAFailedLoadAndLetsGoWhenIdle() async throws {
+        let encoder = CountingEncoder()
+        let lease = EncoderLease(idleTime: .milliseconds(100))
+        let images = try (1...5).map { width in
+            try #require(CGContext(
+                data: nil, width: width, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
+        }
+        async let first = lease.embed(images) { () async throws(PhotoIndexError) in try await encoder.load() }
+        async let second = lease.embed([images[0]]) { () async throws(PhotoIndexError) in try await encoder.load() }
+        let (many, one) = try await (first, second)
+        #expect(many.map { $0?.first } == [1, 2, 3, 4, 5])
+        #expect(one.map { $0?.first } == [1])
+        #expect(encoder.counts.withLock { ($0.loads, $0.batches.sorted()) } == (1, [1, 1, 2, 2]))
+
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(encoder.counts.withLock { $0.unloads } == 1)
+
+        encoder.failNextLoad.withLock { $0 = true }
+        await #expect(throws: PhotoIndexError.self) { try await lease.embed([images[0]]) { () async throws(PhotoIndexError) in try await encoder.load() } }
+        _ = try await lease.embed([images[0]]) { () async throws(PhotoIndexError) in try await encoder.load() }
+        #expect(encoder.counts.withLock { $0.loads } == 3)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func severalImagesComeBackInTheirOrder() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let photos = index()
+        let colors = try [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 0), (0, 0, 1)].map { try image(red: $0.0, green: $0.1, blue: $0.2) }
+        let embeddings = try await photos.embeddings(of: colors)
+        let red = try await photos.embedding(of: "red"), blue = try await photos.embedding(of: "blue")
+        #expect(embeddings.map { ($0.similarity(to: red) ?? 0).rounded() } == [1, 0, 0, 1, 0])
+        #expect(embeddings.map { ($0.similarity(to: blue) ?? 0).rounded() } == [0, 0, 1, 0, 1])
+        #expect(try await photos.embeddings(of: []).isEmpty)
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aPhotosEmbeddingIsTheIndexedVectorAndNilBeforeIt() async throws {

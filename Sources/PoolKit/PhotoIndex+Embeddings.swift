@@ -1,5 +1,6 @@
 public import CoreGraphics
 @_spi(PoolCLI) import PoolIndex
+import PoolLicensingURLSession
 @_spi(PoolCLI) public import PoolModels
 @_spi(PoolCLI) import PoolSearch
 public import PoolSources
@@ -9,17 +10,35 @@ extension PhotoIndex {
     /// picture from elsewhere, compared with `Embedding.similarity(to:)` or a photo's `embedding(of:)`. The image
     /// encoder loads on the first call (the model must be installed: `prepare()`), is shared by the calls that
     /// follow and is let go a minute after the last one. It is not a pass's encoder, so it runs while a pass does.
+    /// For several images, `embeddings(of:)` fills the encoder's batches and is much faster.
     @concurrent public func embedding(of image: CGImage) async throws(PhotoIndexError) -> Embedding {
+        guard let embedding = try await embeddings(of: [image]).first else { throw .picture(.unreadable("The image gave no embedding.")) }
+        return embedding
+    }
+
+    /// The images' embeddings in their order, as `embedding(of:)` gives each, run in the encoder's full batches.
+    /// An image the model cannot read throws `picture.unreadable`.
+    @concurrent public func embeddings(of images: [CGImage]) async throws(PhotoIndexError) -> [Embedding] {
+        license.noteUse()
         let backend = try model()
-        let values = try await embeddings.embed(image) { () async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError> in
+        let vectors = try await embeddings.embed(images) { () async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError> in
             try await backend.imageEncoder(backend.encoderOrder.first ?? .neuralEngine)
         }
-        return try embedding(values)
+        return try vectors.map { vector throws(PhotoIndexError) in
+            guard let vector, let embedding = Embedding(model: config.model.signature, values: vector) else {
+                throw .picture(.unreadable("The model could not read one of the images."))
+            }
+            return embedding
+        }
     }
 
     /// `text`'s embedding, as a search embeds its text.
     @concurrent public func embedding(of text: String) async throws(PhotoIndexError) -> Embedding {
-        try embedding(try await model().embed(text: text))
+        license.noteUse()
+        guard let embedding = Embedding(model: config.model.signature, values: try await model().embed(text: text)) else {
+            throw .model(.loadFailed("The model gave no usable vector for the text."))
+        }
+        return embedding
     }
 
     /// The embedding the index holds for `photo`, read without running the model: nil while it is not embedded,
@@ -39,27 +58,25 @@ extension PhotoIndex {
         for text in texts { scores.append(picture.similarity(to: try await embedding(of: text)) ?? 0) }
         return scores
     }
-
-    private func embedding(_ values: [Float]) throws(PhotoIndexError) -> Embedding {
-        guard let embedding = Embedding(model: config.model.signature, values: values) else {
-            throw .model(.loadFailed("The model gave no usable vector."))
-        }
-        return embedding
-    }
 }
 
 /// The image encoder the embeddings an app asks for share: loaded once for calls that overlap, and let go after
 /// `idleTime` without a call, so a model that is only asked now and then does not stay in memory.
 actor EncoderLease {
-    static let idleTime = Duration.seconds(60)
+    private let idleTime: Duration
+
+    init(idleTime: Duration = .seconds(60)) {
+        self.idleTime = idleTime
+    }
 
     private var encoder: Task<Result<any ImageEncoding<PhotoIndexError>, PhotoIndexError>, Never>?
     private var inUse = 0
     private var idle: Task<Void, Never>?
 
+    /// The images' vectors in their order, nil for one the encoder could not read, in the encoder's batches.
     func embed(
-        _ image: CGImage, load: @escaping @Sendable () async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError>,
-    ) async throws(PhotoIndexError) -> [Float] {
+        _ images: [CGImage], load: @escaping @Sendable () async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError>,
+    ) async throws(PhotoIndexError) -> [[Float]?] {
         idle?.cancel()
         inUse += 1
         defer {
@@ -78,16 +95,19 @@ actor EncoderLease {
             if encoder == loading { encoder = nil }
             throw error
         }
-        if Task.isCancelled { throw .indexing(.cancelled) }
-        guard let values = try await loaded.embed([image]).first ?? nil else {
-            throw .source(.unreadable("The image could not be read for its embedding."))
+        let batch = max(loaded.batchSize, 1)
+        var vectors = [[Float]?]()
+        vectors.reserveCapacity(images.count)
+        for start in stride(from: 0, to: images.count, by: batch) {
+            if Task.isCancelled { throw .indexing(.cancelled) }
+            vectors += try await loaded.embed(Array(images[start..<min(start + batch, images.count)]))
         }
-        return values
+        return vectors
     }
 
     private func letGoWhenIdle() {
-        idle = Task { [weak self] in
-            try? await Task.sleep(for: Self.idleTime)
+        idle = Task { [weak self, idleTime] in
+            try? await Task.sleep(for: idleTime)
             guard !Task.isCancelled else { return }
             await self?.unloadIfIdle()
         }

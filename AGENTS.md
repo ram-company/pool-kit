@@ -209,7 +209,7 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     cannot say withholds its photos; people are resolved from `config.faces`' faces and the record, and refused without it; it reads through a read-only
                                     store; the plain text search, `search(text:)`, ranks by words too once the index holds read text, a
                                     `PhotoQuery` only when it sets `hybrid`; `text(of:)` reads one photo's text back), embeddings
-                                    (`PhotoIndex+Embeddings.swift`: an image's or a text's from the config's model, the image encoder
+                                    (`PhotoIndex+Embeddings.swift`: images' (in the encoder's batches) or a text's from the config's model, the image encoder
                                     loaded apart from a pass's and let go a minute after the last call; a photo's as the index holds it,
                                     read like `text(of:)`; an image's similarity to a few texts), watches
                                     (`PhotoIndex+Watch.swift`: registered in memory per directory, stored at the start of the next
