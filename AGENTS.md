@@ -249,7 +249,7 @@ Sources/PoolKit/PoolKit.docc        DocC articles generated from the PoolKit gui
 Examples/PhotoSearch                The sample app: one screen on the person's own library (Photos access, model download and
                                     indexing progress, a search field and a grid), an Xcode project that takes the package
                                     from `../..`, iOS 18 and up, no team. CI builds it for iOS; it uses only
-                                    public API
+                                    public API. Its README says how to run it and gives CI's build command
 Tests/<Module>Tests                 Swift Testing suites for the Sources/ module of that name, for each one that has tests
 Package.swift                       Engine products SearchEngineKit and IndexingPipelineKit, one product per
                                     module under Sources/, and one test target per folder under Tests/
