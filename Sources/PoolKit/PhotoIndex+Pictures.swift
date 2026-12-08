@@ -1,7 +1,9 @@
 public import CoreGraphics
 import Foundation
 @_spi(PoolCLI) public import PoolSources
+@_spi(PoolCLI) import PoolFaces
 @_spi(PoolCLI) import PoolIndex
+@_spi(PoolCLI) import PoolSearch
 import Synchronization
 
 /// One picture from `PhotoIndex.images(for:fitting:)`.
@@ -159,6 +161,42 @@ extension PhotoIndex {
     public func cachedThumbnail(for photo: PhotoRecord, fitting size: CGSize) -> CGImage? {
         guard pictures.isKnownShared(photo), let key = try? pictures.key(photo, fitting: size) else { return nil }
         return pictures.store.cached(key)
+    }
+
+    /// The face's picture for people to look at: a square around `face.box` with a margin, upright and kept inside
+    /// the photo (a face at the edge is then off centre), as large as fits `size` without enlarging the photo. The
+    /// photo loads as `thumbnail(for:fitting:)` loads it, shared and stored; `picture.missing` for a photo the index
+    /// no longer holds or the person no longer shares.
+    @concurrent public func image(of face: PersonFace, fitting size: CGSize) async throws(PhotoIndexError) -> CGImage {
+        let side = Double(min(size.width, size.height))
+        guard side.isFinite, side >= 1, side <= 100_000 else { throw .invalidPictureSize }
+        let store = try await readable()
+        let held: PhotoRecord?
+        do throws(IndexError) { held = try store.records(ids: [face.photo]).first } catch { throw .index(error) }
+        guard let photo = held else { throw .picture(.missing) }
+        let request: CGSize
+        if photo.pixelWidth > 0, photo.pixelHeight > 0 {
+            let width = Double(photo.pixelWidth), height = Double(photo.pixelHeight)
+            let scale = min(side / Self.faceSquare(face.box, width: width, height: height), 1)
+            request = CGSize(width: width * scale, height: height * scale)
+        } else {
+            let long = side / min(max(face.box.width, face.box.height) * (1 + 2 * Self.faceMargin), 1)
+            request = CGSize(width: long, height: long)
+        }
+        let picture = try await thumbnail(for: photo, fitting: request)
+        let drawn = Self.faceSquare(face.box, width: Double(picture.width), height: Double(picture.height))
+        guard let portrait = FacePoints.portrait(
+            of: picture, box: face.box, side: max(1, Int(min(side, drawn).rounded())), margin: Self.faceMargin, inside: true,
+        ) else { throw .picture(.unreadable("The face could not be drawn.")) }
+        return portrait
+    }
+
+    /// Room around a face's box on each side, as a share of its longer side.
+    private static let faceMargin = 0.35
+
+    /// The side in pixels of the square `FacePoints.portrait` cuts inside a photo of this size.
+    private static func faceSquare(_ box: FaceBox, width: Double, height: Double) -> Double {
+        min(max(box.width * width, box.height * height) * (1 + 2 * faceMargin), width, height)
     }
 
     /// How much decoded picture memory is kept beyond what is on screen. `.conserving` keeps a quarter and
