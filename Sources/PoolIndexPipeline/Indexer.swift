@@ -662,7 +662,7 @@ extension Indexer {
         let unreadable = try await runJob(
             width: network ? 32 : 16, batch: 32,
             page: { cursor throws(IndexError) in
-                let rows = try store.pendingCreators(scoped, depth: depth, after: cursor ?? 0, limit: 256)
+                let rows = try store.pendingCreators(scoped, depth: depth, after: cursor, limit: 256)
                 return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record.id) }, rows.last?.rowID)
             },
             work: { (id: String) -> Result<String?, Failure>? in
@@ -688,6 +688,16 @@ extension Indexer {
     /// answers nil for a photo it could not read this time (it stays pending) and a failure to stop
     /// the job. Answers already in hand are saved before a failure or a Ctrl-C leaves: they are
     /// finished work, some of it paid for.
+    /// `runJob` over pages by row id, from the first row.
+    public func runJob<Item: Sendable, Output: Sendable>(
+        width: Int, batch: Int,
+        page: (_ after: Int64) throws(IndexError) -> (items: [(rowID: Int64, item: Item)], last: Int64?),
+        work: @escaping @Sendable (Item) async -> Result<Output, Failure>?,
+        save: ([(rowID: Int64, output: Output)]) throws(IndexError) -> Void,
+    ) async throws(IndexingError<Failure>) -> Int {
+        try await runJob(width: width, batch: batch, page: { (cursor: Int64?) throws(IndexError) in try page(cursor ?? 0) }, work: work, save: save)
+    }
+
     public func runJob<Item: Sendable, Output: Sendable, Cursor>(
         width: Int, batch: Int,
         page: (_ after: Cursor?) throws(IndexError) -> (items: [(rowID: Int64, item: Item)], last: Cursor?),
@@ -792,7 +802,7 @@ extension Indexer {
             // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
             width: max(1, width), batch: 32,
             page: { cursor throws(IndexError) in
-                let rows = try store.pendingText(scoped, after: cursor ?? 0, limit: 256)
+                let rows = try store.pendingText(scoped, after: cursor, limit: 256)
                 return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, rows.last?.rowID)
             },
             work: { (record: PhotoRecord) -> Result<String, Failure>? in

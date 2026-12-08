@@ -18,15 +18,19 @@ import Testing
     /// Listed oldest first, read newest first, a page at a time: the people in recent photos come first. A photo without a date comes last.
     @Test func facesAreReadNewestFirstAcrossPages() throws {
         let dated = (0..<5).map { record("\($0)", date: Date(timeIntervalSince1970: Double(1_000 + $0))) }
-        _ = try store.sync(dated + [record("undated", date: nil)], source: "a")
+        // Two at one moment, which a page boundary splits: the row decides, and neither is skipped.
+        let twins = ["twin-a", "twin-b"].map { record($0, date: Date(timeIntervalSince1970: 1_002.5)) }
+        _ = try store.sync(dated + twins + [record("undated", date: nil)], source: "a")
         var order = [String](), cursor: PendingCursor?
         while true {
-            let page = try store.pendingFaces(PhotoQuery(), source: "model", revision: "1", after: cursor, limit: 2)
+            let page = try store.pendingFaces(PhotoQuery(), source: "model", revision: "1", after: cursor, limit: 3)
             guard let last = page.last else { break }
             order += page.map(\.record.id)
             cursor = last.cursor
         }
-        #expect(order == ["4", "3", "2", "1", "0", "undated"])
+        #expect(order.count == 8 && Set(order).count == 8)
+        #expect(order.filter { !$0.hasPrefix("twin") } == ["4", "3", "2", "1", "0", "undated"])
+        #expect(order[2...3].allSatisfy { $0.hasPrefix("twin") })
     }
 
     @Test func aPathAnotherSourceHoldsIsSkippedNotFatal() throws {
