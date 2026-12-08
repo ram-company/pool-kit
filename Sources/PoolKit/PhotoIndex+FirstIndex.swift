@@ -67,7 +67,7 @@ extension PhotoIndex {
         let steps = Mutex(IndexSteps())
         let pass = Task { [options] () async -> Result<IndexSummary, PhotoIndexError> in
             do throws(PhotoIndexError) {
-                return .success(try await index(options: options, time: .continued(task)) { status in
+                return .success(try await index(options: options, time: .continued(task), origin: .app) { status in
                     guard let counts = steps.withLock({ $0.after(status) }) else { return }
                     let line = if case .embedding(let photos, _) = status {
                         Self.progressLine(done: photos.total - photos.remaining, of: photos.total)

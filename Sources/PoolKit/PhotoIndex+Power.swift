@@ -60,20 +60,20 @@ extension PowerConditions.Thermal {
 
 extension PowerPolicy {
     /// The check for `IndexOptions.pause` on this device; it asks the device at most every half second.
-    @_spi(PoolCLI) public func check(isBackgroundWake: Bool) -> @Sendable (_ remaining: Int) -> IndexPause? {
-        check(device: { DeviceConditions.current() }, every: .milliseconds(500), isBackgroundWake: isBackgroundWake)
+    @_spi(PoolCLI) public func check(origin: PowerConditions.Origin) -> @Sendable (_ remaining: Int) -> IndexPause? {
+        check(device: { DeviceConditions.current() }, every: .milliseconds(500), origin: origin)
     }
 
-    func pause(for device: DeviceConditions, remaining: Int, isBackgroundWake: Bool) -> IndexPause? {
+    func pause(for device: DeviceConditions, remaining: Int, origin: PowerConditions.Origin) -> IndexPause? {
         pause(for: PowerConditions(
             isLowPowerModeEnabled: device.isLowPowerModeEnabled, thermalState: device.thermalState, isCharging: device.isCharging,
-            remaining: remaining, isBackgroundWake: isBackgroundWake))
+            remaining: remaining, origin: origin))
     }
 
     /// The check a pass makes before each photo: the device is read at most once `every` interval, the
     /// photos left are the pass's own count each time.
     func check(
-        device: @escaping @Sendable () -> DeviceConditions, every interval: Duration, isBackgroundWake: Bool,
+        device: @escaping @Sendable () -> DeviceConditions, every interval: Duration, origin: PowerConditions.Origin,
     ) -> @Sendable (_ remaining: Int) -> IndexPause? {
         let last = Mutex<(at: ContinuousClock.Instant, conditions: DeviceConditions)?>(nil)
         return { [self] remaining in
@@ -85,7 +85,7 @@ extension PowerPolicy {
                 conditions = device()
                 last.withLock { $0 = (now, conditions) }
             }
-            return pause(for: conditions, remaining: remaining, isBackgroundWake: isBackgroundWake)
+            return pause(for: conditions, remaining: remaining, origin: origin)
         }
     }
 }

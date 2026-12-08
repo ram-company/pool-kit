@@ -31,6 +31,11 @@ enum IndexingSignposts {
         log.info("\(what, privacy: .public) started")
     }
 
+    /// Shown by default in Console, unlike the info lines: a paused pass embeds nothing more until the pause lifts.
+    static func paused(_ pause: IndexPause, left: Int) {
+        log.notice("Indexing paused by config.power: \(pause.code, privacy: .public), \(left, privacy: .private) photos left")
+    }
+
     static func ended(_ what: StaticString, _ result: Result<IndexSummary, PhotoIndexError>) {
         switch result {
         case .success(let summary):

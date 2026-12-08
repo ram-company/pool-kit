@@ -4,9 +4,9 @@ import Testing
 
 struct PowerPolicyTests {
     func conditions(
-        lowPower: Bool = false, thermal: PowerConditions.Thermal = .nominal, charging: Bool = false, background: Bool = false,
+        lowPower: Bool = false, thermal: PowerConditions.Thermal = .nominal, charging: Bool = false, origin: PowerConditions.Origin = .poolKit,
     ) -> PowerConditions {
-        PowerConditions(isLowPowerModeEnabled: lowPower, thermalState: thermal, isCharging: charging, remaining: 10, isBackgroundWake: background)
+        PowerConditions(isLowPowerModeEnabled: lowPower, thermalState: thermal, isCharging: charging, remaining: 10, origin: origin)
     }
 
     @Test func theDefaultPausesForLowPowerModeAndForSeriousHeatEvenOnTheCharger() {
@@ -24,6 +24,14 @@ struct PowerPolicyTests {
         #expect(!policy.requiresCharging)
     }
 
+    /// The person waits for a pass the app starts: Low Power Mode holds back only PoolKit's own work, heat holds back all of it.
+    @Test func theDefaultRunsThePassTheAppStartsInLowPowerMode() {
+        let policy = PowerPolicy.pauseOnLowPower
+        #expect(policy.pause(for: conditions(lowPower: true, origin: .app)) == nil)
+        #expect(policy.pause(for: conditions(lowPower: true, origin: .backgroundWake)) == .lowPower)
+        #expect(policy.pause(for: conditions(thermal: .serious, origin: .app)) == .heat)
+    }
+
     @Test func onlyWhileChargingWaitsForPowerAndKeepsTheDefaultsRulesOnIt() {
         let policy = PowerPolicy.onlyWhileCharging
         #expect(policy.pause(for: conditions()) == .notCharging)
@@ -39,8 +47,8 @@ struct PowerPolicyTests {
 
     @Test func anAppsRuleSeesEveryConditionAndPausesAsItsOwn() {
         let policy = PowerPolicy.custom { $0.isBackgroundWake && !$0.isCharging ? .pause : .run }
-        #expect(policy.pause(for: conditions(background: true)) == .byApp)
-        #expect(policy.pause(for: conditions(charging: true, background: true)) == nil)
+        #expect(policy.pause(for: conditions(origin: .backgroundWake)) == .byApp)
+        #expect(policy.pause(for: conditions(charging: true, origin: .backgroundWake)) == nil)
         #expect(policy.pause(for: conditions(lowPower: true, thermal: .critical)) == nil)
         #expect(IndexPause.byApp.code == "by_app")
     }

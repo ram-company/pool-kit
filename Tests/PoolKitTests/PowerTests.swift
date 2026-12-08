@@ -56,21 +56,30 @@ final class TestDevice: Sendable {
     }
     #endif
 
-    @Test @available(macOS 26, iOS 26, visionOS 26, *) func lowPowerModePausesAPassBeforeTheModelLoadsAndSearchStillWorks() async throws {
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func heatPausesAPassBeforeTheModelLoadsAndSearchStillWorks() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let device = TestDevice()
         try await PhotoIndex(config: try config(count: 8, device: device)).index()
-        device.set { $0.isLowPowerModeEnabled = true }
+        device.set { $0.thermalState = .serious }
         let batches = SlowBackend.Batches()
         let index = PhotoIndex(config: try config(count: 16, batches: batches, device: device))
         let summary = try await index.index()
-        #expect(summary.paused == .lowPower && summary.embedded == 0)
+        #expect(summary.paused == .heat && summary.embedded == 0)
         #expect(batches.loads == 0)
-        guard case .paused(.lowPower, let progress) = index.status else { Issue.record("status \(index.status)"); return }
+        guard case .paused(.heat, let progress) = index.status else { Issue.record("status \(index.status)"); return }
         #expect(progress.embedded == 8)
         #expect(try await index.search(text: "photo").matches.count == 8)
-        device.set { $0.isLowPowerModeEnabled = false }
+        device.set { $0.thermalState = .nominal }
         #expect(try await index.index().embedded == 8)
+    }
+
+    /// An app that indexed in Low Power Mode found nothing: the person waits for the pass the app starts, so it runs.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func lowPowerModeLetsThePassTheAppStartsRun() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config(device: TestDevice(lowPower: true)))
+        let summary = try await index.index()
+        #expect(summary.paused == nil && summary.embedded == 16)
+        guard case .ready = index.status else { Issue.record("status \(index.status)"); return }
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func heatThatArrivesMidPassStopsItAfterTheBatchesInFlight() async throws {
@@ -115,13 +124,13 @@ final class TestDevice: Sendable {
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aPausedPassLeavesTheCategoriesForAPassThatMayRun() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let asked = Mutex(0)
-        var config = try config(device: TestDevice(lowPower: true))
+        var config = try config(device: TestDevice(thermal: .serious))
         let labeler = config.makeScreenshotLabeler
         config.makeScreenshotLabeler = { model throws(ModelError) in
             asked.withLock { $0 += 1 }
             return try labeler(model)
         }
-        #expect(try await PhotoIndex(config: config).index().paused == .lowPower)
+        #expect(try await PhotoIndex(config: config).index().paused == .heat)
         #expect(asked.withLock { $0 } == 0)
     }
 
@@ -134,10 +143,10 @@ final class TestDevice: Sendable {
         let base = try #require(config.photoLibrary as? SlowListing).base
         config.photoLibrary = CountingCloudSource(base: base) {
             let fetches = fetched.withLock { $0 += 1; return $0 }
-            if fetches == 10 { device.set { $0.isLowPowerModeEnabled = true } }
+            if fetches == 10 { device.set { $0.thermalState = .serious } }
         }
         let summary = try await PhotoIndex(config: config).index()
-        #expect(summary.paused == .lowPower)
+        #expect(summary.paused == .heat)
         // Those already loading finish; one fetch per iCloud worker at most after the pause.
         #expect(fetched.withLock { $0 } <= 10 + config.indexOptions.remoteWorkers)
         #expect(try committed(config).remaining > 0)

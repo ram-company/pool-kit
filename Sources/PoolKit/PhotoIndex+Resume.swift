@@ -187,7 +187,7 @@ enum Resumption {
         let changes = index.config.deviceChanges()
         let pauses = { () async -> Bool in
             let left = await index.storedProgress().map { max(0, $0.total - $0.embedded - $0.failed) } ?? 0
-            return index.config.power.pause(for: index.config.device(), remaining: left, isBackgroundWake: false) != nil
+            return index.config.power.pause(for: index.config.device(), remaining: left, origin: .poolKit) != nil
         }
         guard await pauses() else { return true }
         for await _ in changes {
@@ -216,7 +216,7 @@ enum Resumption {
         IndexingSignposts.started("Resumption")
         if owesPass {
             let result: Result<IndexSummary, PhotoIndexError>
-            do throws(PhotoIndexError) { result = .success(try await index.index()) } catch { result = .failure(error) }
+            do throws(PhotoIndexError) { result = .success(try await index.index(options: index.config.indexOptions, origin: .poolKit)) } catch { result = .failure(error) }
             IndexingSignposts.ended("Resumption", result)
             switch result {
             case .success(let summary) where summary.paused != nil: return owned() > 0 ? .paused : .done

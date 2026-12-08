@@ -108,9 +108,9 @@ import Testing
         while !index.writer.isWriting { await Task.yield() }
         final class Owner: Sendable {}
         let owner = Owner()
-        let woken = Task { try await index.index(options: config.indexOptions, owner: owner, time: .wake(wake)) }
+        let woken = Task { try await index.index(options: config.indexOptions, owner: owner, time: .wake(wake), origin: .backgroundWake) }
         try await Task.sleep(for: .milliseconds(50))
-        let opened = Task { try await index.index(options: config.indexOptions, owner: owner) }
+        let opened = Task { try await index.index(options: config.indexOptions, owner: owner, origin: .poolKit) }
         try await Task.sleep(for: .milliseconds(50))
         opens.finish()
         try await busy.value
@@ -214,9 +214,9 @@ import Testing
         while !index.writer.isWriting { await Task.yield() }
         final class Owner: Sendable {}
         let owner = Owner()
-        let early = Task { try await index.index(options: config.indexOptions, owner: owner, time: .wake(first)) }
+        let early = Task { try await index.index(options: config.indexOptions, owner: owner, time: .wake(first), origin: .backgroundWake) }
         try await Task.sleep(for: .milliseconds(50))
-        let late = Task { try await index.index(options: config.indexOptions, owner: owner, time: .wake(second)) }
+        let late = Task { try await index.index(options: config.indexOptions, owner: owner, time: .wake(second), origin: .backgroundWake) }
         try await Task.sleep(for: .milliseconds(50))
         opens.finish()
         try await busy.value

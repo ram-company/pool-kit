@@ -19,7 +19,7 @@ extension PhotoIndex {
                 requiresCharging: config.power.requiresCharging,
                 run: { [self, maintenance] options, time, progress in
                     do throws(PhotoIndexError) {
-                        return .success(try await index(options: options, owner: maintenance, time: time, progress: progress))
+                        return .success(try await index(options: options, owner: maintenance, time: time, origin: time.isWake ? .backgroundWake : .poolKit, progress: progress))
                     } catch {
                         return .failure(error)
                     }

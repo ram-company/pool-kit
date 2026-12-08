@@ -143,7 +143,7 @@ public final class PhotoIndex: Sendable, Observable {
     /// changes while it runs (the person edits the selection), it reads the library once more before it returns.
     @discardableResult
     @concurrent public func index() async throws(PhotoIndexError) -> IndexSummary {
-        try await index(options: config.indexOptions)
+        try await index(options: config.indexOptions, origin: .app)
     }
 
     #if compiler(>=6.4) && canImport(Foundation, _version: 5027)
@@ -157,7 +157,7 @@ public final class PhotoIndex: Sendable, Observable {
     @concurrent public func index(progress: consuming Subprogress) async throws(PhotoIndexError) -> IndexSummary {
         let manager = progress.start(totalCount: nil)
         let steps = Mutex(IndexSteps())
-        let summary = try await index(options: config.indexOptions) { status in
+        let summary = try await index(options: config.indexOptions, origin: .app) { status in
             guard let counts = steps.withLock({ $0.after(status) }) else { return }
             manager.setCounts { completed, total in
                 completed = counts.completed
@@ -170,16 +170,18 @@ public final class PhotoIndex: Sendable, Observable {
     #endif
 
     /// A pass with `options` instead of the config's, through the same writer; passes asked by one `owner`
-    /// (this index unless given) coalesce, so different options never share a pass. `time` keeps the app running for it.
+    /// (this index unless given) coalesce, so different options never share a pass. `time` keeps the app running for it;
+    /// `origin` is who started it, which the power setting weighs.
     func index(
-        options: IndexOptions, owner: AnyObject? = nil, time: BackgroundTime = .wrapUp, progress: @escaping IndexWriter.Publish = { _ in },
+        options: IndexOptions, owner: AnyObject? = nil, time: BackgroundTime = .wrapUp, origin: PowerConditions.Origin,
+        progress: @escaping IndexWriter.Publish = { _ in },
     ) async throws(PhotoIndexError) -> IndexSummary {
         await DeviceConditions.prepare()
         license.noteUse()
         // A pass cut short with the app open is tried again after a wait; one left by a wake waits for the app.
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
-        let isBackgroundWake = time.isWake
-        let passed = try await writer.pass(for: owner ?? self, time: time, open: opener(.writing), progress: progress) { [self] store, publish in
+        // The app's call never joins a pass PoolKit started, which Low Power Mode may pause.
+        let passed = try await writer.pass(for: owner ?? (origin == .app ? self : writer), time: time, open: opener(.writing), progress: progress) { [self] store, publish in
             let intents = WorkIntents(directory: config.directory)
             // keepsCurrent's passes skip iCloud: they write no entry and end a cut pass's only once nothing waits on iCloud.
             let skipsICloud = options.remoteWorkers == 0 && config.indexOptions.remoteWorkers > 0
@@ -190,13 +192,13 @@ public final class PhotoIndex: Sendable, Observable {
             do throws(PhotoIndexError) {
                 // Read before the listing, so a change during the pass is never missed.
                 let revision = config.photoLibrary?.changeRevision
-                var summary = try await onePass(store, options: options, isBackgroundWake: isBackgroundWake, publish: publish)
+                var summary = try await onePass(store, options: options, origin: origin, publish: publish)
                 if summary.paused == nil, config.photoLibrary?.changeRevision != revision {
                     var options = options
                     options.limit = options.limit.map { max(0, $0 - summary.embedded) }
                     // Loaded behind this listing, the model would load again even with nothing new to embed.
                     options.loadsModelWhileListing = false
-                    summary = summary.followed(by: try await onePass(store, options: options, isBackgroundWake: isBackgroundWake, publish: publish))
+                    summary = summary.followed(by: try await onePass(store, options: options, origin: origin, publish: publish))
                 }
                 if summary.paused == nil, !skipsICloud || summary.unavailable == 0 { owned.forEach(intents.end) }
                 return .success(summary)
@@ -206,16 +208,17 @@ public final class PhotoIndex: Sendable, Observable {
                 return .failure(error)
             }
         }
+        if let pause = passed.paused { IndexingSignposts.paused(pause, left: passed.progress.remaining) }
         await deliverWatchMatches()
         return passed
     }
 
     private func onePass(
-        _ store: OpenedIndex, options: IndexOptions, isBackgroundWake: Bool, publish: @escaping IndexWriter.Publish,
+        _ store: OpenedIndex, options: IndexOptions, origin: PowerConditions.Origin, publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> IndexSummary {
         if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
         var options = options
-        options.pause = config.power.check(device: config.device, every: config.deviceSampling, isBackgroundWake: isBackgroundWake)
+        options.pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
         options.heard = { [writer] in writer.heardWork() }
         try saveRegisteredWatches(in: store)
         let indexer = try indexer(on: store)

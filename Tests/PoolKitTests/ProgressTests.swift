@@ -302,14 +302,14 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
         var config = try writerConfig(directory: directory, count: 12, backend: SlowBackend(delay: .zero, batches: .init()))
         let uncounted = Mutex<[IndexStatus]>([])
-        _ = try await PhotoIndex(config: config).index(options: config.indexOptions) { status in uncounted.withLock { $0.append(status) } }
+        _ = try await PhotoIndex(config: config).index(options: config.indexOptions, origin: .app) { status in uncounted.withLock { $0.append(status) } }
         #expect(uncounted.withLock { $0 }.contains(.readingLibrary(nil)))
         #expect(!uncounted.withLock { $0 }.contains { if case .readingLibrary(_?) = $0 { true } else { false } })
 
         config = try writerConfig(directory: directory.appending(path: "counted"), count: 12, backend: SlowBackend(delay: .zero, batches: .init()))
         let heard = Heard<IndexProgress>()
         config.photoLibrary = try CountingListing(config) { listed in await heard.heard { $0.embedded == listed } }
-        _ = try await PhotoIndex(config: config).index(options: config.indexOptions) { status in
+        _ = try await PhotoIndex(config: config).index(options: config.indexOptions, origin: .app) { status in
             if case .readingLibrary(let listing?) = status { heard.append(listing) }
         }
         let remaining = heard.values.map(\.remaining)
@@ -322,7 +322,7 @@ import Testing
         var config = try writerConfig(directory: directory, count: 2_500, backend: SlowBackend(delay: .zero, batches: .init()))
         config.photoLibrary = try CountingListing(config)
         let heard = Mutex<[IndexStatus]>([])
-        _ = try await PhotoIndex(config: config).index(options: config.indexOptions) { status in heard.withLock { $0.append(status) } }
+        _ = try await PhotoIndex(config: config).index(options: config.indexOptions, origin: .app) { status in heard.withLock { $0.append(status) } }
         let statuses = heard.withLock { $0 }
         let saving = statuses.compactMap { status -> (step: LibraryStep, done: Int, total: Int)? in
             if case .savingLibrary(let step, let done, let total) = status { (step, done, total) } else { nil }

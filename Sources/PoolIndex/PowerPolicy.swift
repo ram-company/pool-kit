@@ -15,15 +15,28 @@ public struct PowerConditions: Sendable, Hashable {
     public var isCharging: Bool
     /// Photos the index has left to embed.
     public var remaining: Int
-    /// A wake the system granted in the background, not a pass the app or the person started.
-    public var isBackgroundWake: Bool
+    /// Who started the pass.
+    public var origin: Origin
 
-    public init(isLowPowerModeEnabled: Bool, thermalState: Thermal, isCharging: Bool, remaining: Int, isBackgroundWake: Bool) {
+    /// Who started a pass.
+    public enum Origin: Sendable, Hashable {
+        /// The app: `index()` or the first-index helper, as the person waits for it.
+        case app
+        /// PoolKit itself while the app is open: going on with unfinished work, or bringing the index up to date as the app becomes active.
+        case poolKit
+        /// A wake the system granted in the background.
+        case backgroundWake
+    }
+
+    /// A wake the system granted in the background, not a pass the app or PoolKit started with the app open.
+    public var isBackgroundWake: Bool { origin == .backgroundWake }
+
+    public init(isLowPowerModeEnabled: Bool, thermalState: Thermal, isCharging: Bool, remaining: Int, origin: Origin) {
         self.isLowPowerModeEnabled = isLowPowerModeEnabled
         self.thermalState = thermalState
         self.isCharging = isCharging
         self.remaining = remaining
-        self.isBackgroundWake = isBackgroundWake
+        self.origin = origin
     }
 }
 
@@ -57,10 +70,11 @@ public struct PowerPolicy: Sendable {
         self.rule = rule
     }
 
-    /// The default: pauses in Low Power Mode and when the device is seriously or critically hot, on the
-    /// charger too, as Apple asks apps to stop or defer work at `ProcessInfo.ThermalState.serious`.
+    /// The default: pauses when the device is seriously or critically hot, on the charger too, as Apple
+    /// asks apps to stop or defer work at `ProcessInfo.ThermalState.serious`, and in Low Power Mode for
+    /// the work PoolKit starts itself. A pass the app starts runs in Low Power Mode: the person is waiting for it.
     public static let pauseOnLowPower = PowerPolicy(requiresCharging: false) { conditions in
-        heat(conditions) ?? (conditions.isLowPowerModeEnabled ? .lowPower : nil)
+        heat(conditions) ?? (conditions.isLowPowerModeEnabled && conditions.origin != .app ? .lowPower : nil)
     }
 
     /// Runs only on external power, and pauses as `pauseOnLowPower` does there.
