@@ -65,10 +65,11 @@ extension PhotoIndex {
     /// `people()` lists them and `PhotoQuery.people` finds them; `status` follows it as it lists the
     /// library, then `.readingFaces`, then `.ready`. It lists the library first, as `index()` does but
     /// without embedding, so an app that only reads faces needs neither `prepare()` nor `index()` and
-    /// never downloads or loads the search model. It reads the stills `query`'s filters leave in (every one by default; its texts,
-    /// order and paging are not used), screenshots only when its `kinds` ask for them, and each photo
-    /// once for each model. A photo that cannot be loaded or read now counts as
-    /// `unreadable` and waits for the next call.
+    /// never downloads or loads the search model; a change to the library while it lists waits for the
+    /// next call. It reads the stills `query`'s filters leave in (every one by default; its texts, order
+    /// and paging are not used), newest first, screenshots only when its `kinds` ask for them, and each
+    /// photo once for each model. A photo that cannot be loaded or read now counts as `unreadable` and
+    /// waits for the next call.
     ///
     /// It goes through the same writer as `index()`: it waits for a pass of this directory in this
     /// process, and while another process indexes the directory it throws `IndexError.indexerRunning`.
@@ -82,8 +83,8 @@ extension PhotoIndex {
     }
 
     #if compiler(>=6.4) && canImport(Foundation, _version: 5027)
-    /// `readFaces(in:)`, reporting into `progress` as well: its counts are the photos read of those the job found
-    /// unread when it began, and it finishes when the call succeeds, grouping included. Photos that could not be
+    /// `readFaces(in:)`, reporting into `progress` as well: it has no count while the library is listed, then its
+    /// counts are the photos read of those the job found unread, and it finishes when the call succeeds, grouping included. Photos that could not be
     /// read are not counted as read. When the call throws, Foundation counts the subprogress as done once it returns.
     @available(macOS 27, iOS 27, visionOS 27, *)
     @discardableResult
