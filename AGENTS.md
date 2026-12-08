@@ -214,7 +214,7 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     loaded apart from a pass's and let go a minute after the last call; a photo's as the index holds it,
                                     read like `text(of:)`; an image's similarity to a few texts), similar groups
                                     (`PhotoIndex+SimilarGroups.swift`: a query's stills read once, oldest first, through SimilarGrouping;
-                                    unshared photos leave first and are skipped, and any that leave during the read drop out), watches
+                                    unshared photos leave first, and the grouping runs once more when any leave during the read), watches
                                     (`PhotoIndex+Watch.swift`: registered in memory per directory, stored at the start of the next
                                     pass, every pass's new photos scored against them after it, matches handed to handlers once the
                                     writer is let go, each match claimed once per process; bars per model in `WatchBars`), interpret (a search text read by PoolSearchGrammar against the index's QueryNames,

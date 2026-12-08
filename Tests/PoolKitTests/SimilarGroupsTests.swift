@@ -29,8 +29,8 @@ import Testing
         return SharingSource(records: records, images: images)
     }
 
-    @available(macOS 26, iOS 26, visionOS 26, *) private func index(_ source: SharingSource) -> PhotoIndex {
-        var config = PoolConfig.testing(directory: directory)
+    @available(macOS 26, iOS 26, visionOS 26, *) private func index(_ source: SharingSource, in folder: String = "first") -> PhotoIndex {
+        var config = PoolConfig.testing(directory: directory.appending(path: folder))
         config.photoLibrary = source
         config.people = InMemoryPeopleStore()
         config.makeEmbedding = { _ in ColorBackend() }
@@ -56,6 +56,14 @@ import Testing
 
         source.share(.only(["a", "c", "d", "e", "f"]))
         #expect(try await photos.similarGroups().map(\.id) == ["e"])
+        // b alone links a to c; it leaves once the selection has been read, so the grouping runs again without it.
+        let bridged = try library([("a", 0, (1, 0, 0)), ("b", 10, (1, 1, 0)), ("c", 20, (0, 1, 0))])
+        let other = index(bridged, in: "bridged")
+        try await other.index()
+        #expect(try await other.similarGroups(minimumSimilarity: 0.7).map { $0.photos.map(\.id) } == [["a", "b", "c"]])
+        bridged.share(afterNextRead: .only(["a", "c"]))
+        #expect(try await other.similarGroups(minimumSimilarity: 0.7).isEmpty)
+
         source.share(.withheld(.unreadable("not now")))
         await #expect(throws: PhotoIndexError.self) { try await photos.similarGroups() }
     }

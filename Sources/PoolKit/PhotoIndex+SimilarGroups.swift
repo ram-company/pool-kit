@@ -7,7 +7,8 @@ import PoolSources
 extension PhotoIndex {
     /// Groups of photos taken close together that look nearly the same: retakes, bursts and copies, for an app that
     /// helps clean a library up. A photo joins a group when it is at least `minimumSimilarity` alike to one of the
-    /// group's photos (on the scale of `Match.score`) and was taken within `window` of the group's first photo.
+    /// group's photos (on the scale of `Match.score`; 0.95 was measured with SigLIP 2) and was taken within `window`
+    /// of the group's first photo.
     ///
     /// `query`'s filters choose the photos: every one by default, and without `kinds` neither videos nor screen
     /// recordings. Its texts, similar photo, score floor, order and paging are not read. Photos without a date or a
@@ -20,24 +21,24 @@ extension PhotoIndex {
         do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
         license.noteUse()
         let store = try await readable()
-        if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
         var query = query
         if query.kinds.isEmpty { query.kinds = Set(PhotoKind.allCases).subtracting([.video, .screenRecording]) }
         let index = StoreAdapter(store: store)
-        let settled = try IndexPeople(store: store, config: config).resolving(index.settled(query))
-        let shared = try await shared()
-        var grouping = SimilarGrouping(minimumSimilarity: minimumSimilarity, window: window)
-        try index.scanOldestFirst(settled) { photo, vector in
-            if Task.isCancelled { throw PhotoIndexError.indexing(.cancelled) }
-            guard settled.containsExactly(id: photo.id, location: photo.location), shared(photo) else { return }
-            grouping.add(photo, vector: vector)
+        // Twice at most: a photo that left the selection while the index was read may have joined others into a group.
+        for _ in 0..<2 {
+            if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
+            let settled = try IndexPeople(store: store, config: config).resolving(index.settled(query))
+            var grouping = SimilarGrouping(minimumSimilarity: minimumSimilarity, window: window)
+            try index.scanOldestFirst(settled) { photo, vector in
+                if Task.isCancelled { throw PhotoIndexError.indexing(.cancelled) }
+                guard settled.containsExactly(id: photo.id, location: photo.location) else { return }
+                grouping.add(photo, vector: vector)
+            }
+            let groups = grouping.finish()
+            let stillShared = try await self.shared()
+            if groups.allSatisfy({ $0.photos.allSatisfy(stillShared) }) { return groups }
         }
-        // A photo the person stopped sharing while the index was read leaves its group.
-        let stillShared = try await self.shared()
-        return grouping.finish().compactMap { group in
-            let kept = group.photos.filter(stillShared)
-            return kept.count > 1 ? SimilarGroup(photos: kept) : nil
-        }
+        throw .source(.unreadable("The photos the person shares kept changing while they were grouped."))
     }
 
     /// Whether the person shares a photo now, by what the library says.

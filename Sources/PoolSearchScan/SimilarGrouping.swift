@@ -28,7 +28,7 @@ public import PoolSources
     public mutating func add(_ photo: PhotoRecord, vector: UnsafeBufferPointer<Float16>) {
         guard let date = photo.creationDate else { return }
         close(before: date.addingTimeInterval(-window.seconds))
-        let widened = vector.map(Float.init)
+        let widened = Search<Never>.normalized(vector.map(Float.init))
         var best: (index: Int, similarity: Double)?
         for (index, group) in open.enumerated() {
             for stored in group.vectors where stored.count == widened.count {
