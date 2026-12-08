@@ -100,7 +100,8 @@ Sources/PoolDownloadsTesting        CannedDownloader: fixed replies per URL, rec
 Sources/PoolModels                  Interface: SearchModel and its Runtime (`.external(signature:)` for a model run elsewhere),
                                     the catalog of on-device models, signatures as values, the models folder, ComputeUnits,
                                     ImageEncoding and EmbeddingBackend (each with its own Failure type), ModelError,
-                                    TokenizerLoading (the tokenizers a host reads for a converted model)
+                                    TokenizerLoading (the tokenizers a host reads for a converted model), Embedding (a unit
+                                    vector with its model's signature, and the cosine that compares two of one model)
 Sources/PoolModelsSigLIP            Implementation: Pool's SigLIP 2 export through the engine. Models installs its files from
                                     the model manifest through a Downloader, asking for every missing file at once and
                                     placing each only once its checksum matches; SigLIPBackend reads them from the data folder
@@ -207,7 +208,10 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     no longer shares are removed from the index first, through the writer, and a source that
                                     cannot say withholds its photos; people are resolved from `config.faces`' faces and the record, and refused without it; it reads through a read-only
                                     store; the plain text search, `search(text:)`, ranks by words too once the index holds read text, a
-                                    `PhotoQuery` only when it sets `hybrid`; `text(of:)` reads one photo's text back), watches
+                                    `PhotoQuery` only when it sets `hybrid`; `text(of:)` reads one photo's text back), embeddings
+                                    (`PhotoIndex+Embeddings.swift`: an image's or a text's from the config's model, the image encoder
+                                    loaded apart from a pass's and let go a minute after the last call; a photo's as the index holds it,
+                                    read like `text(of:)`; an image's similarity to a few texts), watches
                                     (`PhotoIndex+Watch.swift`: registered in memory per directory, stored at the start of the next
                                     pass, every pass's new photos scored against them after it, matches handed to handlers once the
                                     writer is let go, each match claimed once per process; bars per model in `WatchBars`), interpret (a search text read by PoolSearchGrammar against the index's QueryNames,

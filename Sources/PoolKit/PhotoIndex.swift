@@ -43,6 +43,8 @@ public final class PhotoIndex: Sendable, Observable {
     let license: LicenseClient
     /// The thumbnails, loads and prefetches of `PhotoIndex+Pictures`.
     let pictures: Pictures
+    /// The image encoder of `embedding(of:)`, apart from a pass's.
+    let embeddings = EncoderLease()
 
     public convenience init(config: PoolConfig) {
         self.init(
@@ -450,15 +452,20 @@ public final class PhotoIndex: Sendable, Observable {
     /// leave the index first, and one they stop sharing while this reads gives nil; while the library
     /// cannot say what it shares this throws that source error.
     @concurrent public func text(of photo: PhotoRecord) async throws(PhotoIndexError) -> String? {
+        try await stored(of: photo) { store throws(IndexError) in try store.text(of: photo.id) }
+    }
+
+    /// What `read` finds in the index for `photo`, as a search would see it: nil once the person no longer shares it.
+    func stored<Value>(of photo: PhotoRecord, _ read: (OpenedIndex) throws(IndexError) -> Value?) async throws(PhotoIndexError) -> Value? {
         let store = try await readable()
         if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
-        let held: PhotoRecord?, text: String?
-        do throws(IndexError) { (held, text) = (try store.records(ids: [photo.id]).first, try store.text(of: photo.id)) } catch { throw .index(error) }
-        guard let source = config.photoLibrary, held?.source == source.id else { return text }
+        let held: PhotoRecord?, value: Value?
+        do throws(IndexError) { (held, value) = (try store.records(ids: [photo.id]).first, try read(store)) } catch { throw .index(error) }
+        guard let source = config.photoLibrary, held?.source == source.id else { return value }
         switch await source.readable() {
-        case .all: return text
+        case .all: return value
         case .withheld(let reason): throw .source(reason)
-        case .only(let ids): return ids.contains(photo.id) ? text : nil
+        case .only(let ids): return ids.contains(photo.id) ? value : nil
         }
     }
 
