@@ -27,6 +27,8 @@ import Synchronization
 /// it may see only the latest of several. Change handlers run on the main thread.
 public final class PhotoIndex: Sendable, Observable {
     public let config: PoolConfig
+    /// Joins the passes PoolKit starts for this index, apart from the app's own.
+    private let ownPasses = PassOwner()
     /// Searches read through this; it never writes. It opened after the directory's install `generation`.
     private let reader = Mutex<(generation: ModelInstallation.InstallStamp, store: OpenedIndex)?>(nil)
     private let backend = Mutex<ModelBackend?>(nil)
@@ -181,7 +183,7 @@ public final class PhotoIndex: Sendable, Observable {
         // A pass cut short with the app open is tried again after a wait; one left by a wake waits for the app.
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
         // The app's call never joins a pass PoolKit started, which Low Power Mode may pause.
-        let passed = try await writer.pass(for: owner ?? (origin == .app ? self : writer), time: time, open: opener(.writing), progress: progress) { [self] store, publish in
+        let passed = try await writer.pass(for: owner ?? (origin == .app ? self : ownPasses), time: time, open: opener(.writing), progress: progress) { [self] store, publish in
             let intents = WorkIntents(directory: config.directory)
             // keepsCurrent's passes skip iCloud: they write no entry and end a cut pass's only once nothing waits on iCloud.
             let skipsICloud = options.remoteWorkers == 0 && config.indexOptions.remoteWorkers > 0
@@ -201,6 +203,7 @@ public final class PhotoIndex: Sendable, Observable {
                     summary = summary.followed(by: try await onePass(store, options: options, origin: origin, publish: publish))
                 }
                 if summary.paused == nil, !skipsICloud || summary.unavailable == 0 { owned.forEach(intents.end) }
+                if let pause = summary.paused { IndexingSignposts.paused(pause, left: summary.progress.remaining) }
                 return .success(summary)
             } catch PhotoIndexError.index(.cancelled) {
                 return .failure(.indexing(.cancelled))
@@ -208,7 +211,6 @@ public final class PhotoIndex: Sendable, Observable {
                 return .failure(error)
             }
         }
-        if let pause = passed.paused { IndexingSignposts.paused(pause, left: passed.progress.remaining) }
         await deliverWatchMatches()
         return passed
     }
@@ -587,6 +589,8 @@ public final class PhotoIndex: Sendable, Observable {
         }
     }
 }
+
+final class PassOwner: Sendable { }
 
 /// The config's model, with its errors as the facade's.
 struct ModelBackend: EmbeddingBackend {

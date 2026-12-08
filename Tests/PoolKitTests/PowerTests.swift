@@ -82,6 +82,15 @@ final class TestDevice: Sendable {
         guard case .ready = index.status else { Issue.record("status \(index.status)"); return }
     }
 
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func lowPowerModePausesThePassPoolKitStartsItself() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let batches = SlowBackend.Batches()
+        let config = try config(batches: batches, device: TestDevice(lowPower: true))
+        let summary = try await PhotoIndex(config: config).index(options: config.indexOptions, origin: .poolKit)
+        #expect(summary.paused == .lowPower && summary.embedded == 0)
+        #expect(batches.loads == 0)
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func heatThatArrivesMidPassStopsItAfterTheBatchesInFlight() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let device = TestDevice()

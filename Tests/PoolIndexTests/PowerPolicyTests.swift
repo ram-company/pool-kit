@@ -28,6 +28,7 @@ struct PowerPolicyTests {
     @Test func theDefaultRunsThePassTheAppStartsInLowPowerMode() {
         let policy = PowerPolicy.pauseOnLowPower
         #expect(policy.pause(for: conditions(lowPower: true, origin: .app)) == nil)
+        #expect(policy.pause(for: conditions(lowPower: true, origin: .poolKit)) == .lowPower)
         #expect(policy.pause(for: conditions(lowPower: true, origin: .backgroundWake)) == .lowPower)
         #expect(policy.pause(for: conditions(thermal: .serious, origin: .app)) == .heat)
     }
@@ -39,6 +40,9 @@ struct PowerPolicyTests {
         #expect(policy.pause(for: conditions(lowPower: true, charging: true)) == .lowPower)
         #expect(policy.pause(for: conditions(thermal: .critical, charging: true)) == .heat)
         #expect(policy.requiresCharging)
+        // The charger holds back the app's pass too; on it, Low Power Mode does not.
+        #expect(policy.pause(for: conditions(origin: .app)) == .notCharging)
+        #expect(policy.pause(for: conditions(lowPower: true, charging: true, origin: .app)) == nil)
     }
 
     @Test func alwaysNeverPauses() {
