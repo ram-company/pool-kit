@@ -174,6 +174,14 @@ public struct PhotoQuery: Sendable, Hashable, Codable {
         return resolution.placeAreas.contains { $0.match(location) != nil }
     }
 
+    /// The exact tests an index's filters only narrow to: the places, then the areas and boxes.
+    public func containsExactly(id: String, location: Coordinate?) -> Bool {
+        guard containsPlace(id: id, location: location) else { return false }
+        guard hasRegion else { return true }
+        guard let location else { return false }
+        return areas.contains { $0.match(location) != nil } || boxes.contains { $0.contains(location) }
+    }
+
     public var hasRegion: Bool { !areas.isEmpty || !boxes.isEmpty }
 
     /// Filters that can only cancel each other out are refused: together they would read as "no photos".

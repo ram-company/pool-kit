@@ -819,6 +819,27 @@ extension String {
         }
     }
 
+    /// Streams the dated photos that pass the filters with their vectors, oldest first, on the date index.
+    public func scanOldestFirst(_ query: PhotoQuery, _ visit: (PhotoRecord, UnsafeBufferPointer<Float16>) throws -> Void) throws(IndexError) {
+        let (clauses, filterArguments) = Self.filters(for: query)
+        let sql = """
+            SELECT photo.*, embedding.vector FROM photo JOIN embedding ON embedding.photoID = photo.rowid AND embedding.signature = ?
+            WHERE \((["photo.creationDate IS NOT NULL"] + clauses).joined(separator: " AND "))
+            ORDER BY photo.creationDate, photo.rowid
+            """
+        let arguments: StatementArguments = [signature] + filterArguments
+        try read { db in
+            let rows = try Row.fetchCursor(db, sql: sql, arguments: arguments)
+            while let row = try rows.next() {
+                let record = Self.record(row)
+                try row.withUnsafeData(named: "vector") { data in
+                    guard let data else { return }
+                    try data.withUnsafeBytes { raw in try visit(record, raw.bindMemory(to: Float16.self)) }
+                }
+            }
+        }
+    }
+
     /// The scoring pass of a search: only the id, location and vector of each photo that passes
     /// the filters. Decoding every column of 49,000 rows cost more than scoring them; the few
     /// results are read in full afterwards with `records(ids:)`.

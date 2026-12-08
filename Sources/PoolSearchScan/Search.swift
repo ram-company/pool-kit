@@ -82,13 +82,8 @@ import PoolSources
         /// Where a photo stands in this search; nil when a place, a region, the score floor or an
         /// excluded text rules it out.
         func standing(of id: String, at location: Coordinate?, vector: UnsafeBufferPointer<Float16>?) -> (score: Double?, area: AreaMatch?, moment: Duration?)? {
-            guard id != query.similarTo, query.containsPlace(id: id, location: location) else { return nil }
-            var area: AreaMatch?
-            if query.hasRegion {
-                guard let location else { return nil }
-                area = Self.nearestArea(query.areas, to: location)
-                if area == nil, !query.boxes.contains(where: { $0.contains(location) }) { return nil }
-            }
+            guard id != query.similarTo, query.containsExactly(id: id, location: location) else { return nil }
+            let area = location.flatMap { Self.nearestArea(query.areas, to: $0) }
             guard let target, let vector else { return (nil, area, nil) }
             var value = closeness(of: vector, to: target), moment: Duration?
             // An excluded text is compared with the picture the score came from: the frame, when one wins.

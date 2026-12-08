@@ -95,6 +95,16 @@ public import PoolSources
         }
     }
 
+    public func scanOldestFirst(_ query: PhotoQuery, _ visit: (PhotoRecord, UnsafeBufferPointer<Float16>) throws -> Void) throws(Failure) {
+        let dated = photos.enumerated().compactMap { offset, photo in photo.creationDate.map { (date: $0, offset: offset, photo: photo) } }
+        Self.visiting {
+            for (_, _, photo) in dated.sorted(by: { ($0.date, $0.offset) < ($1.date, $1.offset) }) {
+                guard let vector = vectors[photo.id] else { continue }
+                try Self.halves(vector) { try visit(photo, $0) }
+            }
+        }
+    }
+
     private static func visiting(_ scan: () throws -> Void) {
         do { try scan() } catch { preconditionFailure("a scan's visitor threw \(error)") }
     }

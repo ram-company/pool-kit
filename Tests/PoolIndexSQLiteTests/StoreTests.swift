@@ -106,6 +106,29 @@ import Testing
         #expect(try second.progress().failed == 1)
     }
 
+    @Test func theOldestFirstScanReadsDatedPhotosWithVectorsInDateOrderThroughTheFilters() throws {
+        var favourite = record("late", date: Date(timeIntervalSince1970: 300))
+        favourite.isFavorite = true
+        _ = try store.sync(
+            [favourite, record("early", date: Date(timeIntervalSince1970: 100)), record("undated", date: nil),
+             record("unembedded", date: Date(timeIntervalSince1970: 50)), record("middle", date: Date(timeIntervalSince1970: 200))],
+            source: "a")
+        let rows = try store.rowIDs()
+        try store.saveEmbeddings(rows.filter { $0.key != "unembedded" }.values.map { ($0, [1, 0]) }, failures: [])
+
+        var read = [String]()
+        try store.scanOldestFirst(PhotoQuery()) { photo, vector in
+            #expect(vector.count == 2)
+            read.append(photo.id)
+        }
+        #expect(read == ["early", "middle", "late"])
+        var favourites = PhotoQuery()
+        favourites.favoritesOnly = true
+        read = []
+        try store.scanOldestFirst(favourites) { photo, _ in read.append(photo.id) }
+        #expect(read == ["late"])
+    }
+
     @Test func categoriesArePendingPerVersionAndOtherPhotosOnlyWithAPhotoHead() throws {
         var screenshot = record("screen")
         screenshot.isScreenshot = true

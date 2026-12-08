@@ -702,6 +702,15 @@ struct StoreAdapter: SearchIndex {
         } catch { throw Self.reported(error, visitor: thrown) }
     }
 
+    func scanOldestFirst(_ query: PhotoQuery, _ visit: (PhotoRecord, UnsafeBufferPointer<Float16>) throws -> Void) throws(PhotoIndexError) {
+        var thrown: (any Error)?
+        do throws(IndexError) {
+            try store.scanOldestFirst(query) { record, vector in
+                do { try visit(record, vector) } catch { thrown = error; throw error }
+            }
+        } catch { throw Self.reported(error, visitor: thrown) }
+    }
+
     private func lift<T>(_ call: () throws(IndexError) -> T) throws(PhotoIndexError) -> T {
         do throws(IndexError) { return try call() } catch { throw .index(error) }
     }

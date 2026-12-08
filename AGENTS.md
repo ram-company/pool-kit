@@ -64,7 +64,7 @@ Sources/PoolThumbnailsFile          Implementation: FileThumbnailStore, PoolSour
 Sources/PoolSearch                  Interface: PhotoQuery and its filters, QueryError, ResolvedPlace, BoundingBox
                                     and Area with their exact region tests, parsing a point or a box, SearchResults, Match
                                     and its Reason (a fact the index holds that put a photo among the results),
-                                    FilterCoverage, AreaCollection, AreaSearchOptions, AreaResult and AreaHit, IndexProgress;
+                                    FilterCoverage, AreaCollection, AreaSearchOptions, AreaResult and AreaHit, IndexProgress, SimilarGroup;
                                     SearchIndex (what search reads from an index), PeopleLookup (who a `--person` name is),
                                     PersonRef, PersonPhotos, SearchError (search's own refusals, or the Failure it wraps);
                                     Interpretation (one search text, its Candidates with their ranges in the text, and the one
@@ -73,7 +73,8 @@ Sources/PoolSearchScan              Implementation: Search (the index's filters,
                                     of the vectors on Accelerate, hybrid fusion with words, `rankedByWordsWhenRead`, the one
                                     rule by which a plain text search turns that fusion on, excluded texts, near-duplicate
                                     folding, the reasons of a page's matches, the vector normalisation) and AreaSearch, generic over the Failure their index,
-                                    people lookup and backend share
+                                    people lookup and backend share; SimilarGrouping, photos handed over oldest first gathered into
+                                    lookalike groups, each capped at a window from its first photo, holding one window's vectors
 Sources/PoolSearchGrammar           Implementation: QueryInterpreter, a search text read by rules (a date grammar over the
                                     injected calendar, clock and hemisphere, and lexicons for kinds, negation, text cues,
                                     favourites, categories and sort) and by the names in a QueryVocabulary; English, German
@@ -211,7 +212,9 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     `PhotoQuery` only when it sets `hybrid`; `text(of:)` reads one photo's text back), embeddings
                                     (`PhotoIndex+Embeddings.swift`: images' (in the encoder's batches) or a text's from the config's model, the image encoder
                                     loaded apart from a pass's and let go a minute after the last call; a photo's as the index holds it,
-                                    read like `text(of:)`; an image's similarity to a few texts), watches
+                                    read like `text(of:)`; an image's similarity to a few texts), similar groups
+                                    (`PhotoIndex+SimilarGroups.swift`: a query's stills read once, oldest first, through SimilarGrouping;
+                                    unshared photos leave first and are skipped, and any that leave during the read drop out), watches
                                     (`PhotoIndex+Watch.swift`: registered in memory per directory, stored at the start of the next
                                     pass, every pass's new photos scored against them after it, matches handed to handlers once the
                                     writer is let go, each match claimed once per process; bars per model in `WatchBars`), interpret (a search text read by PoolSearchGrammar against the index's QueryNames,

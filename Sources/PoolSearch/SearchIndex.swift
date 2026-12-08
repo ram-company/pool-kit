@@ -34,6 +34,9 @@ public import PoolSources
     func scanVectors(_ query: PhotoQuery, _ visit: (_ id: String, _ location: Coordinate?, _ vector: UnsafeBufferPointer<Float16>) throws -> Void) throws(Failure)
     /// Each photo that passes the filters. With `withVectors`, only photos that have a vector, each with it.
     func scan(_ query: PhotoQuery, withVectors: Bool, _ visit: (PhotoRecord, UnsafeBufferPointer<Float16>?) throws -> Void) throws(Failure)
+    /// Each photo that passes the filters and has a date and a vector, with it, oldest first (ties by the order the
+    /// index holds them in).
+    func scanOldestFirst(_ query: PhotoQuery, _ visit: (PhotoRecord, UnsafeBufferPointer<Float16>) throws -> Void) throws(Failure)
     /// For each filter that reads what an opt-in job writes, how far that job has got among the
     /// photos the other filters leave, counted by the region's box.
     func filterCoverage(for query: PhotoQuery) throws(Failure) -> [FilterCoverage]
