@@ -79,6 +79,14 @@ import Testing
         }
         #expect(gone?.code == "picture.missing")
         #expect(await failure { () async throws(PhotoIndexError) in try await photos.image(of: face, fitting: .zero) }?.code == "picture.invalid_size")
+        // A face at the corner is cut inside the photo: off centre, never black where the photo ends.
+        let corner = try await photos.image(of: PersonFace(photo: "photo", box: FaceBox(x: 0, y: 0, width: 0.2, height: 0.4)), fitting: CGSize(width: 500, height: 500))
+        #expect((corner.width, corner.height) == (68, 68))
+        #expect(try color(of: corner, x: 0, y: 0) == [1, 0, 0])
+        for box in [FaceBox(x: 0.5, y: 0.5, width: 0, height: 0.2), FaceBox(x: 0.9, y: 0, width: 0.2, height: 0.2), FaceBox(x: .nan, y: 0, width: 0.1, height: 0.1)] {
+            let refused = await failure { () async throws(PhotoIndexError) in try await photos.image(of: PersonFace(photo: "photo", box: box), fitting: CGSize(width: 34, height: 34)) }
+            #expect(refused?.code == "people.invalid")
+        }
         source.share(.only([]))
         let unshared = await failure { () async throws(PhotoIndexError) in try await photos.image(of: face, fitting: CGSize(width: 34, height: 34)) }
         #expect(unshared?.code == "picture.missing")

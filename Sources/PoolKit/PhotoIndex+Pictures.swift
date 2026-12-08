@@ -165,28 +165,34 @@ extension PhotoIndex {
 
     /// The face's picture for people to look at: a square around `face.box` with a margin, upright and kept inside
     /// the photo (a face at the edge is then off centre), as large as fits `size` without enlarging the photo. The
-    /// photo loads as `thumbnail(for:fitting:)` loads it, shared and stored; `picture.missing` for a photo the index
-    /// no longer holds or the person no longer shares.
+    /// photo loads once for it and is not stored; a small face in a large photo comes from a picture at most 2,048
+    /// pixels long, or four times the side asked for. `picture.missing` for a photo the index no longer holds or the
+    /// person no longer shares; `people.invalid` for a box that is not inside the photo.
     @concurrent public func image(of face: PersonFace, fitting size: CGSize) async throws(PhotoIndexError) -> CGImage {
         let side = Double(min(size.width, size.height))
         guard side.isFinite, side >= 1, side <= 100_000 else { throw .invalidPictureSize }
+        let box = face.box
+        guard [box.x, box.y, box.width, box.height].allSatisfy(\.isFinite), box.width > 0, box.height > 0,
+              box.x >= 0, box.y >= 0, box.x + box.width <= 1.000_1, box.y + box.height <= 1.000_1 else {
+            throw .people(.invalid("The face's box is not inside its photo."))
+        }
         let store = try await readable()
         let held: PhotoRecord?
         do throws(IndexError) { held = try store.records(ids: [face.photo]).first } catch { throw .index(error) }
         guard let photo = held else { throw .picture(.missing) }
-        let request: CGSize
+        var longSide: Double
         if photo.pixelWidth > 0, photo.pixelHeight > 0 {
             let width = Double(photo.pixelWidth), height = Double(photo.pixelHeight)
-            let scale = min(side / Self.faceSquare(face.box, width: width, height: height), 1)
-            request = CGSize(width: width * scale, height: height * scale)
+            longSide = max(width, height) * min(side / Self.faceSquare(box, width: width, height: height), 1)
         } else {
-            let long = side / min(max(face.box.width, face.box.height) * (1 + 2 * Self.faceMargin), 1)
-            request = CGSize(width: long, height: long)
+            // Without the photo's size the box's shorter share is the one the square must cover.
+            longSide = side / min(min(box.width, box.height) * (1 + 2 * Self.faceMargin), 1)
         }
-        let picture = try await thumbnail(for: photo, fitting: request)
-        let drawn = Self.faceSquare(face.box, width: Double(picture.width), height: Double(picture.height))
+        longSide = min(longSide, max(2_048, side * 4))
+        let picture = try await pictures.unstored(photo, longSide: longSide.rounded(.up)).get()
+        let drawn = Self.faceSquare(box, width: Double(picture.width), height: Double(picture.height))
         guard let portrait = FacePoints.portrait(
-            of: picture, box: face.box, side: max(1, Int(min(side, drawn).rounded())), margin: Self.faceMargin, inside: true,
+            of: picture, box: box, side: max(1, Int(min(side, drawn).rounded())), margin: Self.faceMargin, inside: true,
         ) else { throw .picture(.unreadable("The face could not be drawn.")) }
         return portrait
     }
@@ -472,6 +478,18 @@ final class Pictures: Sendable {
             return .failure(.picture(.missing))
         }
         return .success(fitted)
+    }
+
+    /// The photo's picture about `longSide` long for one use, such as a face's: access is checked before and after
+    /// the source answers, as for `fetch`, and nothing is stored.
+    @concurrent func unstored(_ photo: PhotoRecord, longSide: CGFloat) async -> Result<CGImage, PhotoIndexError> {
+        guard await allows(photo) else { return .failure(.picture(.missing)) }
+        let source: any AssetSource
+        do throws(SourceError) { source = try AssetSources.source(id: photo.source, photoLibrary: library) } catch { return .failure(.source(error)) }
+        let image: CGImage
+        do throws(ImageFailure) { image = try await Self.picture(of: photo, from: source, longSide: longSide) } catch { return .failure(.picture(error)) }
+        guard !Task.isCancelled else { return .failure(.picture(.cancelled)) }
+        return await allows(photo) ? .success(image) : .failure(.picture(.missing))
     }
 
     /// The copy on this device first: it is the request `startPreheating` prepared, and it never waits on a

@@ -197,7 +197,7 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     and place the head), index (one
                                     Indexer pass over the config's photo library, then auto albums, with live IndexStatus),
                                     pictures (PhotoIndex+Pictures: `thumbnail(for:fitting:)`, the `images(for:fitting:)` stream, a face's picture
-                                    (`image(of:fitting:)`: FacePoints.portrait over a thumbnail loaded just large enough), prefetch and
+                                    (`image(of:fitting:)`: FacePoints.portrait over the photo loaded once, capped and never stored), prefetch and
                                     `memoryPolicy` over `PoolConfig.thumbnails`, by default PoolThumbnailsFile in the directory's
                                     `Thumbnails` folder; one shared load per key; the person's selection checked before a stored
                                     picture is served and before a late one is kept), readText (the indexer's text job over the photos a PhotoQuery leaves in, in a writer run of
