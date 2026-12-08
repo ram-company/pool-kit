@@ -108,6 +108,8 @@ public struct IndexOptions: Sendable {
     /// Loads the model while the library is listed, for a pass the person asked for: a pass with nothing
     /// to embed then loads it for nothing.
     package var loadsModelWhileListing = false
+    /// False lists the library and stops there: reading faces needs the photos, not their vectors, so it never loads the model.
+    package var embeds = true
     /// How long a pass waits for its sources to count their photos ahead before it lists without a count.
     package var listingCountLimit = Duration.seconds(5)
     /// Called for each photo a pass loads or gives up on and each batch it saves, so a watcher can tell slow work from none.

@@ -75,6 +75,24 @@ import Testing
         #expect(found.matches.count == 8)
     }
 
+    /// An app that only reads faces never runs `prepare()` or `index()`: it gets every photo's faces and its people without the search model.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func facesAreReadWithoutIndexingOrLoadingTheSearchModel() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        let batches = SlowBackend.Batches()
+        config.makeEmbedding = { _ in SlowBackend(delay: .zero, batches: batches) }
+        let index = PhotoIndex(config: config)
+        let summary = try await index.readFaces()
+        #expect(summary.read == 16 && summary.faces == 16 && summary.groups == 2)
+        #expect(batches.loads == 0)
+        let groups = try await index.people()
+        #expect(groups.map(\.photoCount) == [8, 8])
+        #expect(try await index.search(photos(of: [groups[0].id])).matches.count == 8)
+        #expect(batches.loads == 0)
+        // A second call lists the library again and finds nothing left to read.
+        #expect(try await index.readFaces().read == 0)
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aGroupNobodyNamedIsSearchedByItsIdUntilItIsNamed() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let index = PhotoIndex(config: try config())

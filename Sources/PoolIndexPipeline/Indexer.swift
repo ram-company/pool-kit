@@ -331,6 +331,14 @@ import Synchronization
         // Only photos of the sources this pass runs over: no lane here can load another source's photos.
         let sourceIDs = Set(byID.keys)
 
+        // The job that asked for the listing says when it is done.
+        guard options.embeds else {
+            return IndexSummary(
+                sync: sync, embedded: 0, failed: 0, unavailable: 0, fromLocal: 0, fromRemote: 0, encoders: 0,
+                duration: ContinuousClock.now - start, embeddingDuration: .zero,
+                progress: try indexed { () throws(IndexError) in try store.progress() }, notAnswering: notAnswering,
+            )
+        }
         // A pass with nothing to embed must not load the model to find that out: the watching service
         // runs one for every change in the library, and the Neural Engine takes 25 s to load.
         let hasWork: Bool = switch options.job {

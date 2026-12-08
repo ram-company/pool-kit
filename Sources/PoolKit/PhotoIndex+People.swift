@@ -61,11 +61,13 @@ public struct PersonFace: Sendable, Hashable {
 }
 
 extension PhotoIndex {
-    /// Reads the faces in the index's stills with `config.faces` and groups them into people, so
-    /// `people()` lists them and `PhotoQuery.people` finds them; `status` follows it as `.readingFaces`,
-    /// then `.ready`. It reads the stills `query`'s filters leave in (every one by default; its texts,
+    /// Reads the faces in the library's stills with `config.faces` and groups them into people, so
+    /// `people()` lists them and `PhotoQuery.people` finds them; `status` follows it as it lists the
+    /// library, then `.readingFaces`, then `.ready`. It lists the library first, as `index()` does but
+    /// without embedding, so an app that only reads faces needs neither `prepare()` nor `index()` and
+    /// never downloads or loads the search model. It reads the stills `query`'s filters leave in (every one by default; its texts,
     /// order and paging are not used), screenshots only when its `kinds` ask for them, and each photo
-    /// once for each model. Call it after `index()`. A photo that cannot be loaded or read now counts as
+    /// once for each model. A photo that cannot be loaded or read now counts as
     /// `unreadable` and waits for the next call.
     ///
     /// It goes through the same writer as `index()`: it waits for a pass of this directory in this
@@ -132,8 +134,20 @@ extension PhotoIndex {
         var summary = FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil)
         var model: (source: String, revision: String)?
         if let source = config.photoLibrary {
-            // The job lists nothing: without this, a source that refuses would read as photos that cannot be loaded.
             do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
+            let indexer = try indexer(on: store)
+            // The library's photos first, without their vectors: an app that only reads faces never downloads or loads the search model.
+            var listing = config.indexOptions
+            listing.embeds = false
+            listing.loadsModelWhileListing = false
+            let listed = await following(indexer, publish: publish) { () async -> Result<IndexSummary, PhotoIndexError> in
+                do throws(IndexingError<PhotoIndexError>) {
+                    return .success(try await indexer.update(sources: [source], options: listing))
+                } catch {
+                    return .failure(PhotoIndexError(error))
+                }
+            }
+            _ = try listed.get()
             let scope: PhotoQuery
             do throws(IndexError) { scope = try store.settled(query) } catch { throw .index(error) }
             guard scope.sources.isEmpty || scope.sources.contains(source.id) else {
@@ -144,7 +158,6 @@ extension PhotoIndex {
             model = (reader.source, reader.revision)
             let unread: Int
             do throws(IndexError) { unread = counts == nil ? 0 : try Self.unreadFaces(in: scope, of: source, reader: reader, store) } catch { throw .index(error) }
-            let indexer = try indexer(on: store)
             publish(.readingFaces(read: 0, faces: 0))
             let report = { @Sendable (status: IndexStatus) in
                 publish(status)
