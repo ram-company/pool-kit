@@ -67,7 +67,7 @@ extension PhotoIndex {
     /// without embedding, so an app that only reads faces needs neither `prepare()` nor `index()` and
     /// never downloads or loads the search model; a change to the library while it lists waits for the
     /// next call. It reads the stills `query`'s filters leave in (every one by default; its texts, order
-    /// and paging are not used), screenshots only when its `kinds` ask for them, and each
+    /// and paging are not used), newest first, screenshots only when its `kinds` ask for them, and each
     /// photo once for each model. A photo that cannot be loaded or read now counts as `unreadable` and
     /// waits for the next call.
     ///
