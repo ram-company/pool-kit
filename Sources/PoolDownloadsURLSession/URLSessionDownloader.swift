@@ -50,13 +50,16 @@ public struct URLSessionDownloader: Downloader {
     ) async throws(DownloadError) -> (file: URL, status: Int?) {
         if let transfers { return try await transfers.download(request, policy: policy, received: received) }
         let bytes = ReceivedBytes(received)
+        let downloaded: (URL, URLResponse)
         do {
-            let (file, response) = try await session.download(for: policy.shaped(request), delegate: bytes)
-            bytes.finish()
-            return (file, (response as? HTTPURLResponse)?.statusCode)
+            downloaded = try await session.download(for: policy.shaped(request), delegate: bytes)
         } catch {
+            await bytes.stop()
             throw Self.failure(error)
         }
+        await bytes.stop()
+        bytes.reportLast()
+        return (downloaded.0, (downloaded.1 as? HTTPURLResponse)?.statusCode)
     }
 
     public func data(for request: URLRequest) async throws(DownloadError) -> (data: Data, status: Int?) {
@@ -88,7 +91,7 @@ public struct URLSessionDownloader: Downloader {
 
 /// The bytes a handed session's download has received. The async `download(for:delegate:)` calls neither a task
 /// delegate's `didWriteData` nor moves the task's `progress` until the end (macOS 27.2, a 92 MB file), but the task's
-/// `countOfBytesReceived` grows as bytes arrive: this reads it every quarter second.
+/// `countOfBytesReceived` grows as bytes arrive: this reads it every quarter second until `stop()`.
 private final class ReceivedBytes: NSObject, URLSessionTaskDelegate, Sendable {
     private let received: @Sendable (Int64) -> Void
     private let watch = Mutex<(task: URLSessionTask?, reading: Task<Void, Never>?, last: Int64)>((nil, nil, 0))
@@ -103,19 +106,25 @@ private final class ReceivedBytes: NSObject, URLSessionTaskDelegate, Sendable {
                 self?.report(task.countOfBytesReceived)
             }
         }
-        watch.withLock { $0 = (task, reading, $0.last) }
+        watch.withLock { watch in
+            watch.reading?.cancel()
+            watch = (task, reading, watch.last)
+        }
     }
 
-    /// Stops reading and says the last count: the file is whole.
-    func finish() {
-        let (task, reading) = watch.withLock { ($0.task, $0.reading) }
+    /// Returns once the reading has ended, so nothing is reported after the download returns or after `reportLast()`.
+    func stop() async {
+        let reading = watch.withLock { $0.reading }
         reading?.cancel()
-        if let task { report(task.countOfBytesReceived) }
+        await reading?.value
     }
 
-    deinit { watch.withLock { $0.reading?.cancel() } }
+    /// The count once the file is whole: the last read may have come before the last bytes.
+    func reportLast() {
+        if let task = watch.withLock({ $0.task }) { report(task.countOfBytesReceived) }
+    }
 
-    /// In order, each count once.
+    /// Each count once, growing.
     private func report(_ bytes: Int64) {
         let isNew = watch.withLock { watch in
             guard bytes > watch.last else { return false }
