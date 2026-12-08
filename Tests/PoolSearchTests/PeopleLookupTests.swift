@@ -22,6 +22,15 @@ import Testing
         #expect(try lookup.resolving(resolved).resolution.resolvedFilters == resolved.resolution.resolvedFilters)
     }
 
+    @Test func anyOfThePeopleIsOneListOfTheirPhotosTogether() throws {
+        var query = PhotoQuery()
+        query.people = ["max", "anna"]
+        query.peopleMatch = .any
+        let resolved = try lookup.resolving(query)
+        #expect(resolved.resolution.personRows == [[1, 2, 3]])
+        #expect(resolved.resolution.personFaces == [10, 11, 12])
+    }
+
     @Test func aQueryWithoutPeopleIsLeftAsItIsAndAnUnknownNameThrows() throws {
         #expect(try lookup.resolving(PhotoQuery()) == PhotoQuery())
         var query = PhotoQuery()

@@ -16,8 +16,12 @@ public struct AreaMatch: Sendable, Hashable, Codable {
 
 public struct Match: Sendable, Hashable, Codable {
     public var photo: PhotoRecord
-    /// Cosine similarity to the search text or photo; nil for searches without a semantic part.
+    /// Cosine similarity to the search text or photo; nil for searches without a semantic part. With several
+    /// texts it is their average direction's, or the closest text's with `PhotoQuery.TextMatch.any`.
     public var score: Double?
+    /// The photo's cosine similarity to each of `PhotoQuery.texts`, in their order, on the same scale as `score`;
+    /// for a video, each text's closest frame. Empty for a search without texts.
+    public var textScores: [Double] = []
     public var area: AreaMatch?
     /// For a video, how far into the clip the frame that matched best is.
     public var moment: Duration?
@@ -33,6 +37,22 @@ public struct Match: Sendable, Hashable, Codable {
         self.score = score
         self.area = area
         self.moment = moment
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case photo, score, textScores, area, moment, fusion, reasons
+    }
+
+    /// A match saved before `textScores` or `reasons` existed still reads, with them empty.
+    public init(from decoder: any Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        photo = try saved.decode(PhotoRecord.self, forKey: .photo)
+        score = try saved.decodeIfPresent(Double.self, forKey: .score)
+        textScores = try saved.decodeIfPresent([Double].self, forKey: .textScores) ?? []
+        area = try saved.decodeIfPresent(AreaMatch.self, forKey: .area)
+        moment = try saved.decodeIfPresent(Duration.self, forKey: .moment)
+        fusion = try saved.decodeIfPresent(Double.self, forKey: .fusion)
+        reasons = try saved.decodeIfPresent([Reason].self, forKey: .reasons) ?? []
     }
 
     /// One fact the index holds that put a photo among a search's results. An app words it: no model

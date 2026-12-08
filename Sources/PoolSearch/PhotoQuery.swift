@@ -13,8 +13,28 @@ public struct PhotoQuery: Sendable, Hashable, Codable {
         case landscape, portrait, square
     }
 
-    /// What the photo shows. Several wordings are averaged, which is steadier than any one.
+    /// How several `texts` rank a photo.
+    @frozen public enum TextMatch: String, Sendable, Hashable, Codable, CaseIterable {
+        /// One target, the texts' average direction: steadier when they are wordings of one thing.
+        case average
+        /// Each text on its own, and a photo scores its closest: for texts that name different things.
+        case any
+    }
+
+    /// How several `people` admit a photo.
+    @frozen public enum PeopleMatch: String, Sendable, Hashable, Codable, CaseIterable {
+        /// Every one of them is in the photo.
+        case all
+        /// At least one of them is.
+        case any
+    }
+
+    /// What the photo shows. Several wordings are averaged, which is steadier than any one, unless
+    /// `textMatch` is `.any`.
     public var texts: [String] = []
+    /// With several `texts`: `.average` ranks by their average direction, `.any` by the closest text, so
+    /// `minimumScore` asks that one of them comes that close. `Match.textScores` has each text's score either way.
+    public var textMatch = TextMatch.average
     /// Leave out photos closer to any of these than to `texts`.
     public var excludedTexts: [String] = []
     /// Fold near-duplicates (bursts, retakes) so the results differ.
@@ -39,10 +59,12 @@ public struct PhotoQuery: Sendable, Hashable, Codable {
     public var words: Set<String> = []
     /// Taken in any of these places: a town, city, region or country, in any language or script.
     public var places: Set<String> = []
-    /// Every one of these people is in the photo: a person's name, an id, `me`, or the id of a group nobody
-    /// named (`g12`), which holds until faces are grouped again and then has gone or names the group as it is now. A
-    /// group's id goes before a person whose name is the same in another case.
+    /// Every one of these people is in the photo, or one of them with `peopleMatch` `.any`: a person's name, an id,
+    /// `me`, or the id of a group nobody named (`g12`), which holds until faces are grouped again and then has gone or
+    /// names the group as it is now. A group's id goes before a person whose name is the same in another case.
     public var people: Set<String> = []
+    /// With several `people`: `.all` asks for every one of them in a photo, `.any` for one of them at least.
+    public var peopleMatch = PeopleMatch.all
     /// With `people`: nobody else is in the photo, by the faces the index read. A person turned away or
     /// too small to read is not a face, so the photo still counts as theirs alone; a photo no face
     /// pass has read is left out, since nothing says who is in it.
@@ -87,9 +109,52 @@ public struct PhotoQuery: Sendable, Hashable, Codable {
 
     /// The saved form: only what a caller asks for.
     private enum CodingKeys: String, CodingKey {
-        case texts, excludedTexts, distinct, similarTo, from, to, areas, boxes, kinds, sources, excludeScreenshots, favoritesOnly
-        case traits, editedOnly, words, places, placeCandidates, people, alone, events, albums, creators, hybrid, categories, minimumRating
-        case caption, hasLocation, minimumDuration, maximumDuration, orientation, minimumScore, sort, limit, offset, allowPartial
+        case texts, textMatch, excludedTexts, distinct, similarTo, from, to, areas, boxes, kinds, sources, excludeScreenshots, favoritesOnly
+        case traits, editedOnly, words, places, placeCandidates, people, peopleMatch, alone, events, albums, creators, hybrid, categories
+        case minimumRating, caption, hasLocation, minimumDuration, maximumDuration, orientation, minimumScore, sort, limit, offset, allowPartial
+    }
+
+    /// A key a saved query lacks keeps its default, so a query saved by an earlier version still reads.
+    public init(from decoder: any Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        func read<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T { try saved.decodeIfPresent(T.self, forKey: key) ?? fallback }
+        texts = try read(.texts, texts)
+        textMatch = try read(.textMatch, textMatch)
+        excludedTexts = try read(.excludedTexts, excludedTexts)
+        distinct = try read(.distinct, distinct)
+        similarTo = try saved.decodeIfPresent(String.self, forKey: .similarTo)
+        from = try saved.decodeIfPresent(Date.self, forKey: .from)
+        to = try saved.decodeIfPresent(Date.self, forKey: .to)
+        areas = try read(.areas, areas)
+        boxes = try read(.boxes, boxes)
+        kinds = try read(.kinds, kinds)
+        sources = try read(.sources, sources)
+        excludeScreenshots = try read(.excludeScreenshots, excludeScreenshots)
+        favoritesOnly = try read(.favoritesOnly, favoritesOnly)
+        traits = try read(.traits, traits)
+        editedOnly = try read(.editedOnly, editedOnly)
+        words = try read(.words, words)
+        places = try read(.places, places)
+        placeCandidates = try read(.placeCandidates, placeCandidates)
+        people = try read(.people, people)
+        peopleMatch = try read(.peopleMatch, peopleMatch)
+        alone = try read(.alone, alone)
+        events = try read(.events, events)
+        albums = try read(.albums, albums)
+        creators = try read(.creators, creators)
+        hybrid = try read(.hybrid, hybrid)
+        categories = try read(.categories, categories)
+        minimumRating = try saved.decodeIfPresent(Int.self, forKey: .minimumRating)
+        caption = try saved.decodeIfPresent(String.self, forKey: .caption)
+        hasLocation = try saved.decodeIfPresent(Bool.self, forKey: .hasLocation)
+        minimumDuration = try saved.decodeIfPresent(Duration.self, forKey: .minimumDuration)
+        maximumDuration = try saved.decodeIfPresent(Duration.self, forKey: .maximumDuration)
+        orientation = try saved.decodeIfPresent(Orientation.self, forKey: .orientation)
+        minimumScore = try saved.decodeIfPresent(Double.self, forKey: .minimumScore)
+        sort = try read(.sort, sort)
+        limit = try read(.limit, limit)
+        offset = try read(.offset, offset)
+        allowPartial = try read(.allowPartial, allowPartial)
     }
 
     public var hasSemanticPart: Bool { !texts.isEmpty || similarTo != nil }

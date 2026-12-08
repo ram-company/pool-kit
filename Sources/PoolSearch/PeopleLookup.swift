@@ -16,7 +16,8 @@
         let names = query.people.sorted()
         let named = try people(named: names)
         query.resolution.resolvedFilters = query.resolution.resolvedFilters.filter { $0.filter != .person } + zip(names, named).map { ResolvedFilter(filter: .person, asked: $0, means: [$1.person.name], ids: [$1.person.id]) }
-        query.resolution.personRows = named.map(\.photoRows)
+        // "Any of them" is one list of photos, the union of theirs.
+        query.resolution.personRows = query.peopleMatch == .any ? [Array(Set(named.flatMap(\.photoRows))).sorted()] : named.map(\.photoRows)
         query.resolution.personFaces = named.flatMap(\.faces)
         return query
     }

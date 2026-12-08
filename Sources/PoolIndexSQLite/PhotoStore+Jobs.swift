@@ -188,7 +188,7 @@ extension PhotoStore {
         }
         if query.alone {
             var only = PhotoQuery()
-            (only.alone, only.people, only.resolution.personRows, only.resolution.personFaces) = (true, query.people, query.resolution.personRows, query.resolution.personFaces)
+            (only.alone, only.people, only.peopleMatch, only.resolution.personRows, only.resolution.personFaces) = (true, query.people, query.peopleMatch, query.resolution.personRows, query.resolution.personFaces)
             rest.alone = false
             jobs.append((.alone, only, Self.facesRead, stills))
         }

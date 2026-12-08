@@ -40,6 +40,52 @@ private func match(_ id: String, _ score: Double) -> Match { Match(photo: record
         #expect(results.totalCount == 3)
     }
 
+    private func search(_ index: InMemorySearchIndex<ModelError>, texts: [String: [Float]]) -> Search<ModelError> {
+        Search(
+            index: index, people: FixedPeopleLookup([:]) { .unknown($0) }, model: .siglip2,
+            backend: FixedEmbedder(imageVector: [1, 0], textVectors: texts), isIndexing: { false })
+    }
+
+    @Test func eachMatchCarriesItsScoreToEachTextInTheirOrder() async throws {
+        let index = InMemorySearchIndex<ModelError>(photos: [record("dog"), record("cat")], vectors: ["dog": [1, 0], "cat": [0, 1]])
+        var query = query("a dog")
+        query.texts = ["a dog", "a cat"]
+        let results = try await search(index, texts: ["a dog": [1, 0], "a cat": [0, 1]]).results(for: query)
+        let scores = Dictionary(uniqueKeysWithValues: results.matches.map { ($0.photo.id, $0.textScores) })
+        #expect(scores["dog"]!.map { ($0 * 100).rounded() } == [100, 0])
+        #expect(scores["cat"]!.map { ($0 * 100).rounded() } == [0, 100])
+        // Averaged, both are halfway; neither text alone would say which matched.
+        #expect(results.matches.allSatisfy { abs(($0.score ?? 0) - 0.7071) < 0.001 })
+    }
+
+    @Test func withAnyTextAPhotoScoresItsClosestTextAndTheFloorAsksForOneOfThem() async throws {
+        let index = InMemorySearchIndex<ModelError>(
+            photos: [record("dog"), record("cat"), record("car")],
+            vectors: ["dog": [1, 0, 0], "cat": [0, 1, 0], "car": [0, 0, 1]])
+        var query = query("a dog")
+        query.texts = ["a dog", "a cat"]
+        query.textMatch = .any
+        query.minimumScore = 0.9
+        let results = try await search(index, texts: ["a dog": [1, 0, 0], "a cat": [0, 1, 0]]).results(for: query)
+        #expect(Set(results.matches.map(\.photo.id)) == ["dog", "cat"])
+        #expect(results.matches.allSatisfy { abs(($0.score ?? 0) - 1) < 0.001 })
+        // Averaged, no photo comes within 0.9 of the texts' middle.
+        query.textMatch = .average
+        #expect(try await search(index, texts: ["a dog": [1, 0, 0], "a cat": [0, 1, 0]]).results(for: query).matches.isEmpty)
+    }
+
+    @Test func aVideoScoresEachTextByItsClosestFrame() async throws {
+        let index = InMemorySearchIndex<ModelError>(
+            photos: [record("clip")], vectors: ["clip": [0, 0, 1]],
+            frames: [(id: "clip", time: 1, vector: [1, 0, 0]), (id: "clip", time: 2, vector: [0, 1, 0])])
+        var query = query("a dog")
+        query.texts = ["a dog", "a cat"]
+        query.textMatch = .any
+        let match = try #require(try await search(index, texts: ["a dog": [1, 0, 0], "a cat": [0, 1, 0]]).results(for: query).matches.first)
+        #expect(match.textScores.map { ($0 * 100).rounded() } == [100, 100])
+        #expect(match.moment == .seconds(1))
+    }
+
     @Test func aSearchBeforeAnyVectorIsRefusedAsNeverIndexedUnlessAnIndexerIsAtWork() async {
         let index = InMemorySearchIndex<ModelError>(photos: [record("a"), record("b")])
         await #expect {

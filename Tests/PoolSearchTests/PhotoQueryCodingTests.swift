@@ -38,4 +38,28 @@ struct PhotoQueryCodingTests {
         let fromOld = try JSONDecoder().decode(PhotoQuery.self, from: JSONSerialization.data(withJSONObject: old))
         #expect(fromOld == read)
     }
+
+    @Test func aQuerySavedBeforeAFieldExistedReadsWithThatFieldsDefault() throws {
+        let saved = #"{"texts":["a dog"],"people":["Maya"],"limit":20}"#
+        let read = try JSONDecoder().decode(PhotoQuery.self, from: Data(saved.utf8))
+        #expect(read.texts == ["a dog"] && read.people == ["Maya"] && read.limit == 20)
+        #expect(read.textMatch == .average && read.peopleMatch == .all && read.offset == 0 && read.sort == .relevance)
+
+        var any = read
+        any.textMatch = .any
+        any.peopleMatch = .any
+        #expect(try JSONDecoder().decode(PhotoQuery.self, from: JSONEncoder().encode(any)) == any)
+    }
+
+    @Test func aMatchSavedBeforeTextScoresAndReasonsReadsWithThemEmpty() throws {
+        let date = Date(timeIntervalSince1970: 1_000)
+        let photo = PhotoRecord(
+            id: "a", source: "photos", contentSignature: "1", creationDate: date, modificationDate: date, location: nil,
+            kind: .photo, isScreenshot: false, isFavorite: false, pixelWidth: 10, pixelHeight: 10, duration: .zero)
+        var saved = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(Match(photo: photo, score: 0.2, area: nil))) as? [String: Any])
+        saved["textScores"] = nil
+        saved["reasons"] = nil
+        let read = try JSONDecoder().decode(Match.self, from: JSONSerialization.data(withJSONObject: saved))
+        #expect(read == Match(photo: photo, score: 0.2, area: nil))
+    }
 }

@@ -38,8 +38,12 @@ import PoolSources
         }
         if query.hasSemanticPart, partial, !query.allowPartial { throw .indexing(coverage) }
 
+        var textTargets = [[Float]]()
+        for text in query.texts { textTargets.append(Self.normalized(try await wrappedAsync(await backend.embed(text: text)))) }
+        // With `.any` each text scores on its own, so there is no one target: a photo scores its closest text.
+        let byClosestText = query.textMatch == .any && textTargets.count > 1
         let target: [Float]?
-        if let ensemble = try await wrappedAsync(await Self.ensemble(query.texts, backend: backend)) {
+        if let ensemble = Self.ensemble(of: textTargets) {
             target = ensemble
         } else if let id = query.similarTo {
             guard let vector = try wrapped(index.vector(for: id)) else {
@@ -55,14 +59,24 @@ import PoolSources
         let hybrid = query.hybrid
         let textRanks = hybrid ? try wrapped(index.wordRanks(for: query.texts, limit: Self.fusionDepth)) : [:]
         let byScore = query.sort == .relevance && target != nil
+        /// A picture's score in this search: to the one target, or to the closest text.
+        func closeness(of vector: UnsafeBufferPointer<Float16>, to target: [Float]) -> Double {
+            byClosestText ? Self.dots(textTargets, vector).max() ?? 0 : Self.dot(target, vector)
+        }
         // A video's score is its best frame's; frames are few thousand videos, so a map is cheap.
         var bestFrame = [String: (score: Double, time: Double, excluded: Double)]()
+        // Each text's best frame, for `Match.textScores` with several texts.
+        var bestFramePerText = [String: [Double]]()
         if let target {
             try wrapped(
                 index.scanFrames { id, time, vector in
-                    let value = Self.dot(target, vector)
+                    let value = closeness(of: vector, to: target)
                     if value > (bestFrame[id]?.score ?? -.infinity) {
                         bestFrame[id] = (value, time, excluded.reduce(-.infinity) { max($0, Self.dot($1, vector)) })
+                    }
+                    if textTargets.count > 1 {
+                        let scores = Self.dots(textTargets, vector)
+                        bestFramePerText[id] = bestFramePerText[id].map { zip($0, scores).map { max($0, $1) } } ?? scores
                     }
                 })
         }
@@ -78,7 +92,7 @@ import PoolSources
                 if area == nil, !query.boxes.contains(where: { $0.contains(location) }) { return nil }
             }
             guard let target, let vector else { return (nil, area, nil) }
-            var value = Self.dot(target, vector), moment: Duration?
+            var value = closeness(of: vector, to: target), moment: Duration?
             // An excluded text is compared with the picture the score came from: the frame, when one wins.
             var against = -Double.infinity
             if let frame = bestFrame[id], frame.score > value {
@@ -159,7 +173,8 @@ import PoolSources
             }
             ranked = kept
         }
-        let page = try reasoned(Array(ranked.dropFirst(query.offset).prefix(query.limit)), for: query)
+        let page = try scoredPerText(
+            reasoned(Array(ranked.dropFirst(query.offset).prefix(query.limit)), for: query), targets: textTargets, frames: bestFramePerText)
         let hasMore = query.distinct ? ranked.count > wanted : totalCount > query.offset + page.count
         var results = SearchResults(matches: page, totalCount: totalCount, hasMore: hasMore, coverage: coverage, partial: partial)
         results.filterCoverage = try wrapped(index.filterCoverage(for: query))
@@ -256,14 +271,34 @@ import PoolSources
         return kept.map(\.match)
     }
 
+    /// Each match's score to each text, from its stored vector and, for a video, each text's best frame.
+    private func scoredPerText(_ page: [Match], targets: [[Float]], frames: [String: [Double]]) throws(SearchError<Failure>) -> [Match] {
+        guard !targets.isEmpty else { return page }
+        return try page.map { match throws(SearchError<Failure>) in
+            var match = match
+            let stored = try wrapped(index.vector(for: match.photo.id)).map(Self.normalized)
+            let fromPhoto = stored.map { vector in targets.map { Double(vDSP.dot($0, vector)) } }
+            switch (fromPhoto, frames[match.photo.id]) {
+            case (let photo?, let frames?): match.textScores = zip(photo, frames).map { max($0, $1) }
+            case (let photo?, nil): match.textScores = photo
+            case (nil, let frames?): match.textScores = frames
+            case (nil, nil): match.textScores = targets.count == 1 ? match.score.map { [$0] } ?? [] : []
+            }
+            return match
+        }
+    }
+
     /// The wordings' average direction: steadier than any single wording. Nil without text.
     static func ensemble(_ texts: [String], backend: any EmbeddingBackend<Failure>) async throws(Failure) -> [Float]? {
-        var sum: [Float]?
-        for text in texts {
-            let vector = normalized(try await backend.embed(text: text))
-            sum = sum.map { vDSP.add($0, vector) } ?? vector
-        }
-        return sum.map(normalized)
+        var vectors = [[Float]]()
+        for text in texts { vectors.append(normalized(try await backend.embed(text: text))) }
+        return ensemble(of: vectors)
+    }
+
+    /// The average direction of unit vectors; nil without any.
+    static func ensemble(of vectors: [[Float]]) -> [Float]? {
+        guard let first = vectors.first else { return nil }
+        return normalized(vectors.dropFirst().reduce(first) { vDSP.add($0, $1) })
     }
 
     private static func nearestArea(_ areas: [Area], to point: Coordinate) -> AreaMatch? {
@@ -287,6 +322,22 @@ import PoolSources
             var sum: Float = 0
             vDSP_dotpr(target, 1, floats.baseAddress!, 1, &sum, vDSP_Length(target.count))
             return Double(sum)
+        }
+    }
+
+    /// Cosine similarity to each of `targets`, widening the stored half floats once.
+    static func dots(_ targets: [[Float]], _ vector: UnsafeBufferPointer<Float16>) -> [Double] {
+        guard let first = targets.first, first.count == vector.count, let halves = vector.baseAddress else { return targets.map { _ in 0 } }
+        return withUnsafeTemporaryAllocation(of: Float.self, capacity: first.count) { floats in
+            var source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: halves), height: 1, width: vImagePixelCount(first.count), rowBytes: first.count * 2)
+            var destination = vImage_Buffer(data: floats.baseAddress, height: 1, width: vImagePixelCount(first.count), rowBytes: first.count * 4)
+            vImageConvert_Planar16FtoPlanarF(&source, &destination, vImage_Flags(kvImageNoFlags))
+            return targets.map { target in
+                guard target.count == first.count else { return 0 }
+                var sum: Float = 0
+                vDSP_dotpr(target, 1, floats.baseAddress!, 1, &sum, vDSP_Length(target.count))
+                return Double(sum)
+            }
         }
     }
 

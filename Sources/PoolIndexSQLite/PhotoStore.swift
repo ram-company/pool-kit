@@ -705,7 +705,7 @@ extension String {
             _ = arguments.append(contentsOf: StatementArguments(names.map(\.nameKey)))
             _ = arguments.append(contentsOf: StatementArguments(names))
         }
-        // Every named person must be in the photo: "me and Max" means both.
+        // Every named person must be in the photo: "me and Max" means both. With `.any`, the lookup gave one list, theirs together.
         for rows in query.resolution.personRows ?? [] {
             clauses.append("photo.rowid IN (SELECT value FROM json_each(?))")
             _ = arguments.append(contentsOf: ["[" + rows.map(String.init).joined(separator: ",") + "]"])
@@ -717,7 +717,8 @@ extension String {
             _ = arguments.append(contentsOf: ["[" + faces.map(String.init).joined(separator: ",") + "]"])
         }
         // Who a name means is settled by `resolved`: a query that names people without it matches nobody, never everybody.
-        if (query.resolution.personRows?.count ?? 0) != query.people.count { clauses.append("0") }
+        let lists = query.people.isEmpty ? 0 : query.peopleMatch == .any ? 1 : query.people.count
+        if (query.resolution.personRows?.count ?? 0) != lists { clauses.append("0") }
         if !query.categories.isEmpty {
             clauses.append("photo.rowid IN (SELECT photoID FROM photo_category WHERE inPool AND lower(category) IN (\(databaseQuestionMarks(count: query.categories.count))))")
             _ = arguments.append(contentsOf: StatementArguments(query.categories.map(Self.categoryKey).sorted()))
