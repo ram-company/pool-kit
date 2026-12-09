@@ -32,8 +32,9 @@ public enum Models: Sendable {
     }
 
     /// The mark names exactly `pins`, and each file is there at its pinned size; each was checked against its SHA-256 as it was placed.
+    /// An empty mark is what 0.4 wrote over the same files: it counts while every size matches, and the next install writes the list.
     package static func isInstalled(in data: URL, pins: [Pin]) -> Bool {
-        guard let mark = try? String(contentsOf: completeMarker(in: data), encoding: .utf8), mark == signature(of: pins) else { return false }
+        guard let mark = try? String(contentsOf: completeMarker(in: data), encoding: .utf8), mark.isEmpty || mark == signature(of: pins) else { return false }
         let folder = directory(in: data)
         return pins.allSatisfy { pin in
             (try? folder.appending(path: pin.relativePath).resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) == pin.byteCount

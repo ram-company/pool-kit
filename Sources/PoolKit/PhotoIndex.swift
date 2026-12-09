@@ -99,7 +99,8 @@ public final class PhotoIndex: Sendable, Observable {
     /// there afresh, and on iOS and visionOS they stay out of backups, as after an install. Calls on one model
     /// directory run one at a time in a process. Across processes (two apps, or an app and its extension) the
     /// standard install holds a lock file there only to finish, after its downloads, since a suspended app must
-    /// hold none: two that start the same missing install at once may each fetch a file, and each places it whole. One cancelled while it waits, for an earlier call or another process,
+    /// hold none: two that start the same missing install at once may each fetch a file, and each places it whole.
+    /// One cancelled while it waits, for an earlier call or another process,
     /// throws `model.cancelled` and leaves the install incomplete. It runs off the caller's actor, as `index`,
     /// `readText`, `search` and `interpret` do; `registerBackgroundTasks()` and `setKeepsCurrent(_:)` run on the caller's.
     @concurrent public func prepare() async throws(PhotoIndexError) {

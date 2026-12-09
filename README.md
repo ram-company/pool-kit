@@ -51,7 +51,7 @@ for match in results.matches { print(match.photo.id, match.score ?? 0) }
 
 Your app asks for access to Photos first (`PHPhotoLibrary.requestAuthorization(for: .readWrite)`, with a usage description). `PhotoIndex` is `Observable`, so a SwiftUI view shows progress by reading `photos.status`. Everything throws `PhotoIndexError`, with a stable `code`, `isRetryable` and a `suggestion`.
 
-To download the model once for two of your own apps, give both the same folder they can reach: `PoolConfig.standard(directory: …, modelDirectory: sharedFolder)`. Choosing and sharing that folder is your app's part; each app keeps its own index in its `directory`.
+To download the model once for two of your own apps, give both the same folder they can reach: `PoolConfig.standard(directory: …, modelDirectory: sharedFolder)`. Choosing and sharing that folder is your app's part; each app keeps its own index in its `directory`. Ship the same PoolKit version in both: a build with other model files fetches the files that differ.
 
 [Quickstart](https://docs.pool.day/quickstart) walks through each step, and [`Examples/PhotoSearch`](Examples/PhotoSearch) is a one-screen sample app with pictures, reasons and people.
 

@@ -147,10 +147,10 @@ extension ModelError {
         case .notInstalled: Details("not_installed", false, "Call prepare() before indexing or searching.")
         case .downloadFailed: Details("download_failed", true, "Check the network and call prepare() again.")
         case .checksumMismatch:
-            Details("checksum_mismatch", true, "Call prepare() again to fetch the damaged file anew; with no installMissing, put an intact copy in the directory.")
-        case .unwritable: Details("unwritable", false, "Give the config a directory the app can write to, with free space.")
+            Details("checksum_mismatch", true, "Call prepare() again to fetch the damaged file anew; with no installMissing, put an intact copy in the model directory.")
+        case .unwritable: Details("unwritable", false, "Give the config a directory and a model directory the app can write to, with free space.")
         case .loadFailed:
-            Details("load_failed", false, "Delete the model's folder in the config's directory, then call prepare(); with no installMissing, put the files back yourself.")
+            Details("load_failed", false, "Delete the model's folder in the config's model directory, then call prepare(); with no installMissing, put the files back yourself.")
         case .conversionFailed: Details("conversion_failed", false, "Check the model folder you brought.")
         case .invalidArgument: Details("invalid_argument", false, "Pick a model and backend the config can run.")
         case .cancelled: Details("cancelled", true, retryCancelled)
@@ -250,7 +250,7 @@ extension DownloadError {
 extension CategoryError {
     fileprivate var details: Details {
         switch self {
-        case .unreadable: Details("unreadable", false, "Call prepare() to fetch the category files again; with no installMissing, put intact ones in the directory.")
+        case .unreadable: Details("unreadable", false, "Call prepare() to fetch the category files again; with no installMissing, put intact ones in the model directory.")
         case .downloadFailed: Details("download_failed", true, "Check the network and call prepare() again.")
         case .cancelled: Details("cancelled", true, retryCancelled)
         }

@@ -118,8 +118,8 @@ final class HeldDownloader: Downloader {
         #expect(again.requests.isEmpty)
     }
 
-    /// Apps may share a model folder: what another build of PoolKit completed there, a mark an older build left, or a
-    /// file changed since it was placed is not this build's install, and the engine is never pointed at it.
+    /// Apps may share a model folder: what another build of PoolKit completed there, or a file changed since it was
+    /// placed, is not this build's install, and the engine is never pointed at it.
     @Test func onlyACompleteInstallOfTheseFilesCountsAsInstalled() async throws {
         defer { try? FileManager.default.removeItem(at: data) }
         let pins = try Self.pins()
@@ -127,10 +127,11 @@ final class HeldDownloader: Downloader {
         #expect(Models.isInstalled(in: data, pins: pins))
         #expect(!Models.isInstalled(in: data, pins: Array(pins.dropFirst())))
 
+        // An empty mark is what 0.4 wrote over these files: it counts while each file has its pinned size.
         let mark = Models.directory(in: data).appending(path: ".complete-2")
         let signed = try Data(contentsOf: mark)
         try Data().write(to: mark)
-        #expect(!Models.isInstalled(in: data, pins: pins))
+        #expect(Models.isInstalled(in: data, pins: pins))
         try signed.write(to: mark)
 
         try Data("changed".utf8).write(to: Models.directory(in: data).appending(path: pins[0].relativePath))
