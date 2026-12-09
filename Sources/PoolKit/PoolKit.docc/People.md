@@ -48,7 +48,7 @@ try await photos.reject(faces[3], from: people[0])   // "this is not Maya"
 try await photos.merge(people[4], into: people[0])   // "these are one person"
 ```
 
-- `image(of:fitting:)` gives a face's picture for people to look at: a square around the face with a margin, upright and kept inside the photo (a face at the edge is then off centre), as large as fits the size without enlarging the photo. The photo loads once for it and is not stored, at most 2,048 pixels long, or four times the side asked for. It throws `picture.missing` for a photo the person no longer shares.
+- `image(of:fitting:)` gives a face's picture for people to look at: a square around the face with a margin, upright and kept inside the photo (a face at the edge is then off centre), as large as fits the size without enlarging the photo. The photo loads once for it and is not stored: a small face in a large photo comes from a picture at most 2,048 pixels long, or four times the side asked for when that is larger. It throws `picture.missing` for a photo the person no longer shares.
 - `people()` lists the people named, most photos first, then the groups nobody named yet that are in two photos or more. A group's id, such as `g12`, holds only until faces are grouped again.
 - Each `PersonSummary` remembers what was shown. An edit made from it throws `people.changed` once the group or the people have changed since, and writes nothing: read `people()` again.
 - A name someone else has is refused with `people.name_taken`. To say a group is someone already named, merge it into them.
@@ -71,7 +71,7 @@ let matches = try await photos.search(query)
 query.people = [person.id]                       // "p3", or "g12" for a group nobody named
 ```
 
-`query.peopleMatch = .any` finds photos of any of the people named, where the default `.all` asks for every one of them. With `alone`, a photo of two of them, both named, is still theirs alone.
+`query.peopleMatch = .any` finds photos of any of the people named, where the default `.all` asks for every one of them. With `alone`, a photo that shows only people from the list, two of them say, is still theirs alone.
 
 A group's id holds only until faces are grouped again, after `readFaces()` reads new photos or after an edit. Then the id has either gone or names the group as it is now, which may hold more faces or fewer than the row showed. Naming a group also retires its id: search by the name. Read `people()` again for the ids as they are.
 

@@ -45,7 +45,7 @@ let config = PoolConfig.standard(directory: directory, modelDirectory: sharedFol
 - Choosing and sharing that folder is your app's part. Each app keeps its own index in its `directory`.
 - A model loads only when the folder holds a complete install of this build's files, each placed whole once its SHA-256 matches. Ship the same PoolKit version in both apps: a build with other model files fetches the files that differ.
 - An install made by PoolKit 0.4 keeps working as it is: nothing is downloaded or checked again.
-- Two apps that start the same first download at the same moment may each fetch a file. Each places it whole, and neither loads a half-written install. PoolKit holds a lock file in the model directory only while it marks the install complete.
+- Two apps that start the same first download at the same moment may each fetch a file. Each places it whole, and neither loads a half-written install. PoolKit holds a lock file in the model directory only while it marks the install complete and puts the category head in place.
 
 The standard setup installs what is missing. A config with no installer, which puts its files in place itself, is built with `PoolConfig`'s initializer, which is `@_spi(PoolCLI)`.
 

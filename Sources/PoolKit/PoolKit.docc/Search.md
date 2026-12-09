@@ -173,7 +173,7 @@ let scores = try await photos.similarities(of: crop, to: ["a shirt", "jeans", "s
 ```
 
 - `Embedding.similarity(to:)` is the cosine similarity `Match.score` and `minimumScore` use. It is nil between embeddings of different models, since only embeddings of one model compare. `similarities(of:to:)` gives the same numbers: compare them with each other, or with a bar measured for the model. They are not probabilities.
-- An image's embedding needs the model installed (`prepare()`). Its image encoder loads on the first call, is shared by calls that overlap and is let go a minute after the last one. It is not a pass's encoder, so it runs while a pass does. For several images, `embeddings(of:)` is much faster than one call per image.
+- An image's or a text's embedding needs the model installed (`prepare()`). The image encoder loads on the first call, is shared by calls that overlap and is let go a minute after the last one. It is not a pass's encoder, so it runs while a pass does. For several images, `embeddings(of:)` is much faster than one call per image.
 - A photo's embedding is read from the index without running the model. It is nil while the photo is not embedded, when the index does not hold it, and when the person no longer shares it.
 - An image the model cannot read throws `picture.unreadable`.
 
@@ -183,7 +183,8 @@ let scores = try await photos.similarities(of: crop, to: ["a shirt", "jeans", "s
 
 ```swift
 for group in try await photos.similarGroups() {
-    let keep = group.photos.first { $0.isFavorite } ?? group.photos.last!
+    guard let newest = group.photos.last else { continue }
+    let keep = group.photos.first { $0.isFavorite } ?? newest
     print("\(group.photos.count) alike, keep \(keep.id)")
 }
 ```
