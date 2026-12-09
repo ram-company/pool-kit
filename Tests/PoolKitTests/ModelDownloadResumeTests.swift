@@ -133,7 +133,9 @@ private final class WaitingHead: Downloader {
     }
 
     /// Returns once `index.modelDownload` is `download`, hearing each change through Observation.
-    private func reaches(_ download: ModelDownload, _ index: PhotoIndex) async {
+    /// Reads on the main thread, where `PhotoIndex` tells its observers: a read on another thread can miss a change told between it and the
+    /// observer's start, and then waits for one that never comes once the download holds still.
+    @MainActor private func reaches(_ download: ModelDownload, _ index: PhotoIndex) async {
         let changes = AsyncStream.makeStream(of: Void.self)
         while withObservationTracking({ index.modelDownload }, onChange: { changes.continuation.yield() }) != download {
             for await _ in changes.stream { break }
