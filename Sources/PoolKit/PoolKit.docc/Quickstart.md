@@ -21,7 +21,7 @@ Add on-device photo search to this app with PoolKit. First read https://docs.poo
 ## 1. Add the package
 
 ```swift
-.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.4.1"))
+.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.5.0"))
 ```
 
 In a Swift package of your own, the whole manifest reads:
@@ -34,7 +34,7 @@ let package = Package(
     name: "MyApp",
     platforms: [.iOS(.v18), .macOS(.v15), .visionOS(.v2)],
     dependencies: [
-        .package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.4.1")),
+        .package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.5.0")),
     ],
     targets: [
         .target(name: "MyApp", dependencies: [.product(name: "PoolKit", package: "pool-kit")]),
@@ -42,7 +42,7 @@ let package = Package(
 )
 ```
 
-PoolKit's releases are tagged 0.x versions. A patch release (0.4.x) never changes the API, and a breaking change always raises the minor version, so pin with `.upToNextMinor(from:)`; the [changelog](https://docs.pool.day/versions) lists what each one changed. Add the `PoolKit` product to your app's target. A guide that imports another module, such as `PoolPhotoLibrary`, names the product to add with it.
+PoolKit's releases are tagged 0.x versions. A patch release (0.5.x) never changes the API, and a breaking change always raises the minor version, so pin with `.upToNextMinor(from:)`; the [changelog](https://docs.pool.day/versions) lists what each one changed. Add the `PoolKit` product to your app's target. A guide that imports another module, such as `PoolPhotoLibrary`, names the product to add with it.
 
 The first build asks you to trust three Swift macros that arrive through a dependency, SQLiteData: `PerceptionMacros`, `StructuredQueriesMacros` and `StructuredQueriesSQLiteMacros`. Xcode shows a "Trust & Enable" prompt for each. On a build machine nobody can answer the prompts, so pass `-skipMacroValidation` to `xcodebuild` there.
 
@@ -105,11 +105,11 @@ struct IndexingProgress: View {
 }
 ```
 
-Without SwiftUI, follow `status` with `Observations` or `withObservationTracking`: [Show progress](doc:Indexing#Show-progress) has both. On a Mac the model files download without reporting their bytes on the way, so `modelDownload` moves only as each file arrives, in a few large steps that can go from 0 to done.
+Without SwiftUI, follow `status` with `Observations` or `withObservationTracking`: [Show progress](doc:Indexing#Show-progress) has both.
 
 On iOS 27, macOS 27 and visionOS 27, hand `prepare(progress:)` and `index(progress:)` a `Subprogress` to report into your own `ProgressManager`. See [Indexing and progress](doc:Indexing).
 
-Indexing pauses in Low Power Mode and when the device is hot; `config.power` changes that (see [Power](doc:Indexing#Power)). Work that a kill, a crash or a dead battery cut short goes on by itself the next time the app is active, and a pass stopped while the app is open is tried again after a short wait (see [Stop and resume](doc:Indexing#Stop-and-resume)).
+Indexing pauses when the device is hot, and in Low Power Mode PoolKit holds back only the passes it starts itself, such as background wakes and resumed work: a pass your app starts runs. `config.power` changes that (see [Power](doc:Indexing#Power)). Work that a kill, a crash or a dead battery cut short goes on by itself the next time the app is active, and a pass stopped while the app is open is tried again after a short wait (see [Stop and resume](doc:Indexing#Stop-and-resume)).
 
 ## 4. Let the download finish in the background
 

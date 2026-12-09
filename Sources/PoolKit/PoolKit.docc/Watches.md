@@ -27,7 +27,7 @@ A match is a photo added to the library after the watch was first registered, wh
 Photos already in the library never match, so the first index of a library sends nothing. When the library does not record when a photo was added, as before iOS 26 and in folders, PoolKit counts a photo as added when a pass after the first index of its library first finds it, or when it was taken if that is later. Each photo is matched against a watch once: a photo edited later is not sent again while its match is in the inbox.
 
 > Note:
-> The bars behind `.strict`, `.standard` and `.loose` are provisional until they are measured on public image sets. On a search model without a bar, `watch` throws `watch.unmeasured_bar`, whose case carries the model's id, and registers nothing; `.minimumScore(_:)` works with any model.
+> For SigLIP 2, the bars behind `.strict`, `.standard` and `.loose` were measured on COCO val2017, 5,000 public photos labelled with 80 kinds of object: about 9 in 10, 8 in 10 and 5 in 10 of their matches were right, and they found about a quarter, three in eight and three in five of the photos that showed the text. A rare subject has fewer right matches than that, since more of the photos come close to it without showing it. Raise the sensitivity, or set your own bar, when a wrong match costs more than a missed one. On a search model without a bar, `watch` throws `watch.unmeasured_bar`, whose case carries the model's id, and registers nothing; `.minimumScore(_:)` works with any model.
 
 ## The inbox
 

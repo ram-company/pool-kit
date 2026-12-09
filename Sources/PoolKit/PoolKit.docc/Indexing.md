@@ -80,7 +80,7 @@ try await photos.index(progress: overall.subprogress(assigningCount: 1))
 | `.ready(IndexProgress)` | The embedding is done. It is not the end of the pass: photos go into their auto albums after it, and `index()` returns after that. `readText` ends with it too. |
 | `.readingText(read:withText:)` | `readText` is reading: the photos read so far in this call, and how many of them have text. |
 | `.readingFaces(read:faces:)` | `readFaces` is reading: the photos read so far in this call, and the faces found in them. See [People](doc:People). |
-| `.paused(IndexPause, IndexProgress)` | The power setting holds indexing back: `.lowPower`, `.heat`, `.notCharging` or `.byApp`. See [Power](doc:Indexing#Power). |
+| `.paused(IndexPause, IndexProgress)` | The power setting holds indexing back: `.lowPower` (only a pass PoolKit started itself), `.heat`, `.notCharging` or `.byApp`. See [Power](doc:Indexing#Power). |
 | `.idle` | Nothing is running. |
 
 The other cases (`readingCreators`, `describing`) belong to opt-in jobs that `PhotoIndex` does not run. A later PoolKit can add a status, so a `switch` over `status` ends in `default`, as the views on this page do, or `@unknown default`.
@@ -111,7 +111,7 @@ if photos.unfinished.contains(where: { $0.kind == .index }) {
 - Nothing needs asking. The first time the app is active after a launch (on a Mac, where there is no scheduler, as soon as the `PhotoIndex` is made), PoolKit goes on with the index, then reads the text and the faces that were left, as a pass while the app is open. With `keepsCurrent` on, the text and the faces wait for the pass that runs each time the app becomes active, so they are read after that pass brings in photos edited meanwhile.
 - A call that ends with work left while the app is open, stopped, cut short or failed, is tried again after a wait: about a second first, then about 2.7, 7.4, 20 and 55 seconds, then once a minute, each moved up or down by at most 11 percent. A try that saves photos or finishes a job starts the waits over. This includes a pass the person stopped from the system's progress indicator and one your app cancelled: to keep a stopped call stopped, set `config.resumesUnfinishedWork = false`.
 - While the app is away nothing is tried on the clock: the next time the app becomes active, PoolKit tries at once.
-- A pass the power setting paused waits for the device, not for the clock. While the app stays active, PoolKit goes on as soon as the device has cooled, Low Power Mode is off or, on iOS and visionOS, the charger is plugged in; while the app is away, at its next activation.
+- A pass the power setting paused waits for the device, not for the clock. While the app stays active, PoolKit goes on as soon as the device has cooled, Low Power Mode is off (it holds back only PoolKit's own passes) or, on iOS and visionOS, the charger is plugged in; while the app is away, at its next activation.
 - With `keepsCurrent` on, a background wake goes on too. It indexes and reads text only from photos on the device, and never reads faces: a wake never fetches from iCloud, so the photos only there wait for the next time the app is active.
 - To decide yourself, set `config.resumesUnfinishedWork = false`: then nothing runs by itself, and the next call of that kind goes on from where it stopped.
 - A pass that ends well takes its entry off the list; one the power setting paused keeps it.
@@ -162,7 +162,7 @@ let summary = try await photos.readText(in: screenshots)   // readText() reads e
 - It returns a `TextSummary`: `read`, `withText`, `unreadable` and `duration`.
 - The background passes of `setKeepsCurrent(_:)` never start reading text. A wake only goes on with a `readText` call that was cut short, and reads only photos on the device. Call `readText` while your app runs.
 
-Faces are read by `readFaces()` once you set `config.faces` (see [People](doc:People)). `PhotoIndex` does not run the other opt-in jobs: the app that made a photo, and descriptions.
+Faces are read by `readFaces()` once you set `config.faces`; it lists the library itself, so it needs no pass first (see [People](doc:People)). `PhotoIndex` does not run the other opt-in jobs: the app that made a photo, and descriptions.
 
 ## What a pass returns
 
@@ -201,12 +201,12 @@ config.power = .custom { conditions in
 }
 ```
 
-- `.pauseOnLowPower` pauses in Low Power Mode and when the device is seriously or critically hot, on the charger too: at `ProcessInfo.ThermalState.serious` Apple asks apps to stop or defer work.
+- `.pauseOnLowPower` pauses every pass when the device is seriously or critically hot, on the charger too: at `ProcessInfo.ThermalState.serious` Apple asks apps to stop or defer work. In Low Power Mode it pauses only the passes PoolKit starts itself (resumed work, the pass on activation and background wakes): a pass your app starts, with `index()` or `indexContinuingInBackground`, runs.
 - `.onlyWhileCharging` runs only on external power, and pauses there as the default does.
 - `.unrestricted` never pauses; the system still slows a hot device.
-- `.custom` gets `PowerConditions`: `isLowPowerModeEnabled`, `thermalState`, `isCharging`, `remaining` and `isBackgroundWake`. It runs often and on any thread, so keep it quick.
+- `.custom` gets `PowerConditions`: `isLowPowerModeEnabled`, `thermalState`, `isCharging`, `remaining` and `origin`, who started the pass (`.app`, `.poolKit` or `.backgroundWake`; `isBackgroundWake` reads it). It runs often and on any thread, so keep it quick.
 
-A pass that pauses stops after the batches in flight, keeps what it embedded, and returns its `IndexSummary` with `paused` set to the reason. `status` stays `.paused(reason, progress)` until the next pass. Search keeps working on what is indexed. While the app stays active, PoolKit goes on by itself once the device no longer calls for the pause: when it has cooled, when Low Power Mode is off, or, on iOS and visionOS, when the charger is plugged in. Those are the changes PoolKit watches, so a `.custom` rule is asked again at each of them and at the next activation, not when something else it depends on changes. While the app is away, it goes on at the next activation (`resumesUnfinishedWork`). With `keepsCurrent` on, a wake goes on too. Or call `index()` again.
+A pass that pauses stops after the batches in flight, keeps what it embedded, and returns its `IndexSummary` with `paused` set to the reason. `status` stays `.paused(reason, progress)` until the next pass. Search keeps working on what is indexed. While the app stays active, PoolKit goes on by itself once the device no longer calls for the pause: when it has cooled, when Low Power Mode is off for a pass PoolKit started, or, on iOS and visionOS, when the charger is plugged in. Those are the changes PoolKit watches, so a `.custom` rule is asked again at each of them and at the next activation, not when something else it depends on changes. While the app is away, it goes on at the next activation (`resumesUnfinishedWork`). With `keepsCurrent` on, a wake goes on too. Or call `index()` again.
 
 On iOS and visionOS PoolKit learns whether the device charges from UIKit's battery state, so it turns on `UIDevice.isBatteryMonitoringEnabled`.
 
@@ -232,7 +232,7 @@ Add `$(PRODUCT_BUNDLE_IDENTIFIER).pool.index.*` to `BGTaskSchedulerPermittedIden
 - The system ends a task whose progress stands still as stuck, after 30 seconds to over 2 minutes (seen on iOS 27.2.1). On iPhone that leaves a "Task failed" card under your app's name, which stays until the person taps it. So while a pass works, including one the call waits behind, PoolKit moves the system's progress every 10 seconds, by too little for the person to see. A pass works while it lists the library, loads a photo or gives up on one, or saves a batch; a step after the embedding, such as sorting photos into categories, still counts. When no pass does any of that for 2 minutes, a model load included, the pass is stuck: PoolKit stops it and ends the task as not finished, which shows no failure. The call throws `indexing.cancelled`, and the work left goes on as unfinished work (`unfinished`): while the app is open after a short wait, otherwise the next time it is active.
 - Closing the app in the app switcher ends it without telling the app. Reopening, a background wake or the next call goes on.
 
-A pass the power setting pauses (heat, Low Power Mode or the app's own rule) returns with `paused` set and ends the system's task as not finished. The system then takes its progress away within about a second and shows no failure (seen on iPadOS 27.2.1), so the person is not told. The app learns of it from the summary's `paused` and from `status`, `.paused(reason, progress)`, and telling the person is its choice, for example with a local notification. The work left goes on the next time the app is active, or as soon as the pause lifts while it is open (`resumesUnfinishedWork`); with `keepsCurrent` on, a background wake goes on too.
+A pass the power setting pauses (heat, the charger rule or the app's own rule; Low Power Mode does not, since this is the app's pass) returns with `paused` set and ends the system's task as not finished. The system then takes its progress away within about a second and shows no failure (seen on iPadOS 27.2.1), so the person is not told. The app learns of it from the summary's `paused` and from `status`, `.paused(reason, progress)`, and telling the person is its choice, for example with a local notification. The work left goes on the next time the app is active, or as soon as the pause lifts while it is open (`resumesUnfinishedWork`); with `keepsCurrent` on, a background wake goes on too.
 
 Before iOS 26, and on visionOS and macOS, the call does not exist. Call `index()` while the app is open and call `setKeepsCurrent(true)`, so wakes and the next opening go on from where it stopped.
 

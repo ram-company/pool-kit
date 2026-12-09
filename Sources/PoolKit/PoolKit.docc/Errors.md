@@ -91,9 +91,9 @@ A code is `<piece>.<reason>`, and "Case" is the Swift case a `switch` matches, w
 - `model.unknown`: Use a model from SearchModel.catalog. Case `.model(.unknown)`.
 - `model.not_installed`: Call prepare() before indexing or searching. Case `.model(.notInstalled)`.
 - `model.download_failed` (retryable): Check the network and call prepare() again. Case `.model(.downloadFailed)`.
-- `model.checksum_mismatch` (retryable): Call prepare() again to fetch the damaged file anew; with no installMissing, put an intact copy in the directory. Case `.model(.checksumMismatch)`.
-- `model.unwritable`: Give the config a directory the app can write to, with free space. Case `.model(.unwritable)`.
-- `model.load_failed`: Delete the model's folder in the config's directory, then call prepare(); with no installMissing, put the files back yourself. Case `.model(.loadFailed)`.
+- `model.checksum_mismatch` (retryable): Call prepare() again to fetch the damaged file anew; with no installMissing, put an intact copy in the model directory. Case `.model(.checksumMismatch)`.
+- `model.unwritable`: Give the config a directory and a model directory the app can write to, with free space. Case `.model(.unwritable)`.
+- `model.load_failed`: Delete the model's folder in the config's model directory, then call prepare(); with no installMissing, put the files back yourself. Case `.model(.loadFailed)`.
 - `model.conversion_failed`: Check the model folder you brought. Case `.model(.conversionFailed)`.
 - `model.invalid_argument`: Pick a model and backend the config can run. Case `.model(.invalidArgument)`.
 - `model.cancelled` (retryable): It was cancelled; call it again to carry on. Case `.model(.cancelled)`.
@@ -125,10 +125,10 @@ A code is `<piece>.<reason>`, and "Case" is the Swift case a `switch` matches, w
 - `indexing.source.unreadable`: Check that the photos are there and readable. Case `.indexing(.source(.unreadable))`.
 - `indexing.source.not_answering` (retryable): Ask the person to answer the system's question about the folder, then index again. Case `.indexing(.source(.notAnswering))`.
 - `indexing.source.unknown_source`: Index a source the config holds. Case `.indexing(.source(.unknownSource))`.
-- `indexing.photo_labeler.unreadable`: Call prepare() to fetch the category files again; with no installMissing, put intact ones in the directory. Case `.indexing(.photoLabeler(.unreadable))`.
+- `indexing.photo_labeler.unreadable`: Call prepare() to fetch the category files again; with no installMissing, put intact ones in the model directory. Case `.indexing(.photoLabeler(.unreadable))`.
 - `indexing.photo_labeler.download_failed` (retryable): Check the network and call prepare() again. Case `.indexing(.photoLabeler(.downloadFailed))`.
 - `indexing.photo_labeler.cancelled` (retryable): It was cancelled; call it again to carry on. Case `.indexing(.photoLabeler(.cancelled))`.
-- `indexing.screenshot_labeler.unreadable`: Call prepare() to fetch the category files again; with no installMissing, put intact ones in the directory. Case `.indexing(.screenshotLabeler(.unreadable))`.
+- `indexing.screenshot_labeler.unreadable`: Call prepare() to fetch the category files again; with no installMissing, put intact ones in the model directory. Case `.indexing(.screenshotLabeler(.unreadable))`.
 - `indexing.screenshot_labeler.download_failed` (retryable): Check the network and call prepare() again. Case `.indexing(.screenshotLabeler(.downloadFailed))`.
 - `indexing.screenshot_labeler.cancelled` (retryable): It was cancelled; call it again to carry on. Case `.indexing(.screenshotLabeler(.cancelled))`.
 - `indexing.cancelled` (retryable): The pass stopped and lost nothing saved; index() again resumes from the last saved batch. Case `.indexing(.cancelled)`.
@@ -155,7 +155,7 @@ A code is `<piece>.<reason>`, and "Case" is the Swift case a `switch` matches, w
 
 ### category
 
-- `category.unreadable`: Call prepare() to fetch the category files again; with no installMissing, put intact ones in the directory. Case `.category(.unreadable)`.
+- `category.unreadable`: Call prepare() to fetch the category files again; with no installMissing, put intact ones in the model directory. Case `.category(.unreadable)`.
 - `category.download_failed` (retryable): Check the network and call prepare() again. Case `.category(.downloadFailed)`.
 - `category.cancelled` (retryable): It was cancelled; call it again to carry on. Case `.category(.cancelled)`.
 

@@ -1,6 +1,6 @@
 # People
 
-Read faces with a face model you choose, group them into people, name them, and search by person.
+Read faces with a face model you choose, group them into people, name them, show their faces, and search by person.
 
 `PhotoIndex` reads faces, groups them into people, lets the person name and correct them, and searches by person. PoolKit ships no face model: you choose one and set it on the config. Reading and grouping faces is local, and PoolKit sends nothing about faces anywhere.
 
@@ -24,12 +24,14 @@ A face model sits behind two protocols in `PoolFaces`, so a model from any lab f
 ## Read faces
 
 ```swift
-let summary = try await photos.readFaces()       // after index()
+let summary = try await photos.readFaces()
 // summary.read, summary.faces, summary.unreadable, summary.groups
 ```
 
-- It reads the stills the index holds, each once for each model. Screenshots are left out unless the query's `kinds` ask for them. `readFaces(in:)` takes a `PhotoQuery` whose filters narrow which photos are read.
-- `status` reports `.readingFaces(read:faces:)`, then `.ready`.
+An app that only needs people sets `config.faces` and calls `readFaces()`: no `prepare()` and no `index()`, so the search model is never downloaded or loaded. People and search by person work without it.
+
+- It reads the library's stills, newest first, each once for each model. It lists the library first, as `index()` does but without embedding, so `readFaces(progress:)` has no count until the list is done. Screenshots are left out unless the query's `kinds` ask for them. `readFaces(in:)` takes a `PhotoQuery` whose filters narrow which photos are read.
+- `status` reports the listing's steps first (`.readingLibrary`, `.listingLibrary`, `.savingLibrary`), then `.readingFaces(read:faces:)`, then `.ready`.
 - Cancel the task to stop. The faces saved so far stay, and the next call reads the rest.
 - Grouping comes last. A call stopped before it leaves the grouping owed, and the next call groups even when no photo is left to read.
 - A photo that cannot be loaded or read now counts as `unreadable` and waits for the next call.
@@ -41,10 +43,12 @@ let summary = try await photos.readFaces()       // after index()
 let people = try await photos.people()           // named people first, then groups nobody named
 try await photos.name(people[0], as: "Maya")
 let faces = try await photos.faces(of: people[0])
+let avatar = try await photos.image(of: faces[0], fitting: CGSize(width: 180, height: 180))
 try await photos.reject(faces[3], from: people[0])   // "this is not Maya"
 try await photos.merge(people[4], into: people[0])   // "these are one person"
 ```
 
+- `image(of:fitting:)` gives a face's picture for people to look at: a square around the face with a margin, upright and kept inside the photo (a face at the edge is then off centre), as large as fits the size without enlarging the photo. The photo loads once for it and is not stored, at most 2,048 pixels long, or four times the side asked for. It throws `picture.missing` for a photo the person no longer shares.
 - `people()` lists the people named, most photos first, then the groups nobody named yet that are in two photos or more. A group's id, such as `g12`, holds only until faces are grouped again.
 - Each `PersonSummary` remembers what was shown. An edit made from it throws `people.changed` once the group or the people have changed since, and writes nothing: read `people()` again.
 - A name someone else has is refused with `people.name_taken`. To say a group is someone already named, merge it into them.
@@ -66,6 +70,8 @@ let matches = try await photos.search(query)
 ```swift
 query.people = [person.id]                       // "p3", or "g12" for a group nobody named
 ```
+
+`query.peopleMatch = .any` finds photos of any of the people named, where the default `.all` asks for every one of them. With `alone`, a photo of two of them, both named, is still theirs alone.
 
 A group's id holds only until faces are grouped again, after `readFaces()` reads new photos or after an edit. Then the id has either gone or names the group as it is now, which may hold more faces or fewer than the row showed. Naming a group also retires its id: search by the name. Read `people()` again for the ids as they are.
 

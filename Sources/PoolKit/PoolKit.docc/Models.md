@@ -2,7 +2,7 @@
 
 What prepare() downloads, how the files are checked, which networks a download may use, and how to replace the downloader.
 
-PoolKit's package carries no model weights. `prepare()` installs what is missing, once, into the config's directory.
+PoolKit's package carries no model weights. `prepare()` installs what is missing, once, into the config's `modelDirectory`: its `directory` unless you give another (see [Share the model between your apps](doc:Models#Share-the-model-between-your-apps)).
 
 ```swift
 try await photos.prepare()
@@ -19,7 +19,7 @@ While it runs, `photos.modelDownload` says how far it has got. `fractionComplete
 | `.nothingToFetch` | `prepare()` finished without fetching: everything was there, or the config has no installer. |
 | `.done(totalBytes:)` | `prepare()` finished after fetching. |
 
-The value belongs to the config's directory, so every `PhotoIndex` of that directory in this process reads the same one. Calls to `prepare()` on one directory run one at a time in a process. Across processes, such as an app and its extension, the standard install finishes one at a time: it downloads and checks the files without a lock, since a download can go on while the app is suspended and a suspended app must hold no lock file, then holds a lock file in the directory only to mark the model complete and put the category head in place, waiting while another process finishes there. A file that is already in place and checked is not fetched again. A config with no installer takes no lock file and does not wait for another process; PoolKit takes none around your own `installMissing` either. After one ends, every `PhotoIndex` of the directory in this process opens its index again, which is where the photo category files are read. A call cancelled while it waits throws `model.cancelled` and leaves the install incomplete. On iOS 27, macOS 27 and visionOS 27, `prepare(progress:)` takes a `Subprogress` and reports the same bytes into your `ProgressManager`.
+The value belongs to the config's model directory, so every `PhotoIndex` of that model directory in this process reads the same one. Calls to `prepare()` on one model directory run one at a time in a process. Across processes, such as an app and its extension, the standard install finishes one at a time: it downloads and checks the files without a lock, since a download can go on while the app is suspended and a suspended app must hold no lock file, then holds a lock file in the model directory only to mark the model complete and put the category head in place, waiting while another process finishes there. A file that is already in place and checked is not fetched again. A config with no installer takes no lock file and does not wait for another process; PoolKit takes none around your own `installMissing` either. After one ends, every `PhotoIndex` of the model directory in this process opens its index again, which is where the photo category files are read. A call cancelled while it waits throws `model.cancelled` and leaves the install incomplete. On iOS 27, macOS 27 and visionOS 27, `prepare(progress:)` takes a `Subprogress` and reports the same bytes into your `ProgressManager`.
 
 ## What it downloads
 
@@ -28,11 +28,24 @@ With the standard setup, `prepare()` fetches two things:
 - **SigLIP 2**, the search model, in Pool's Core ML export, with the classifier that labels screenshots. Each file is pinned in PoolKit by address, size and SHA-256, so a file changed on the server is refused. A file that is already there and matches is not fetched again.
 - **The photo categories file**, which labels photos that are not screenshots for auto albums. It comes from Hugging Face, pinned by revision, size and SHA-256.
 
-The model files are 376 MB, and they live in the config's directory. A second directory downloads them again, so use one directory for your app. On iOS and visionOS PoolKit leaves them out of device backups; on a Mac they are backed up like any other file. [Privacy](doc:Privacy) says what else is left out.
+The model files are 376 MB, and they live in the config's model directory. A second model directory downloads them again, so give all of one app's configs the same one. On iOS and visionOS PoolKit leaves them out of device backups; on a Mac they are backed up like any other file. [Privacy](doc:Privacy) says what else is left out.
 
-`modelDownload` counts the bytes of what is missing: all of SigLIP 2's files while its install is not complete, with the files already there counting as done as they are checked, and the photo categories head when it is missing, once per model file, and a `prepare()` that fetched ends at `.done`. On iOS and visionOS a file's bytes count as they arrive; on a Mac a file counts once it is in place. Calling `prepare()` again fetches nothing that is there, so it is safe to call at every launch: once everything is installed, it ends at `.nothingToFetch`, or stays `.done` after a download in this process.
+`modelDownload` counts the bytes of what is missing: all of SigLIP 2's files while its install is not complete, with the files already there counting as done as they are checked, and the photo categories head when it is missing, once per model file, and a `prepare()` that fetched ends at `.done`. A file's bytes count as they arrive. Calling `prepare()` again fetches nothing that is there, so it is safe to call at every launch: once everything is installed, it ends at `.nothingToFetch`, or stays `.done` after a download in this process.
 
 Until `prepare()` has run, a call that needs the model throws `model.not_installed`.
+
+## Share the model between your apps
+
+To download the model once for two of your own apps, give both the same folder, one both apps can reach:
+
+```swift
+let config = PoolConfig.standard(directory: directory, modelDirectory: sharedFolder)
+```
+
+- Choosing and sharing that folder is your app's part. Each app keeps its own index in its `directory`.
+- A model loads only when the folder holds a complete install of this build's files, each placed whole once its SHA-256 matches. Ship the same PoolKit version in both apps: a build with other model files fetches the files that differ.
+- An install made by PoolKit 0.4 keeps working as it is: nothing is downloaded or checked again.
+- Two apps that start the same first download at the same moment may each fetch a file. Each places it whole, and neither loads a half-written install. PoolKit holds a lock file in the model directory only while it marks the install complete.
 
 The standard setup installs what is missing. A config with no installer, which puts its files in place itself, is built with `PoolConfig`'s initializer, which is `@_spi(PoolCLI)`.
 

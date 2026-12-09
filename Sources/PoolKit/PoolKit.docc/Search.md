@@ -1,6 +1,6 @@
 # Search and filters
 
-Search with PhotoIndex by text, by a similar photo and by filters such as dates, regions, kinds and albums; read the results, page through them, and read a typed search.
+Search with PhotoIndex by text, by a similar photo and by filters such as dates, regions, kinds and albums; read the results, page through them, read a typed search, compare embeddings and find photos that look alike.
 
 ## Text
 
@@ -34,7 +34,7 @@ let results = try await photos.search(query)
 
 | To find | Set |
 |---|---|
-| Photos that show something | `texts`. Several wordings are averaged, which is steadier than any one. |
+| Photos that show something | `texts`. Several wordings are averaged, which is steadier than any one. For texts that name different things, set `textMatch = .any`: see [Several texts](doc:Search#Several-texts). |
 | Photos like another photo | `similarTo`, the id of a photo in the index. |
 | Not this | `excludedTexts`: leaves out photos closer to any of these than to `texts`. |
 | No near-duplicates | `distinct`: folds bursts and retakes. |
@@ -56,7 +56,7 @@ Some fields only see photos that an extra job has read:
 
 - `words` and `hybrid` match text read in photos. `readText(in:)` reads it: see [Read the text in photos](doc:Indexing#Read-the-text-in-photos). `hybrid` needs `texts` and the order `.relevance`.
 - `creators` matches the app that made a photo. `PhotoIndex` does not run that job today.
-- `people`, and `alone`, which needs it: the people `readFaces()` found and the app named, with `config.faces` set. See [People](doc:People).
+- `people`, and `alone`, which needs it: the people `readFaces()` found and the app named, with `config.faces` set. Every one of them must be in a photo, or one of them at least with `peopleMatch = .any`. See [People](doc:People).
 
 `SearchResults.filterCoverage` reports how far such a job has got. For each of these filters in the query, it holds how many photos the job has read (`covered`) of those it applies to (`of`). It is empty once the job has read them all.
 
@@ -70,6 +70,23 @@ if let text = results.filterCoverage.first(where: { $0.filter == .words }) {
     print("Text is read in \(text.covered) of \(text.of) photos")
 }
 ```
+
+## Several texts
+
+Several `texts` are one target by default: their average direction, steadier when they are wordings of one thing. When they name different things, such as the pieces of an outfit, set `textMatch = .any`: each text then counts on its own, a photo scores its closest text, and `minimumScore` asks that one of them comes that close. Either way, `Match.textScores` has the photo's score for each text, in the order of `texts`, so you can tell which one found it:
+
+```swift
+var query = PhotoQuery()
+query.texts = ["a denim jacket", "white sneakers", "a black dress"]
+query.textMatch = .any
+query.minimumScore = 0.09
+for match in try await photos.search(query).matches {
+    let closest = match.textScores.indices.max { match.textScores[$0] < match.textScores[$1] }
+    print(match.photo.id, closest.map { query.texts[$0] } ?? "")
+}
+```
+
+For a video, each text's score is its closest frame's. With `hybrid`, the words of all the texts still rank as one list. `excludedTexts` are compared with the score the photo got.
 
 ## Text in photos
 
@@ -100,7 +117,7 @@ if let match = results.matches.first, let text = try await photos.text(of: match
 
 `search` returns `SearchResults`:
 
-- `matches`: each `Match` has the `photo` (a `PhotoRecord`: id, dates, location, kind, size, traits, caption, keywords, place, event), a `score`, the `area` it fell in when the query had areas, for a video the `moment`, how far into the clip the frame that matched best is (a `Duration`), `fusion` when words helped order it, and `reasons`: see [Why a photo matched](doc:Search#Why-a-photo-matched).
+- `matches`: each `Match` has the `photo` (a `PhotoRecord`: id, dates, location, kind, size, traits, caption, keywords, place, event), a `score`, `textScores` (its score for each of the query's `texts`), the `area` it fell in when the query had areas, for a video the `moment`, how far into the clip the frame that matched best is (a `Duration`), `fusion` when words helped order it, and `reasons`: see [Why a photo matched](doc:Search#Why-a-photo-matched).
 - `totalCount`: photos that pass the filters, before `distinct` folds any.
 - `hasMore`: whether a later page holds anything.
 - `partial` and `coverage`: whether the index was still filling, and how far it had got.
@@ -141,6 +158,41 @@ They come in that order. A plain search for "invoice 204", once text was read, g
 
 A photo found only by what it shows has no reasons: its `score` is all the index holds about why.
 
+## Embeddings
+
+An embedding is the vector the search model gives an image or a text: what the index stores for each photo and what a search compares it with. Compare a crop, a camera frame or a picture from elsewhere with your photos, or with a few labels, without a search:
+
+```swift
+let piece = try await photos.embedding(of: crop)                  // a CGImage
+let pieces = try await photos.embeddings(of: crops)               // several, in the model's batches
+let stored = try await photos.embedding(of: match.photo)          // the photo's, as the index holds it
+let alike = piece.similarity(to: try await photos.embedding(of: "a denim jacket"))
+
+// Which of a few labels fits a picture best.
+let scores = try await photos.similarities(of: crop, to: ["a shirt", "jeans", "sneakers"])
+```
+
+- `Embedding.similarity(to:)` is the cosine similarity `Match.score` and `minimumScore` use. It is nil between embeddings of different models, since only embeddings of one model compare. `similarities(of:to:)` gives the same numbers: compare them with each other, or with a bar measured for the model. They are not probabilities.
+- An image's embedding needs the model installed (`prepare()`). Its image encoder loads on the first call, is shared by calls that overlap and is let go a minute after the last one. It is not a pass's encoder, so it runs while a pass does. For several images, `embeddings(of:)` is much faster than one call per image.
+- A photo's embedding is read from the index without running the model. It is nil while the photo is not embedded, when the index does not hold it, and when the person no longer shares it.
+- An image the model cannot read throws `picture.unreadable`.
+
+## Photos that look alike
+
+`similarGroups` finds photos taken close together that look nearly the same: retakes, bursts and copies, for an app that helps clean a library up.
+
+```swift
+for group in try await photos.similarGroups() {
+    let keep = group.photos.first { $0.isFavorite } ?? group.photos.last!
+    print("\(group.photos.count) alike, keep \(keep.id)")
+}
+```
+
+- A photo joins a group when it is at least `minimumSimilarity` alike to one of the group's photos, on the scale of `Match.score`, and was taken within `window` of the group's first photo, so a slow drift never chains into one long group. The defaults are 0.95 and 90 seconds.
+- Each group lists its photos oldest first; groups come in the order they start, and a single photo is never a group. Which one to keep is your app's choice: each record carries what it may weigh, such as `isFavorite`, its size and its dates.
+- A `PhotoQuery` chooses the photos: every one by default, and without `kinds` neither videos nor screen recordings. Its texts, similar photo, score floor, order and paging are not read. Photos without a date or an embedding are left out.
+- No model runs: the index's embeddings are read once, oldest first.
+
 ## Paging
 
 Raise `offset` by `limit` while `hasMore` is true:
@@ -180,7 +232,7 @@ let results = try await photos.search(reading.query(accepting: chosen))
 
 ## Only the photos the person shares
 
-Search shows only photos the person lets the app read now. Before a search runs, photos that left their selection are removed from the index with everything read from them, so none can rank, count or be the `similarTo` photo. While the library cannot say what the person shares (access denied, restricted, not asked, or the library unavailable), `search` throws a `source` error, such as `source.access_denied`, and keeps the index for when it can. If photos left the selection while a pass holds the index, `search` throws `index.indexer_running`, which is retryable. [Selected photos](doc:LimitedAccess) has the rest.
+Search shows only photos the person lets the app read now. Before a search runs, photos that left their selection are removed from the index with everything read from them, so none can rank, count or be the `similarTo` photo. `embedding(of:)` for a photo, `text(of:)` and `similarGroups` follow the same rule. While the library cannot say what the person shares (access denied, restricted, not asked, or the library unavailable), `search` throws a `source` error, such as `source.access_denied`, and keeps the index for when it can. If photos left the selection while a pass holds the index, `search` throws `index.indexer_running`, which is retryable. [Selected photos](doc:LimitedAccess) has the rest.
 
 ## When a search is refused
 
