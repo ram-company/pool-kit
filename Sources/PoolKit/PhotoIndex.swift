@@ -33,6 +33,8 @@ public final class PhotoIndex: Sendable, Observable {
     private let reader = Mutex<(generation: ModelInstallation.InstallStamp, store: OpenedIndex)?>(nil)
     private let backend = Mutex<ModelBackend?>(nil)
     let writer: IndexWriter
+    /// The model folder's installs, shared by every config that names that folder.
+    let installation: ModelInstallation
     /// Counts removals of unshared photos, so a search that overlapped one runs again.
     private let removals = Mutex(0)
     /// What a search text can name, read once per revision of the directory's writer (a pass, a text job
@@ -57,6 +59,7 @@ public final class PhotoIndex: Sendable, Observable {
     init(config: PoolConfig, license: LicenseClient) {
         self.config = config
         writer = IndexWriter.shared(for: config.directory)
+        installation = ModelInstallation.shared(for: config.modelDirectory)
         writer.takeWrapUpTime(from: config.scheduler)
         self.license = license
         config.applyNeuralEngineCompile()
@@ -85,17 +88,18 @@ public final class PhotoIndex: Sendable, Observable {
     /// per encoder is redone. Read from the directory, so it holds across launches.
     public var unfinished: [UnfinishedWork] { WorkIntents(directory: config.directory).all }
 
-    /// Where the last `prepare()` on the config's directory in this process stands, whichever
+    /// Where the last `prepare()` on the config's model directory in this process stands, whichever
     /// `PhotoIndex` ran it.
-    public var modelDownload: ModelDownload { writer.installation.download }
+    public var modelDownload: ModelDownload { installation.download }
 
-    /// Installs what the config's search model and photo labeler need that is missing, through the
-    /// config's downloader; `modelDownload` follows it. Calling it again fetches nothing that is there.
-    /// A config without `installMissing` fetches nothing; every `PhotoIndex` of its directory in this
-    /// process still reads the category files there afresh, and on iOS and visionOS they stay out of backups, as
-    /// after an install. Calls on one directory run one at a time in a process. Across processes (an app and its
-    /// extension) the standard install holds a lock file there only to finish, after its downloads, since a
-    /// suspended app must hold none. One cancelled while it waits, for an earlier call or another process,
+    /// Installs what the config's search model and photo labeler need that is missing into the config's
+    /// `modelDirectory`, through the config's downloader; `modelDownload` follows it. Calling it again, or from
+    /// another app given the same model directory, fetches nothing that is there. A config without `installMissing`
+    /// fetches nothing; every `PhotoIndex` of its model directory in this process still reads the category files
+    /// there afresh, and on iOS and visionOS they stay out of backups, as after an install. Calls on one model
+    /// directory run one at a time in a process. Across processes (two apps, or an app and its extension) the
+    /// standard install holds a lock file there only to finish, after its downloads, since a suspended app must
+    /// hold none: two that start the same missing install at once may each fetch a file, and each places it whole. One cancelled while it waits, for an earlier call or another process,
     /// throws `model.cancelled` and leaves the install incomplete. It runs off the caller's actor, as `index`,
     /// `readText`, `search` and `interpret` do; `registerBackgroundTasks()` and `setKeepsCurrent(_:)` run on the caller's.
     @concurrent public func prepare() async throws(PhotoIndexError) {
@@ -125,10 +129,10 @@ public final class PhotoIndex: Sendable, Observable {
     private func prepare(report: @escaping @Sendable (ModelDownload) -> Void) async throws(PhotoIndexError) {
         #if os(iOS) || os(visionOS)
         // Also when a later file fails: what was installed before it stays out of backups.
-        defer { StorageProtection.excludeFromBackup(ownedBy: config.directory) }
+        defer { Set([config.directory, config.modelDirectory]).forEach(StorageProtection.excludeFromBackup(ownedBy:)) }
         #endif
-        guard let installMissing = config.installMissing else { return try await writer.installation.install(report: report, nil) }
-        try await writer.installation.install(report: report, network: { [downloader = config.downloader] in downloader.waitingForNetwork() }) { [config] progress throws(PhotoIndexError) in
+        guard let installMissing = config.installMissing else { return try await installation.install(report: report, nil) }
+        try await installation.install(report: report, network: { [downloader = config.downloader] in downloader.waitingForNetwork() }) { [config] progress throws(PhotoIndexError) in
             try await installMissing(config.model, config.downloader, progress)
         }
     }
@@ -535,7 +539,7 @@ public final class PhotoIndex: Sendable, Observable {
     func readNames() async throws(PhotoIndexError) -> (QueryInterpreter, QueryNames) {
         license.noteUse()
         // Read before the store is chosen, so names read from a store an install has replaced are never taken as current.
-        let generation = writer.installation.generation
+        let generation = installation.generation
         let store = try await readable()
         if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
         let stamp = (writer.revision, generation)
@@ -551,7 +555,7 @@ public final class PhotoIndex: Sendable, Observable {
     /// by the writer first; while a pass holds it, the pass has done that.
     func readable() async throws(PhotoIndexError) -> OpenedIndex {
         // Read before opening, so an install that ends meanwhile is never taken as read.
-        let generation = writer.installation.generation
+        let generation = installation.generation
         if let open = currentReader() { return open }
         let open: OpenedIndex
         do throws(IndexError) {
@@ -577,7 +581,7 @@ public final class PhotoIndex: Sendable, Observable {
     /// The reader, unless an install of the directory has ended since it opened: the index reads the
     /// installed category names when it opens.
     private func currentReader() -> OpenedIndex? {
-        let generation = writer.installation.generation
+        let generation = installation.generation
         return reader.withLock { reader in reader.flatMap { $0.generation == generation ? $0.store : nil } }
     }
 

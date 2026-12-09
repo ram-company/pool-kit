@@ -17,14 +17,30 @@ public enum Models: Sendable {
         SearchModel.root(in: data).appending(path: "siglip2")
     }
 
-    /// Renamed when the asset set grows, so an older install fetches the new files (matching ones are kept).
+    /// Holds the install's signature once every file is placed and checked.
     private static func completeMarker(in data: URL) -> URL { directory(in: data).appending(path: ".complete-2") }
 
-    public static func isInstalled(in data: URL) -> Bool {
-        FileManager.default.fileExists(atPath: completeMarker(in: data).path)
+    /// Every pinned file's path and SHA-256, one per line: what a complete install of these files holds in its mark.
+    package static func signature(of pins: [Pin]) -> String {
+        pins.map { "\($0.relativePath) \($0.sha256)" }.sorted().joined(separator: "\n")
     }
 
-    /// Points the engine at the installed files. The engine keeps one list of folders for the whole process.
+    /// Whether the folder holds a complete install of this build's files. Apps may share a model folder: one another
+    /// build of PoolKit completed, with other files, or one whose file was changed, is not this build's install.
+    public static func isInstalled(in data: URL) -> Bool {
+        isInstalled(in: data, pins: published)
+    }
+
+    /// The mark names exactly `pins`, and each file is there at its pinned size; each was checked against its SHA-256 as it was placed.
+    package static func isInstalled(in data: URL, pins: [Pin]) -> Bool {
+        guard let mark = try? String(contentsOf: completeMarker(in: data), encoding: .utf8), mark == signature(of: pins) else { return false }
+        let folder = directory(in: data)
+        return pins.allSatisfy { pin in
+            (try? folder.appending(path: pin.relativePath).resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) == pin.byteCount
+        }
+    }
+
+    /// Points the engine at the installed files once they are this build's install. The engine keeps one list of folders for the whole process.
     public static func activate(in data: URL) throws(ModelError) {
         guard isInstalled(in: data) else { throw .notInstalled(SearchModel.siglip2.id) }
         ModelAssetSearchPaths.setInstalledDirectories([directory(in: data)])
@@ -81,7 +97,7 @@ public enum Models: Sendable {
         in data: URL, pins: [Pin], downloader: some Downloader, progress: @Sendable (Int64, Int64) -> Void = { _, _ in },
     ) async throws(ModelError) {
         try await fetch(in: data, pins: pins, downloader: downloader, progress: progress)
-        try markComplete(in: data)
+        try markComplete(in: data, pins: pins)
     }
 
     /// Asks for every missing file at once, so a downloader that goes on without the app has them all
@@ -135,11 +151,13 @@ public enum Models: Sendable {
         if let failure { throw failure }
     }
 
-    /// Marks the files `fetch` placed as a complete install.
-    package static func markComplete(in data: URL) throws(ModelError) {
+    /// Marks the files `fetch` placed as a complete install of `pins`, in one step: a process reading the mark meanwhile finds the old one or this.
+    package static func markComplete(in data: URL, pins: [Pin]) throws(ModelError) {
         let marker = completeMarker(in: data)
-        guard FileManager.default.createFile(atPath: marker.path, contents: Data()) else {
-            throw .unwritable("Could not write \(marker.path)")
+        do {
+            try Data(signature(of: pins).utf8).write(to: marker, options: .atomic)
+        } catch {
+            throw .unwritable("Could not write \(marker.path): \(error.localizedDescription)")
         }
     }
 

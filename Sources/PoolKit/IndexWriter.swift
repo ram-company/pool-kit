@@ -38,8 +38,7 @@ enum BackgroundTime: Sendable {
 /// process writes either. A pass asked for while one runs joins the next pass of the same caller (one
 /// `PhotoIndex`, so one configuration) on the same time instead of queueing: at most one runs and one waits
 /// per caller and time, in the order they were asked, and everyone waiting on one shares its result. A job asked without an
-/// owner shares with no one and waits its own turn. It owns what the index is doing, `status`, and the
-/// directory's model installation.
+/// owner shares with no one and waits its own turn. It owns what the index is doing, `status`.
 final class IndexWriter: Sendable, Observable {
     typealias Open = @Sendable () throws(IndexError) -> OpenedIndex
     typealias Publish = @Sendable (IndexStatus) -> Void
@@ -47,7 +46,6 @@ final class IndexWriter: Sendable, Observable {
     private typealias Pass = @Sendable (_ store: OpenedIndex, _ publish: @escaping Publish) async -> Outcome
 
     let directory: URL
-    let installation: ModelInstallation
     private let state = Mutex(State())
     private let changes = MainThreadChanges(\IndexWriter.status)
     /// Where every writer asks for time to finish when the app leaves the foreground; the last `PhotoIndex` made sets it.
@@ -68,7 +66,6 @@ final class IndexWriter: Sendable, Observable {
 
     private init(directory: URL) {
         self.directory = directory
-        installation = ModelInstallation(directory: directory)
     }
 
     var database: URL { directory.appending(path: PhotoStore.fileName) }

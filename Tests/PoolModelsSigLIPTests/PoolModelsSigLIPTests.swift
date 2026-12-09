@@ -107,7 +107,7 @@ final class HeldDownloader: Downloader {
         defer { try? FileManager.default.removeItem(at: data) }
         let canned = downloader()
         try await install(canned)
-        #expect(Models.isInstalled(in: data))
+        #expect(Models.isInstalled(in: data, pins: try Self.pins()))
         #expect(Set(canned.requests.compactMap(\.url)) == Set(Self.files.map { Self.url($0.0) }) && canned.requests.count == Self.files.count)
         #expect(try String(contentsOf: Models.directory(in: data).appending(path: "text/weights.bin"), encoding: .utf8) == "text")
         #expect(Models.hasCategoryClassifier(in: data))
@@ -118,6 +118,29 @@ final class HeldDownloader: Downloader {
         #expect(again.requests.isEmpty)
     }
 
+    /// Apps may share a model folder: what another build of PoolKit completed there, a mark an older build left, or a
+    /// file changed since it was placed is not this build's install, and the engine is never pointed at it.
+    @Test func onlyACompleteInstallOfTheseFilesCountsAsInstalled() async throws {
+        defer { try? FileManager.default.removeItem(at: data) }
+        let pins = try Self.pins()
+        try await install(downloader())
+        #expect(Models.isInstalled(in: data, pins: pins))
+        #expect(!Models.isInstalled(in: data, pins: Array(pins.dropFirst())))
+
+        let mark = Models.directory(in: data).appending(path: ".complete-2")
+        let signed = try Data(contentsOf: mark)
+        try Data().write(to: mark)
+        #expect(!Models.isInstalled(in: data, pins: pins))
+        try signed.write(to: mark)
+
+        try Data("changed".utf8).write(to: Models.directory(in: data).appending(path: pins[0].relativePath))
+        #expect(!Models.isInstalled(in: data, pins: pins))
+        // The next install fetches only the changed file and marks the install complete again.
+        let again = downloader()
+        try await install(again)
+        #expect(again.requests.compactMap(\.url) == [pins[0].url] && Models.isInstalled(in: data, pins: pins))
+    }
+
     @Test func eachModelDownloadFailureKeepsTheErrorItWasBefore() async throws {
         defer { try? FileManager.default.removeItem(at: data) }
         let offline = downloader()
@@ -126,7 +149,7 @@ final class HeldDownloader: Downloader {
         let cancelled = downloader()
         cancelled.answer(Self.url("vision/weights.bin"), with: .cancellation)
         await #expect(throws: ModelError.cancelled) { try await install(cancelled) }
-        #expect(!Models.isInstalled(in: data))
+        #expect(!Models.isInstalled(in: data, pins: try Self.pins()))
     }
 
     @Test func anInterruptedInstallHoldsNoModelAndTheNextFetchesOnlyWhatIsMissing() async throws {
@@ -134,7 +157,7 @@ final class HeldDownloader: Downloader {
         let cut = downloader()
         cut.answer(Self.url("text/weights.bin"), with: .failure("The network connection was lost."))
         await #expect(throws: ModelError.downloadFailed("The network connection was lost.")) { try await install(cut) }
-        #expect(!Models.isInstalled(in: data))
+        #expect(!Models.isInstalled(in: data, pins: try Self.pins()))
         #expect(throws: ModelError.notInstalled("siglip2")) { try Models.activate(in: data) }
         #expect(!FileManager.default.fileExists(atPath: Models.directory(in: data).appending(path: "text/weights.bin").path))
 
@@ -146,7 +169,7 @@ final class HeldDownloader: Downloader {
         }
         let next = downloader()
         try await install(next)
-        #expect(Models.isInstalled(in: data))
+        #expect(Models.isInstalled(in: data, pins: try Self.pins()))
         #expect(Set(next.requests.compactMap(\.url)) == Set(Self.files.map(\.0).filter { !placed.contains($0) }.map(Self.url)))
         #expect(try String(contentsOf: Models.directory(in: data).appending(path: "text/weights.bin"), encoding: .utf8) == "text")
     }
@@ -165,7 +188,7 @@ final class HeldDownloader: Downloader {
         await held.started(count: Self.files.count)
         held.release()
         try await installed
-        #expect(Models.isInstalled(in: data))
+        #expect(Models.isInstalled(in: data, pins: try Self.pins()))
         let counts = heard.withLock { $0 }
         #expect(counts == counts.sorted() && counts.last == total)
         #expect(counts.contains(Int64(2 * Self.files.count)))
@@ -180,7 +203,7 @@ final class HeldDownloader: Downloader {
         install.cancel()
         held.release()
         await #expect(throws: ModelError.cancelled) { try await install.value }
-        #expect(!Models.isInstalled(in: data))
+        #expect(!Models.isInstalled(in: data, pins: try Self.pins()))
     }
 
     /// Another process may finish the install after this one found it incomplete and before it fetches.
@@ -193,7 +216,7 @@ final class HeldDownloader: Downloader {
             try await Models.fetch(in: data, pins: pins, downloader: canned)
         }
         await #expect(throws: ModelError.cancelled) { try await late.value }
-        #expect(Models.isInstalled(in: data))
+        #expect(Models.isInstalled(in: data, pins: try Self.pins()))
     }
 
     /// The checksums come with this build, not from the server that holds the files.
@@ -202,7 +225,7 @@ final class HeldDownloader: Downloader {
         let swapped = downloader()
         swapped.answer(Self.url("vision/weights.bin"), with: .body(Data("swapped".utf8)))
         await #expect(throws: ModelError.checksumMismatch("vision/weights.bin")) { try await install(swapped) }
-        #expect(!Models.isInstalled(in: data))
+        #expect(!Models.isInstalled(in: data, pins: try Self.pins()))
         #expect(!FileManager.default.fileExists(atPath: Models.directory(in: data).appending(path: "vision/weights.bin").path))
     }
 
@@ -217,7 +240,7 @@ final class HeldDownloader: Downloader {
         let resumed = downloader()
         resumed.answer(Self.url("vision/weights.bin"), with: .body(Data("vision".utf8), status: 206))
         try await install(resumed)
-        #expect(Models.isInstalled(in: data))
+        #expect(Models.isInstalled(in: data, pins: try Self.pins()))
     }
 
     /// Each file at its versioned address, which stays when a newer version is published.

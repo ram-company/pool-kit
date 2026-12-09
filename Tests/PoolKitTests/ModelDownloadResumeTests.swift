@@ -168,7 +168,7 @@ private final class WaitingHead: Downloader {
         downloader.release()
         try await prepared
         #expect(index.modelDownload == .done(totalBytes: total))
-        #expect(Models.isInstalled(in: directory))
+        #expect(Models.isInstalled(in: directory, pins: models))
     }
 
     /// The model files wait until the head is asked for: an install that asked for the head only after them would hang.
@@ -183,7 +183,7 @@ private final class WaitingHead: Downloader {
         await downloader.asked(for: Self.url("head.json"))
         downloader.release()
         try await installed
-        #expect(Models.isInstalled(in: directory) && PhotoCategoryHead.isInstalled(in: directory, pin: headPin))
+        #expect(Models.isInstalled(in: directory, pins: models) && PhotoCategoryHead.isInstalled(in: directory, pin: headPin))
     }
 
     /// The head waits until it is cancelled, as a transfer waiting for an allowed network does.

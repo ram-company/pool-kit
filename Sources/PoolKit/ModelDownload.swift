@@ -124,6 +124,19 @@ final class ModelInstallation: Sendable, Observable {
         self.directory = directory
     }
 
+    private static let all = Mutex<[String: ModelInstallation]>([:])
+
+    /// The one installation of a model folder in the process, which every config that names it shares.
+    static func shared(for directory: URL) -> ModelInstallation {
+        let key = directory.standardizedFileURL.resolvingSymlinksInPath().path
+        return all.withLock { all in
+            if let installation = all[key] { return installation }
+            let installation = ModelInstallation(directory: directory)
+            all[key] = installation
+            return installation
+        }
+    }
+
     /// The lock file's name beside what it guards, as `IndexLock` names it.
     static func lockBase(in directory: URL) -> URL { directory.appending(path: "install") }
 

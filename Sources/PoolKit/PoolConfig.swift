@@ -26,9 +26,12 @@ import Synchronization
 
 /// What a host builds Pool from. Start from `standard(directory:)` and replace any piece.
 public struct PoolConfig: Sendable {
-    /// The folder Pool keeps its files in: the index, its lock, and what `installMissing` installs.
+    /// The folder Pool keeps its files in: the index, its lock, places and thumbnails.
     /// One index per folder: every write to it, from any `PhotoIndex` in any process, holds the lock here.
     public var directory: URL
+    /// The folder the search model and the photo categories head are downloaded to and loaded from: `directory`
+    /// unless `standard(directory:modelDirectory:)` was given another. Set with the pieces that read it, so it is fixed here.
+    public let modelDirectory: URL
     /// The Photos library, or nil for a host without one.
     public var photoLibrary: (any AssetSource)?
     /// What the person said about people.
@@ -124,9 +127,11 @@ public struct PoolConfig: Sendable {
             _ model: SearchModel, _ downloader: any Downloader, _ progress: @escaping @Sendable (_ done: Int64, _ total: Int64) -> Void
         ) async throws(PhotoIndexError) -> Void)? = nil,
         scheduler: (any BackgroundScheduler)? = nil,
-        thumbnails: (any ThumbnailStore)? = nil
+        thumbnails: (any ThumbnailStore)? = nil,
+        modelDirectory: URL? = nil
     ) {
         self.directory = directory
+        self.modelDirectory = modelDirectory ?? directory
         self.photoLibrary = photoLibrary
         self.people = people
         self.model = model
@@ -157,7 +162,13 @@ public struct PoolConfig: Sendable {
     /// run on the app's background session, `<bundle id>.pool.downloads`, so they go on when the person
     /// leaves the app: see `PhotoIndex.handleBackgroundDownloadEvents(for:)`.
     /// Nothing is read until a piece is used.
-    public static func standard(directory: URL) -> PoolConfig {
+    ///
+    /// The model files go to `modelDirectory` when given, else to `directory`. Two of your own apps can
+    /// download them once by giving the same folder, one both can reach; choosing and sharing it is the app's
+    /// part. Each keeps its own index in its `directory`. Every file is placed whole once its SHA-256 matches,
+    /// a file already there is not fetched again, and a model loads only from a complete install of this build's files.
+    public static func standard(directory: URL, modelDirectory: URL? = nil) -> PoolConfig {
+        let models = modelDirectory ?? directory
         let places = directory.appending(path: Places.folderName)
         let platform = Platform.current
         var config = PoolConfig(
@@ -166,12 +177,12 @@ public struct PoolConfig: Sendable {
             model: .siglip2,
             makeEmbedding: { model throws(ModelError) -> any EmbeddingBackend<ModelError> in
                 guard model.isBuiltIn else { throw .invalidArgument("The standard setup runs SigLIP 2 only, not \(model.id).") }
-                return SigLIPBackend(in: directory, usesGPU: platform.usesGPU)
+                return SigLIPBackend(in: models, usesGPU: platform.usesGPU)
             },
             openIndex: { (signature, people, access) throws(IndexError) -> any IndexStore<IndexError> & SearchIndex<IndexError> in
                 try PhotoStore(
                     url: directory.appending(path: PhotoStore.fileName), signature: signature, people: people,
-                    countries: Places.Countries(directory: places), categoryNames: PhotoCategoryHead.installed(in: directory)?.albumCategories ?? [],
+                    countries: Places.Countries(directory: places), categoryNames: PhotoCategoryHead.installed(in: models)?.albumCategories ?? [],
                     creatorSource: PhotoLibrarySource.sourceID, readOnly: access == .reading,
                 )
             },
@@ -179,13 +190,14 @@ public struct PoolConfig: Sendable {
             downloader: platform.downloader,
             places: InstalledPlaces(directory: places),
             textReader: TextReader(),
-            makeScreenshotLabeler: { model throws(ModelError) -> (any CategoryLabeling)? in try ScreenshotLabeler(model: model, in: directory)?.ready() },
-            makePhotoLabeler: { PhotoCategoryHead.installed(in: directory) },
+            makeScreenshotLabeler: { model throws(ModelError) -> (any CategoryLabeling)? in try ScreenshotLabeler(model: model, in: models)?.ready() },
+            makePhotoLabeler: { PhotoCategoryHead.installed(in: models) },
             installMissing: { model, downloader, progress throws(PhotoIndexError) in
                 guard model.isBuiltIn else { throw .model(.invalidArgument("The standard setup installs SigLIP 2 only, not \(model.id).")) }
-                try await installStandard(in: directory, downloader: downloader, progress: progress)
+                try await installStandard(in: models, downloader: downloader, progress: progress)
             },
-            scheduler: platform.scheduler)
+            scheduler: platform.scheduler,
+            modelDirectory: models)
         config.continuedProcessing = platform.continuedProcessing
         return config
     }
@@ -198,7 +210,7 @@ public struct PoolConfig: Sendable {
         in directory: URL, downloader: some Downloader, models: [Models.Pin] = Models.published,
         head: PhotoCategoryHead.Pin = PhotoCategoryHead.published, progress: @escaping @Sendable (_ done: Int64, _ total: Int64) -> Void,
     ) async throws(PhotoIndexError) {
-        let modelsMissing = !Models.isInstalled(in: directory)
+        let modelsMissing = !Models.isInstalled(in: directory, pins: models)
         let headMissing = !PhotoCategoryHead.isInstalled(in: directory, pin: head)
         let modelBytes = modelsMissing ? models.reduce(0) { $0 + $1.byteCount } : 0
         let total = modelBytes + (headMissing ? Int64(head.byteCount) : 0)
@@ -242,7 +254,7 @@ public struct PoolConfig: Sendable {
         do throws(PhotoIndexError) {
             try await ModelInstallation.placing(in: directory) { () throws(PhotoIndexError) in
                 if fetchedModels != nil {
-                    do throws(ModelError) { try Models.markComplete(in: directory) } catch { throw .model(error) }
+                    do throws(ModelError) { try Models.markComplete(in: directory, pins: models) } catch { throw .model(error) }
                 }
                 if let headFile {
                     do throws(CategoryError) { try PhotoCategoryHead.place(headFile, in: directory) } catch { throw .category(error) }

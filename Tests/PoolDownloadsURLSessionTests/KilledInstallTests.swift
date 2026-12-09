@@ -38,14 +38,14 @@ import Testing
             }
         }
         let folder = Models.directory(in: data)
-        #expect(!Models.isInstalled(in: data))
+        #expect(!Models.isInstalled(in: data, pins: Self.pins(port: server.port)))
         #expect(throws: ModelError.notInstalled("siglip2")) { try Models.activate(in: data) }
         #expect(try Data(contentsOf: folder.appending(path: "small.bin")) == Self.small)
         #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "big.bin").path))
 
         server.serve("big.bin", Self.big)
         try await Models.install(in: data, pins: Self.pins(port: server.port), downloader: URLSessionDownloader())
-        #expect(Models.isInstalled(in: data))
+        #expect(Models.isInstalled(in: data, pins: Self.pins(port: server.port)))
         #expect(try Data(contentsOf: folder.appending(path: "big.bin")) == Self.big)
         // The second run asks only for the file that was part-way.
         #expect(server.requests.map(\.path).sorted() == ["/big.bin", "/big.bin", "/small.bin"])

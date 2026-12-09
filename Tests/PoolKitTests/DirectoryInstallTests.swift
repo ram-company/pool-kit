@@ -43,7 +43,7 @@ import Testing
             try await PoolConfig.installStandard(in: directory, downloader: downloader, models: models, head: head, progress: progress)
         }
         #expect(downloader.lockWasFree == [true, true, true])
-        #expect(Models.isInstalled(in: directory) && PhotoCategoryHead.isInstalled(in: directory, pin: head))
+        #expect(Models.isInstalled(in: directory, pins: models) && PhotoCategoryHead.isInstalled(in: directory, pin: head))
         _ = try IndexLock(for: ModelInstallation.lockBase(in: directory), retries: 0)
     }
 
@@ -66,7 +66,7 @@ import Testing
             return
         }
         // Checked model files may stay for the next run, which fetches only what is missing; the install is not complete.
-        #expect(!Models.isInstalled(in: directory) && !PhotoCategoryHead.isInstalled(in: directory, pin: head))
+        #expect(!Models.isInstalled(in: directory, pins: models) && !PhotoCategoryHead.isInstalled(in: directory, pin: head))
         #expect(downloader.files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
         withExtendedLifetime(other) { }
     }

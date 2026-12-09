@@ -186,7 +186,8 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     store, the face setup (`faces`, none by default), the search model and its backend (SigLIP 2), the index (PhotoStore
                                     in the directory, opened on call), IndexOptions, the downloader on URLSession, the installed
                                     GeoNames places, Vision's text reader and both category labelers, with `standard(directory:)`
-                                    as the default; nothing is read until a piece is used. On iOS and visionOS the standard setup indexes with
+                                    as the default (`modelDirectory:` puts the model files in a folder of the app's choosing, which two
+                                    of its apps may share; each keeps its own index); nothing is read until a piece is used. On iOS and visionOS the standard setup indexes with
                                     one encoder and no GPU (the engine's screenshot classifier still takes Core ML's default units)
                                     and downloads only on networks that are not expensive, on the background session
                                     `<bundle id>.pool.downloads`, whose events the app hands to
