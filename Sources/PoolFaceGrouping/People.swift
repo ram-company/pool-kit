@@ -343,6 +343,13 @@ public struct People: Sendable {
                     constraints.labels[face, default: []].insert(record.canonical(person))
                 }
             case .different(let one, let other):
+                // Faces said apart from faces they were on one side with before leave that side: the later word
+                // about them replaces the earlier, as a later name does. The smaller side is the one said apart.
+                if case .faces(let first) = one, case .faces(let second) = other {
+                    let (few, many) = first.count <= second.count ? (first, second) : (second, first)
+                    let shared = Set(anchors.faces(at: many).flatMap { constraints.labels[$0] ?? [] }).subtracting(constraints.people)
+                    for face in anchors.faces(at: few) { constraints.labels[face]?.subtract(shared) }
+                }
                 let labels = [one, other].enumerated().map { side, subject -> String in
                     switch subject {
                     case .person(let id): return record.canonical(id)

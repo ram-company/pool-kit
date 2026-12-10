@@ -251,24 +251,32 @@ public enum FaceGrouping: Sendable {
         return group.contains { vDSP.dot(faces.row($0), centre) < accept }
     }
 
-    /// A group holding faces of two people the person told apart is divided: each face goes to the
-    /// person whose named faces it is closest to.
+    /// A group holding faces the person told apart is divided so that no part holds two of them. The faces
+    /// that carry labels go, in the order of their ids, to the nearest part none of their labels clash with,
+    /// or to a new part when all clash: a face can be on one side of one "different" and the other side of
+    /// the next, so no single label of it stands for its part. Every other face then goes to the nearest part.
     private static func split(_ group: [Int], in faces: Faces, constraints: Constraints) -> [[Int]] {
-        var byLabel = [String: [Int]]()
-        for member in group {
-            for label in constraints.labels[faces.ids[member]] ?? [] { byLabel[label, default: []].append(member) }
+        let labelled = group.filter { !(constraints.labels[faces.ids[$0]] ?? []).isEmpty }.sorted { faces.ids[$0] < faces.ids[$1] }
+        let sets = labelled.map { constraints.labels[faces.ids[$0]] ?? [] }
+        guard sets.indices.contains(where: { a in sets.indices.contains { b in a < b && constraints.conflict(sets[a], sets[b]) } }) else { return [group] }
+        var parts = [(members: [Int], labels: Set<String>)]()
+        for (member, labels) in zip(labelled, sets) {
+            let row = faces.row(member)
+            let fitting = parts.indices.filter { !constraints.conflict(parts[$0].labels, labels) }
+            if let nearest = fitting.max(by: { vDSP.dot(row, centre(of: parts[$0].members, in: faces)) < vDSP.dot(row, centre(of: parts[$1].members, in: faces)) }) {
+                parts[nearest].members.append(member)
+                parts[nearest].labels.formUnion(labels)
+            } else {
+                parts.append(([member], labels))
+            }
         }
-        let labels = byLabel.keys.sorted()
-        let clashing = labels.filter { label in labels.contains { constraints.conflict(label, $0) } }
-        guard clashing.count > 1 else { return [group] }
-        let centres = clashing.map { centre(of: byLabel[$0]!, in: faces) }
-        var parts = [[Int]](repeating: [], count: clashing.count)
-        for member in group {
-            let own = (constraints.labels[faces.ids[member]] ?? []).compactMap { clashing.firstIndex(of: $0) }.min()
-            let nearest = own ?? centres.indices.max { vDSP.dot(faces.row(member), centres[$0]) < vDSP.dot(faces.row(member), centres[$1]) }!
-            parts[nearest].append(member)
+        let centres = parts.map { centre(of: $0.members, in: faces) }
+        let placed = Set(labelled)
+        for member in group where !placed.contains(member) {
+            let nearest = centres.indices.max { vDSP.dot(faces.row(member), centres[$0]) < vDSP.dot(faces.row(member), centres[$1]) }!
+            parts[nearest].members.append(member)
         }
-        return parts.filter { !$0.isEmpty }
+        return parts.map { $0.members.sorted() }
     }
 
     /// Merges groups whose centres are close, closest first, until none are left to merge.

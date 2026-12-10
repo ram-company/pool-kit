@@ -140,6 +140,22 @@ import Testing
         #expect(FaceGrouping.groups(faces, options: options, constraints: constraints) == [[1, 2, 3, 4, 5], [6, 7, 8, 9, 10]])
     }
 
+    @Test func aFaceOnOneSideOfADifferentAndTheOtherSideOfTheNextLeavesBoth() {
+        // Ten faces close enough to be one group. Face 10 was said apart from the rest, then face 9 too, while 9 was still
+        // among the rest of the first decision: 9 carries a label of each side, and neither single label stands for it.
+        let options = FaceGrouping.Options(link: 0.85, minimumNeighbours: 3, accept: 0.5, merge: 0.85)
+        let faces = neighbours()
+        var constraints = FaceGrouping.Constraints()
+        constraints.different = [["different 1.0", "different 1.1"], ["different 2.0", "different 2.1"]]
+        for face in Int64(1)...9 { constraints.labels[face] = ["different 1.1"] }
+        constraints.labels[10] = ["different 1.0"]
+        for face in Int64(1)...8 { constraints.labels[face]?.insert("different 2.1") }
+        constraints.labels[9]?.insert("different 2.0")
+        let groups = FaceGrouping.groups(faces, options: options, constraints: constraints)
+        #expect(groups.first { $0.contains(1) } == [1, 2, 3, 4, 5, 6, 7, 8])
+        #expect(!groups.contains { $0.contains(9) && $0.contains(10) && $0.count > 2 })
+    }
+
     @Test func aGroupKeepsItsNumberWhileFacesComeAndGo() {
         var next = 3
         // Group 1 grows, group 2 loses a face, and a new group appears.

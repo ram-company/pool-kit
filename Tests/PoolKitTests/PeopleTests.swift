@@ -234,6 +234,39 @@ import Testing
         await #expect(throws: PhotoIndexError.self) { try await index.search(photos(of: ["Maya"])) }
     }
 
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFaceRejectedFromAGroupNobodyNamedLeavesItAtOnceAndForGood() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        try await index.readFaces()
+        let group = try #require(try await index.people().first)
+        #expect(group.name == nil && group.photoCount == 8)
+        let face = try #require(try await index.faces(of: group).last)
+
+        try await index.reject(face, from: group)
+        let after = try await index.people()
+        #expect(after.map(\.photoCount).sorted() == [7, 8])
+        let smaller = try #require(after.first { $0.photoCount == 7 })
+        #expect(!(try await index.faces(of: smaller)).contains(face))
+        // The summary read before the reject no longer matches what the group is.
+        await #expect(throws: PhotoIndexError.self) { try await index.reject(face, from: group) }
+
+        // Grouping again, as the next read does, keeps the face out.
+        try await index.readFaces()
+        let regrouped = try await index.people()
+        #expect(regrouped.map(\.photoCount).sorted() == [7, 8])
+        let group7 = try #require(regrouped.first { $0.photoCount == 7 })
+        #expect(!(try await index.faces(of: group7)).contains(face))
+        // A second face rejected from the same group leaves too, although it was among the first reject's other faces.
+        let second = try #require(try await index.faces(of: group7).last)
+        try await index.reject(second, from: group7)
+        let twice = try await index.people()
+        let group6 = try #require(twice.first { $0.photoCount == 6 })
+        let left = try await index.faces(of: group6)
+        #expect(!left.contains(second) && !left.contains(face))
+        try await index.name(group6, as: "Maya")
+        #expect(try await index.search(photos(of: ["Maya"])).matches.count == 6)
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func someoneOnlyPhotosNamesCanBeRenamedAndCorrected() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         // Photos names the first person in all eight of their photos, at the centre of the face.

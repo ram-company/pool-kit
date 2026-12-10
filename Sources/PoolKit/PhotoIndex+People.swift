@@ -292,15 +292,48 @@ extension PhotoIndex {
         }
     }
 
-    /// "This is not them": `face` leaves `person`, who must be someone named, and never joins them again.
+    /// "This is not them": `face` leaves `person` and never joins them again. For someone named, the face
+    /// stops counting as theirs at once. For a group nobody named, the face and the group's other faces are
+    /// recorded as different people, and faces are grouped again before this returns, through the same writer
+    /// as `readFaces()`: it waits for a pass of this directory in this process, and while another process
+    /// indexes the directory it throws `index.indexer_running`. A group of one face cannot lose it.
     @concurrent public func reject(_ face: PersonFace, from person: PersonSummary) async throws(PhotoIndexError) {
-        guard let named = person.seen.person else { throw .people(.invalid("Name the group first: only someone named can be told a face is not them.")) }
+        guard let named = person.seen.person else {
+            try await edit(person) { people throws(PhotoIndexError) in
+                let group = try Self.group(person, in: people)
+                let found = People.Anchors(Array(people.faces.values), resolving: [face.anchor]).face(at: face.anchor)
+                guard let found, group.faces.contains(found) else { throw .people(.changed) }
+                let others = people.exemplars(of: group.faces.filter { $0 != found })
+                guard !others.isEmpty else { throw .people(.invalid("A group of one face cannot lose it: ignore the face instead.")) }
+                return [.different(.faces([face.anchor]), .faces(others))]
+            }
+            try await regroup()
+            return
+        }
         try await edit(person) { people throws(PhotoIndexError) in
             // The face must still be theirs: one that left with its photo or an edit would be a correction about nothing.
             let found = People.Anchors(Array(people.faces.values), resolving: [face.anchor]).face(at: face.anchor)
             guard let found, people.facePerson[found] == person.id else { throw .people(.changed) }
             return [.reject(faces: [face.anchor], from: named)]
         }
+    }
+
+    /// Groups the index's faces again under what the record says now, through the writer, as `readFaces()` ends.
+    private func regroup() async throws(PhotoIndexError) {
+        guard let setup = config.faces else { throw .notSupported("People need a face model: set config.faces and call readFaces().") }
+        try await writer.exclusively(open: opener(.writing)) { [self] store throws(PhotoIndexError) in
+            let index = try Self.peopleIndex(store)
+            let record = try Self.record(config.people)
+            do throws(GroupingError<IndexError>) {
+                _ = try People.regroup(index: index, record: record, sources: [setup.source], grouper: { source, _ in setup.makeGrouper(source) })
+            } catch {
+                switch error {
+                case .index(let error): throw .index(error)
+                case .grouper(let error): throw .faces(error)
+                }
+            }
+        }
+        writer.noteChange()
     }
 
     /// "These are one person": `person`, someone named or a group nobody named, becomes `other`, who must be named.
