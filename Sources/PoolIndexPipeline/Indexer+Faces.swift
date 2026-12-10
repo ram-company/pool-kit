@@ -32,9 +32,11 @@ extension Indexer {
         if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
         let scope = scoped
         var scheduled = 0, paged = 0
+        defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
         let unreadable = try await runJob(
             // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
             width: max(1, width), batch: 32,
+            preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
             // Asked before each photo starts, so a pause stops within the photos in flight; the check samples the device itself.
             shouldStop: pause.map { pause in
                 {

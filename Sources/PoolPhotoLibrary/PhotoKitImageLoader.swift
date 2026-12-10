@@ -41,6 +41,10 @@ public struct PhotoKitImageLoader: ImageLoading, CurrentPhotos {
     /// `photo` at the size Photos gives it now: an edit since the last listing may have turned or cropped it.
     func current(_ photo: PhotoRecord) async -> PhotoRecord {
         guard let asset = await PhotoLibrarySource.fetched(photo.id) else { return photo }
+        return Self.sized(photo, by: asset)
+    }
+
+    static func sized(_ photo: PhotoRecord, by asset: PHAsset) -> PhotoRecord {
         var photo = photo
         photo.pixelWidth = asset.pixelWidth
         photo.pixelHeight = asset.pixelHeight
@@ -49,6 +53,10 @@ public struct PhotoKitImageLoader: ImageLoading, CurrentPhotos {
 
     public func image(for photo: PhotoRecord, request: ImageRequest) async throws(ImageFailure) -> CGImage {
         guard let asset = await PhotoLibrarySource.fetched(photo.id) else { throw .missing }
+        return try await image(for: asset, request: request)
+    }
+
+    func image(for asset: PHAsset, request: ImageRequest) async throws(ImageFailure) -> CGImage {
         let quick = request.delivery == .quick
         let options = Self.options(for: request)
         let manager = manager
@@ -81,6 +89,10 @@ public struct PhotoKitImageLoader: ImageLoading, CurrentPhotos {
     /// The image manager's encoded data of the photo: `requestImageDataAndOrientation`, edits applied.
     func imageData(for photo: PhotoRecord, allowsNetwork: Bool) async throws(ImageFailure) -> Data {
         guard let asset = await PhotoLibrarySource.fetched(photo.id) else { throw .missing }
+        return try await imageData(for: asset, allowsNetwork: allowsNetwork)
+    }
+
+    func imageData(for asset: PHAsset, allowsNetwork: Bool) async throws(ImageFailure) -> Data {
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
         options.isNetworkAccessAllowed = allowsNetwork
@@ -101,6 +113,10 @@ public struct PhotoKitImageLoader: ImageLoading, CurrentPhotos {
     /// smallest copy iCloud keeps that is at least that large.
     func resourceData(for photo: PhotoRecord, shortSide: CGFloat?, allowsNetwork: Bool) async throws(ImageFailure) -> Data {
         guard let asset = await PhotoLibrarySource.fetched(photo.id) else { throw .missing }
+        return try await resourceData(for: asset, shortSide: shortSide, allowsNetwork: allowsNetwork)
+    }
+
+    func resourceData(for asset: PHAsset, shortSide: CGFloat?, allowsNetwork: Bool) async throws(ImageFailure) -> Data {
         let own = PHAssetResource.assetResources(for: asset)
         let original = own.first { $0.type == .fullSizePhoto } ?? own.first { $0.type == .photo }
         guard let resource = shortSide.flatMap({ internals?.smallestServerCopy(of: asset, shortSide: $0) }) ?? original else {
@@ -127,6 +143,10 @@ public struct PhotoKitImageLoader: ImageLoading, CurrentPhotos {
     /// which is plenty for frames at a model's size and far smaller than the original.
     public func videoFile(for photo: PhotoRecord, allowsNetwork: Bool) async throws(ImageFailure) -> URL {
         guard let video = await PhotoLibrarySource.fetched(photo.id) else { throw .missing }
+        return try await videoFile(for: video, allowsNetwork: allowsNetwork)
+    }
+
+    func videoFile(for video: PHAsset, allowsNetwork: Bool) async throws(ImageFailure) -> URL {
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = allowsNetwork
         options.deliveryMode = allowsNetwork ? .fastFormat : .automatic

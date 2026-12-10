@@ -22,6 +22,8 @@ public struct PhotoLibrarySource: AssetSource {
     let internals: (any PhotoLibraryInternals)?
     /// What loads every picture, file and video the source reads: viewing, indexing and text reading alike.
     public let images: any ImageLoading
+    /// Bounded cache of `PHAsset` handles prefetched per page during indexing and jobs.
+    let assetCache: AssetCache<PHAsset>
 
     /// PhotoKit alone; the other initialiser also takes what the host has of undocumented interfaces.
     /// `images` loads every picture: pass `.photoKit(manager)` to share an app's own image manager.
@@ -38,6 +40,7 @@ public struct PhotoLibrarySource: AssetSource {
         self.internals = internals
         self.images = images
         self.library = library
+        assetCache = AssetCache()
     }
 
     /// What the source asks the system about the library: the person's access, and whether it can be read now.
@@ -287,6 +290,17 @@ public struct PhotoLibrarySource: AssetSource {
             case .skipped: return nil
             case .notHeld, nil: break
             }
+            if let photoKit = loader as? PhotoKitImageLoader {
+                guard let resolved = try await resolvedAsset(asset.id, timeout: .seconds(5)) else { return nil }
+                let sized = PhotoKitImageLoader.sized(asset, by: resolved)
+                let size = AssetSources.indexingTargetSize(width: sized.pixelWidth, height: sized.pixelHeight, side: side)
+                guard size.width > 0 else { return nil }
+                if let image = try? await indexingImage(for: resolved, size: size, stage: .localFull, timeout: .seconds(5), photoKit: photoKit) {
+                    return image
+                }
+                guard !Task.isCancelled else { return nil }
+                return try await indexingImage(for: resolved, size: size, stage: .localQuick, timeout: .seconds(2), photoKit: photoKit)
+            }
             if let image = try? await indexingImage(for: asset, side: side, stage: .localFull, timeout: .seconds(5)) { return image }
             guard !Task.isCancelled else { return nil }
             return try await indexingImage(for: asset, side: side, stage: .localQuick, timeout: .seconds(2))
@@ -306,21 +320,50 @@ public struct PhotoLibrarySource: AssetSource {
     @concurrent
     public func indexingImage(for asset: PhotoRecord, side: CGFloat, stage: FetchStage, timeout: Duration) async throws(LoadTimedOut) -> CGImage? {
         let loader = loader
+        if let photoKit = loader as? PhotoKitImageLoader {
+            switch try await Self.within(timeout, { [self] () async throws(ImageFailure) in
+                guard let resolved = await resolvedAsset(asset.id) else { throw .missing }
+                let sized = PhotoKitImageLoader.sized(asset, by: resolved)
+                let size = AssetSources.indexingTargetSize(width: sized.pixelWidth, height: sized.pixelHeight, side: side)
+                guard size.width > 0 else { throw .unreadable("Photos lists it with no pixels.") }
+                return try await photoKit.image(for: resolved, request: Self.indexingRequest(size: size, stage: stage))
+            }) {
+            case .success(let image): return image
+            case .failure(.missing), .failure(.timedOut): throw LoadTimedOut()
+            case .failure, nil: return nil
+            }
+        }
         switch try await Self.within(timeout, { [self] () async throws(ImageFailure) in
             let asset = await sized(asset)
             let size = AssetSources.indexingTargetSize(width: asset.pixelWidth, height: asset.pixelHeight, side: side)
             guard size.width > 0 else { throw .unreadable("Photos lists it with no pixels.") }
-            let request = switch stage {
-            case .localFull: ImageRequest(size: size)
-            case .localQuick: ImageRequest(size: size, delivery: .quick, resizesExactly: false)
-            case .iCloud: ImageRequest(size: size, allowsNetwork: true)
-            }
-            return try await loader.image(for: asset, request: request)
+            return try await loader.image(for: asset, request: Self.indexingRequest(size: size, stage: stage))
         }) {
         case .success(let image): return image
         // Gone, or not answered in time: a later pass tries again.
         case .failure(.missing), .failure(.timedOut): throw LoadTimedOut()
         case .failure, nil: return nil
+        }
+    }
+
+    private func indexingImage(
+        for asset: PHAsset, size: CGSize, stage: FetchStage, timeout: Duration, photoKit: PhotoKitImageLoader,
+    ) async throws(LoadTimedOut) -> CGImage? {
+        let request = Self.indexingRequest(size: size, stage: stage)
+        switch try await Self.within(timeout, { () async throws(ImageFailure) in
+            try await photoKit.image(for: asset, request: request)
+        }) {
+        case .success(let image): return image
+        case .failure(.missing), .failure(.timedOut): throw LoadTimedOut()
+        case .failure, nil: return nil
+        }
+    }
+
+    private static func indexingRequest(size: CGSize, stage: FetchStage) -> ImageRequest {
+        switch stage {
+        case .localFull: ImageRequest(size: size)
+        case .localQuick: ImageRequest(size: size, delivery: .quick, resizesExactly: false)
+        case .iCloud: ImageRequest(size: size, allowsNetwork: true)
         }
     }
 
@@ -330,8 +373,12 @@ public struct PhotoLibrarySource: AssetSource {
         guard asset.kind == .video, lane == .local || fetchesFromICloud else { return [] }
         let loader = loader
         let network = lane == .remote
-        switch try await Self.within(network ? .seconds(60) : .seconds(15), { () async throws(ImageFailure) in
-            try await loader.videoFile(for: asset, allowsNetwork: network)
+        switch try await Self.within(network ? .seconds(60) : .seconds(15), { [self] () async throws(ImageFailure) in
+            if let photoKit = loader as? PhotoKitImageLoader {
+                guard let resolved = await resolvedAsset(asset.id) else { throw .missing }
+                return try await photoKit.videoFile(for: resolved, allowsNetwork: network)
+            }
+            return try await loader.videoFile(for: asset, allowsNetwork: network)
         }) {
         case .success(let url):
             return await VideoSampler.frames(
@@ -345,7 +392,7 @@ public struct PhotoLibrarySource: AssetSource {
     /// Photos only: a video's original is far too large to download for one attribute.
     @concurrent
     public func creator(for id: String, network: Bool) async -> CreatorRead {
-        guard let asset = await Self.fetched(id), asset.mediaType == .image else { return .none }
+        guard let asset = await resolvedAsset(id), asset.mediaType == .image else { return .none }
         // Nothing is downloaded for an attribute this host cannot read; `readsCreators` says so first.
         guard let internals = fullAccessInternals else { return .unreadable }
         let options = PHContentEditingInputRequestOptions()
@@ -418,6 +465,14 @@ public struct PhotoLibrarySource: AssetSource {
         let answer: Result<CGImage, ImageFailure>?
         do {
             answer = try await Self.within(timeout) { [self] () async throws(ImageFailure) in
+                if let photoKit = loader as? PhotoKitImageLoader {
+                    guard let resolved = await resolvedAsset(asset.id) else { throw .missing }
+                    let sized = PhotoKitImageLoader.sized(asset, by: resolved)
+                    guard let request = Self.viewingRequest(for: sized, longSide: longSide, network: network) else {
+                        throw .unreadable("Photos lists it with no pixels.")
+                    }
+                    return try await photoKit.image(for: resolved, request: request)
+                }
                 let asset = await sized(asset)
                 guard let request = Self.viewingRequest(for: asset, longSide: longSide, network: network) else { throw .unreadable("Photos lists it with no pixels.") }
                 return try await loader.image(for: asset, request: request)
@@ -457,8 +512,33 @@ public struct PhotoLibrarySource: AssetSource {
         PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
     }
 
+    static func fetchBatch(_ ids: [String]) -> [String: PHAsset] {
+        guard !ids.isEmpty else { return [:] }
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var result = [String: PHAsset](minimumCapacity: fetched.count)
+        fetched.enumerateObjects { asset, _, _ in result[asset.localIdentifier] = asset }
+        return result
+    }
+
     static func fetched(_ id: String) async -> PHAsset? {
         await lookUp { fetch(id) } ?? nil
+    }
+
+    func resolvedAsset(_ id: String) async -> PHAsset? {
+        if let cached = assetCache.get(id) { return cached }
+        return await Self.fetched(id)
+    }
+
+    func resolvedAsset(_ id: String, timeout: Duration) async throws(LoadTimedOut) -> PHAsset? {
+        if let cached = assetCache.get(id) { return cached }
+        switch try await Self.within(timeout, { () async throws(ImageFailure) in
+            guard let asset = await Self.fetched(id) else { throw .missing }
+            return asset
+        }) {
+        case .success(let asset): return asset
+        case .failure(.missing), .failure(.timedOut): throw LoadTimedOut()
+        case .failure, nil: return nil
+        }
     }
 
     /// Lookups inside Photos at once: a stalled Photos holds at most this many threads, and a healthy one answers each almost at once.
@@ -716,5 +796,72 @@ extension PhotoLibrarySource: CountedListing {
         try requireAccess()
         let isAvailable = library.isAvailable
         return try await Self.listing { stop in Self.whileAvailable(isAvailable) { Self.records(reusing: stored, stop: stop, listed: listed) } }.get()
+    }
+}
+
+extension PhotoLibrarySource: BatchAssetLookup {
+    package func prefetchAssets(ids: [String], for kind: PrefetchKind) async {
+        guard images is PhotoKitImageLoader, !ids.isEmpty else { return }
+        if kind == .indexing, readsCopiesFromDisk { return }
+        let missing = ids.filter { assetCache.get($0) == nil }
+        guard !missing.isEmpty else { return }
+        for start in stride(from: 0, to: missing.count, by: 256) {
+            if Task.isCancelled { break }
+            let chunk = Array(missing[start..<min(start + 256, missing.count)])
+            guard case .success(let batch)? = try? await Self.within(.seconds(5), { () async throws(ImageFailure) in
+                await Self.lookUp { Self.fetchBatch(chunk) } ?? [:]
+            }) else { break }
+            assetCache.insert(batch)
+        }
+    }
+
+    package func clearPrefetchedAssets() {
+        assetCache.clear()
+    }
+}
+
+/// Bounded per-source cache of `PHAsset` handles prefetched for the current indexing or job page.
+/// Avoids repeating single-ID `PHAsset.fetchAssets` XPC round-trips through the 4-slot lookup queue.
+final class AssetCache<Handle: Sendable>: Sendable {
+    private struct State {
+        var handles: [String: Handle] = [:]
+        var updatedAt: ContinuousClock.Instant = .now
+    }
+
+    private let state = Mutex(State())
+    private let maxCount: Int
+    private let ttl: Duration
+
+    init(maxCount: Int = 2048, ttl: Duration = .seconds(60)) {
+        self.maxCount = maxCount
+        self.ttl = ttl
+    }
+
+    func get(_ id: String, now: ContinuousClock.Instant = .now) -> Handle? {
+        state.withLock { state in
+            guard now - state.updatedAt < ttl else {
+                state.handles.removeAll(keepingCapacity: false)
+                return nil
+            }
+            return state.handles[id]
+        }
+    }
+
+    func insert(_ batch: [String: Handle], now: ContinuousClock.Instant = .now) {
+        guard !batch.isEmpty else { return }
+        state.withLock { state in
+            if now - state.updatedAt >= ttl || state.handles.count + batch.count > maxCount {
+                state.handles.removeAll(keepingCapacity: true)
+            }
+            state.updatedAt = now
+            for (id, handle) in batch {
+                if state.handles.count >= maxCount { break }
+                state.handles[id] = handle
+            }
+        }
+    }
+
+    func clear() {
+        state.withLock { $0.handles.removeAll(keepingCapacity: false) }
     }
 }
