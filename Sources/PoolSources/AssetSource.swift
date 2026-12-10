@@ -80,8 +80,8 @@ public protocol AssetSource: Sendable {
     /// An image for people to look at, at most `longSide` on the long side; throws why there is none.
     func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage
 
-    /// The bytes each of `assets` takes in the source, by id: what deleting it frees. A photo the source
-    /// cannot say for now is left out; the default says nothing.
+    /// The bytes each of `assets` takes in the source's library, by id. A photo the source cannot say for now
+    /// is left out; the default says nothing.
     func byteSizes(of assets: [PhotoRecord]) async -> [String: Int]
 
     /// The same image only when this Mac has it: nothing is fetched and the answer is quick. Nil

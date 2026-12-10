@@ -29,7 +29,7 @@ import UniformTypeIdentifiers
             location: nil, kind: .photo, isScreenshot: false, isFavorite: favourite, pixelWidth: width, pixelHeight: 12, duration: .zero)
     }
 
-    @available(macOS 26, iOS 26, visionOS 26, *) private func index(_ library: any AssetSource) -> PhotoIndex {
+    @available(macOS 26, iOS 26, visionOS 26, *) private func index(_ library: any AssetSource, rate: @escaping @Sendable (CGImage) async -> Double? = { Double($0.width) }) -> PhotoIndex {
         var config = PoolConfig.testing(directory: directory)
         config.photoLibrary = library
         config.people = InMemoryPeopleStore()
@@ -39,8 +39,8 @@ import UniformTypeIdentifiers
         config.textReader = FixedTextReader(text: nil)
         config.makeScreenshotLabeler = { _ in FixedCategoryLabeler() }
         config.makePhotoLabeler = { FixedCategoryLabeler() }
-        // A wider picture rates better, so the test can tell which one won.
-        config.ratePicture = { Double($0.width) }
+        // A wider picture rates better by default, so the test can tell which one won.
+        config.ratePicture = rate
         return PhotoIndex(config: config)
     }
 
@@ -80,7 +80,18 @@ import UniformTypeIdentifiers
         // One the person no longer shares is passed over.
         library.reshare(.only(["a", "b", "c"]))
         #expect(try await photos.bestShot(in: SimilarGroup(photos: records)).id == "c")
+        // With no favourite left to load, the others are rated.
+        library.reshare(.only(["a", "b"]))
+        #expect(try await photos.bestShot(in: SimilarGroup(photos: records)).id == "b")
         library.reshare(.only([]))
         await #expect(throws: PhotoIndexError.self) { try await photos.bestShot(in: SimilarGroup(photos: records)) }
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func whenNoPictureCanBeRatedTheNewestIsTheBestShot() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let records = [record("a", source: "photos", seconds: 1, width: 90), record("b", source: "photos", seconds: 2, width: 40)]
+        let images = try Dictionary(uniqueKeysWithValues: records.map { ($0.id, try picture(width: $0.pixelWidth)) })
+        let photos = index(SharingSource(records: records, images: images)) { _ in nil }
+        #expect(try await photos.bestShot(in: SimilarGroup(photos: records)).id == "b")
     }
 }

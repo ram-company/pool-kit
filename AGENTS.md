@@ -219,7 +219,8 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     (`PhotoIndex+SimilarGroups.swift`: a query's stills read once, oldest first, through SimilarGrouping;
                                     unshared photos leave first, and the grouping runs once more when any leave during the read), clean-up
                                     (`PhotoIndex+Cleanup.swift`: `byteSizes(of:)` through each source's `byteSizes`, only shared photos;
-                                    `bestShot(in:)`, a favourite first, else Vision's aesthetics score on a 512-pixel picture), watches
+                                    `bestShot(in:)`, a favourite whose picture loads first, else Vision's aesthetics score on a 512-pixel picture
+                                    loaded unstored), watches
                                     (`PhotoIndex+Watch.swift`: registered in memory per directory, stored at the start of the next
                                     pass, every pass's new photos scored against them after it, matches handed to handlers once the
                                     writer is let go, each match claimed once per process; bars per model in `WatchBars`), interpret (a search text read by PoolSearchGrammar against the index's QueryNames,

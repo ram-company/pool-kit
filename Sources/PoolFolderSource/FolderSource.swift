@@ -255,17 +255,25 @@ public struct FolderSource: AssetSource {
         return await VideoSampler.frame(at: URL(filePath: asset.id), time: time, longSide: longSide)
     }
 
-    /// Each file's size; a file that is gone or cannot be read now is left out.
+    /// Each file's size; a file that is gone or cannot be read now is left out, and so are the files of a
+    /// folder macOS has not let this app open yet, which is asked once and not waited for one after another.
     @concurrent
     public func byteSizes(of assets: [PhotoRecord]) async -> [String: Int] {
-        var sizes = [String: Int](), answering = [URL: Bool]()
-        for asset in assets where asset.source == id {
-            // A folder macOS has not let this app open yet does not answer: its photos are left out, not waited for.
-            let folder = URL(filePath: asset.id).deletingLastPathComponent()
-            if answering[folder] == nil {
-                do throws(SourceError) { try await answer(for: asset); answering[folder] = true } catch { answering[folder] = false }
+        let mine = assets.filter { $0.source == id }
+        let folders = Dictionary(grouping: mine) { URL(filePath: $0.id).deletingLastPathComponent() }
+        let answering = await withTaskGroup(of: (URL, Bool).self) { group in
+            for (folder, photos) in folders {
+                guard let first = photos.first else { continue }
+                group.addTask {
+                    do throws(SourceError) { try await answer(for: first); return (folder, true) } catch { return (folder, false) }
+                }
             }
-            guard answering[folder] == true else { continue }
+            var answering = Set<URL>()
+            for await (folder, answers) in group where answers { answering.insert(folder) }
+            return answering
+        }
+        var sizes = [String: Int]()
+        for asset in mine where answering.contains(URL(filePath: asset.id).deletingLastPathComponent()) {
             if let size = try? URL(filePath: asset.id).resourceValues(forKeys: [.fileSizeKey]).fileSize { sizes[asset.id] = size }
         }
         return sizes
