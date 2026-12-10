@@ -25,6 +25,12 @@ public struct FolderSource: AssetSource {
     private let answerLimit: Duration
     private let probe: Probe
     private let sleep: Sleep
+    private final class VerifiedFolders: Sendable {
+        let timestamps = Mutex<[String: ContinuousClock.Instant]>([:])
+    }
+
+    /// Folders that answered on this instance recently, so reading many files from one folder probes once instead of spawning a thread per file.
+    private let answeredFolders = VerifiedFolders()
     public var id: String { AssetSources.folderIDPrefix + root.path }
 
     /// The id a folder at `path` has as a source, whether or not it is there: what `PhotoQuery.sources` holds.
@@ -336,7 +342,13 @@ public struct FolderSource: AssetSource {
     /// Waits at most `answerLimit` for the photo's folder to open, as a listing does: macOS holds a
     /// file's read as long as the folder's, and the folder's files share one wait.
     private func answer(for asset: PhotoRecord) async throws(SourceError) {
-        try await Self.answer(URL(filePath: asset.id).deletingLastPathComponent(), within: answerLimit, probe: probe, sleep: sleep)
+        let folder = URL(filePath: asset.id).deletingLastPathComponent()
+        let now = ContinuousClock.now
+        if let verified = answeredFolders.timestamps.withLock({ $0[folder.path] }), now - verified < .seconds(5) {
+            return
+        }
+        try await Self.answer(folder, within: answerLimit, probe: probe, sleep: sleep)
+        answeredFolders.timestamps.withLock { $0[folder.path] = .now }
     }
 
     // MARK: Metadata parsing
