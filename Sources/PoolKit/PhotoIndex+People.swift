@@ -6,6 +6,7 @@ public import Foundation
 @_spi(PoolCLI) import PoolLicensingURLSession
 @_spi(PoolCLI) import PoolPeople
 @_spi(PoolCLI) public import PoolSearch
+import Synchronization
 
 /// Someone in the photos: a person the app named, or a group of faces nobody has named yet.
 public struct PersonSummary: Sendable, Hashable, Identifiable {
@@ -110,25 +111,32 @@ extension PhotoIndex {
         guard query.people.isEmpty else { throw .notSupported("Reading the faces of photos chosen by person is not built yet.") }
         license.noteUse()
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
+        let started = Mutex(false)
         do throws(PhotoIndexError) {
             return try await writer.pass(for: nil, open: opener(.writing), progress: { _ in }) { [self] store, publish in
+                started.withLock { $0 = true }
                 writer.facesAre(.listingLibrary)
                 let intents = WorkIntents(directory: config.directory)
                 let intent = UnfinishedWork(kind: .faces, scope: query, started: .now)
                 intents.begin(intent)
+                let result: Result<FaceSummary, PhotoIndexError>
                 do throws(PhotoIndexError) {
                     let summary = try await readFaces(store, query: query, setup: setup, counts: counts, publish: publish)
                     intents.end(intent)
-                    return .success(summary)
+                    result = .success(summary)
                 } catch PhotoIndexError.index(.cancelled) {
-                    return .failure(.indexing(.cancelled))
+                    result = .failure(.indexing(.cancelled))
                 } catch {
-                    return .failure(Task.isCancelled ? .indexing(.cancelled) : error)
+                    result = .failure(Task.isCancelled ? .indexing(.cancelled) : error)
                 }
+                // Inside the run, which holds the writer: a later run cannot have started yet.
+                if case .failure(let error) = result { writer.facesAre(.failed(error)) }
+                return result
             }
         } catch {
-            // A run that never started fails too: another process held the index, or the caller left while it waited.
-            writer.facesAre(.failed(error))
+            // A run that could not start because another process holds the index fails too; a caller that left while
+            // waiting started nothing, and another run's status stays.
+            if !started.withLock({ $0 }), error.code != "indexing.cancelled" { writer.facesAre(.failed(error)) }
             throw error
         }
     }
