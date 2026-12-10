@@ -22,11 +22,12 @@ Sources/PoolSources                 Interface: AssetSource and its values, the p
                                     ImageMemoryPolicy
 Sources/PoolPhotoLibraryInternals   Interface: PhotoLibraryInternals, what the Apple Photos source asks of
                                     interfaces macOS does not document, on PhotoKit; PhotoLibrarySignature
-Sources/PoolFolderSource            Implementation: a folder of images and videos
+Sources/PoolFolderSource            Implementation: a folder of images and videos (each file's size, a folder that does not answer left out)
 Sources/PoolPhotoLibrary            Implementation: the Apple Photos library on PhotoKit (a photo's content type and
                                     added date from OS 26), full or the person's selection (`limited`, iOS and visionOS; changes and
                                     the internals need full access), the selected-photos picker (links PhotosUI there),
-                                    and every kind of change to it, one change block each; Photos' history of changes
+                                    and every kind of change to it, one change block each; each photo's bytes, every resource summed
+                                    (`PHAssetResource.dataSize`, OS 27 only); Photos' history of changes
                                     under full access (the saved position is the archived token after a byte for the fields its listing read);
                                     its content signature's format is the interface's, since pool-kit-spi reads it too
 Sources/PoolSourcesTesting          InMemoryAssetSource, a fake source for tests and previews; ChangeableSource, one
@@ -195,7 +196,8 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     the Mac measurements, and installMissing fetches SigLIP 2 and the photo categories head.
                                     PhotoIndex, the app-level facade over a PoolConfig: prepare (installMissing; the standard install downloads
                                     without a lock and holds IndexLock on `install.lock` only to mark the model complete
-                                    and place the head), index (one
+                                    and place the head; then the image model's first Neural Engine load, once per install,
+                                    best effort, as `modelLoad`, which every image-encoder load through `ModelBackend` moves), index (one
                                     Indexer pass over the config's photo library, then auto albums, with live IndexStatus),
                                     pictures (PhotoIndex+Pictures: `thumbnail(for:fitting:)`, the `images(for:fitting:)` stream, a face's picture
                                     (`image(of:fitting:)`: FacePoints.portrait over the photo loaded once, capped and never stored), prefetch and
@@ -206,7 +208,10 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     descriptions are not run), readFaces, people, faces(of:), name, reject and merge
                                     (PhotoIndex+People: the indexer's face job with `config.faces`, a FaceSetup of a reader and a
                                     grouper, then People.regroup, which also pays grouping a stopped run left owed; edits go
-                                    through `config.people` and are refused once what the app was shown has changed),
+                                    through `config.people` and are refused once what the app was shown has changed; a reject
+                                    from a group nobody named records the face apart from the group's other faces and groups again at once;
+                                    `faces`, the run's FaceStatus, listing, reading, grouping, done or failed, set only by the run that holds
+                                    the directory's writer),
                                     search (PoolSearchScan's Search over only the photos the source says are readable: those it
                                     no longer shares are removed from the index first, through the writer, and a source that
                                     cannot say withholds its photos; people are resolved from `config.faces`' faces and the record, and refused without it; it reads through a read-only
@@ -216,7 +221,11 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     loaded apart from a pass's and let go a minute after the last call; a photo's as the index holds it,
                                     read like `text(of:)`; an image's similarity to a few texts), similar groups
                                     (`PhotoIndex+SimilarGroups.swift`: a query's stills read once, oldest first, through SimilarGrouping;
-                                    unshared photos leave first, and the grouping runs once more when any leave during the read), watches
+                                    unshared photos leave first, and the grouping runs once more when any leave during the read), clean-up
+                                    (`PhotoIndex+Cleanup.swift`: `byteSizes(of:)` through each source's `byteSizes`, only shared photos;
+                                    `bestShot(in:)`, a favourite whose picture loads first, else Vision's aesthetics score on a 512-pixel picture
+                                    loaded unstored), setup (`PhotoIndex+Setup.swift`: `modelDownload`, `modelLoad`, `status` and `faces` read
+                                    together each time, stored nowhere; `running`), watches
                                     (`PhotoIndex+Watch.swift`: registered in memory per directory, stored at the start of the next
                                     pass, every pass's new photos scored against them after it, matches handed to handlers once the
                                     writer is let go, each match claimed once per process; bars per model in `WatchBars`), interpret (a search text read by PoolSearchGrammar against the index's QueryNames,
