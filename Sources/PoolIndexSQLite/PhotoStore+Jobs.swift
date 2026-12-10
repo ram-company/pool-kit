@@ -568,13 +568,11 @@ extension PhotoStore {
 
     public func saveEmbeddings(_ vectors: [(rowID: Int64, vector: [Float])], failures: [(rowID: Int64, reason: String)]) throws(IndexError) {
         try write { db in
+            let insertEmbedding = try db.cachedStatement(sql: "INSERT OR REPLACE INTO embedding (photoID, signature, vector) VALUES (?, ?, ?)")
             for (rowID, vector) in vectors {
-                try db.execute(
-                    sql: "INSERT OR REPLACE INTO embedding (photoID, signature, vector) VALUES (?, ?, ?)",
-                    arguments: [rowID, signature, VectorCoding.encode(vector)],
-                )
-                try Self.awaitWatches(rowID, db)
+                try insertEmbedding.execute(arguments: [rowID, signature, VectorCoding.encode(vector)])
             }
+            try Self.awaitWatches(vectors.map(\.rowID), db)
             for (rowID, reason) in failures {
                 try db.execute(
                     sql: "INSERT OR REPLACE INTO embedding_failure (photoID, signature, reason) VALUES (?, ?, ?)",

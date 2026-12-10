@@ -78,9 +78,11 @@ extension PhotoStore: WatchIndex {
         }
     }
 
-    /// Called in the commit that stores a photo's vector.
-    static func awaitWatches(_ rowID: Int64, _ db: Database) throws {
-        try db.execute(sql: "INSERT OR IGNORE INTO watch_pending (photoID) SELECT ? WHERE EXISTS (SELECT 1 FROM watch)", arguments: [rowID])
+    /// Called in the commit that stores a batch of vectors: checks once per transaction whether any watch exists.
+    static func awaitWatches(_ rowIDs: [Int64], _ db: Database) throws {
+        guard !rowIDs.isEmpty, try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM watch)") == true else { return }
+        let statement = try db.cachedStatement(sql: "INSERT OR IGNORE INTO watch_pending (photoID) VALUES (?)")
+        for rowID in rowIDs { try statement.execute(arguments: [rowID]) }
     }
 
     public func watches() throws(IndexError) -> [Watch] {
