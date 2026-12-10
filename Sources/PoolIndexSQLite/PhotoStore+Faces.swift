@@ -26,9 +26,10 @@ extension PhotoStore {
     }
 
     /// How many stills matching `query` have no face pass of `source` at `revision`. Uses SQL `COUNT(*)`
-    /// when `query` needs no Swift region check, avoiding hydrating every pending `PhotoRecord`.
+    /// when `query` needs no exact region test, avoiding hydrating every pending `PhotoRecord`.
     public func pendingFaceCount(_ query: PhotoQuery, source: String, revision: String) throws(IndexError) -> Int {
-        guard query.areas.isEmpty else {
+        // As `narrowToExactRegion`: the index's boxes only bound an area, a place's outline or a box's exact edges.
+        guard !query.hasRegion, query.resolution.placeAreas.isEmpty else {
             var count = 0
             var cursor: PendingCursor?
             while true {

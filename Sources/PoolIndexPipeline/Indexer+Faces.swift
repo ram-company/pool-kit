@@ -19,8 +19,8 @@ extension Indexer {
     }
 
     /// `readFaces(source:query:reader:width:side:)`; without `network` it reads only what is on the device. `pause` is
-    /// asked with the page's count before each page of 32, and a reason ends the run after the photos in flight, with `paused` set; `heard` hears
-    /// each photo read or given up on.
+    /// asked before each photo starts, with the photos left in its page, and a reason ends the run after the photos in
+    /// flight, with `paused` set; `heard` hears each photo read or given up on.
     public func readFaces(
         source: any AssetSource, query: PhotoQuery, reader: any FaceReading, width: Int = 32, side: CGFloat = 1200,
         network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?, heard: (@Sendable () -> Void)?,
@@ -31,31 +31,24 @@ extension Indexer {
         guard var scoped = Self.scope(query, to: source) else { return FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil) }
         if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
         let scope = scoped
-        var scheduled = 0
+        var scheduled = 0, paged = 0
         let unreadable = try await runJob(
             // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
             width: max(1, width), batch: 32,
+            // Asked before each photo starts, so a pause stops within the photos in flight; the check samples the device itself.
             shouldStop: pause.map { pause in
                 {
                     if paused != nil { return true }
-                    scheduled += 1
-                    // Checked every 32 photos scheduled so pauses stop promptly without draining the task group every 32 items.
-                    guard scheduled > 1, (scheduled - 1).isMultiple(of: 32) else { return false }
-                    if let reason = pause(32) {
-                        paused = reason
-                        return true
-                    }
-                    return false
+                    defer { scheduled += 1 }
+                    paused = pause(max(1, paged - scheduled))
+                    return paused != nil
                 }
             },
             page: { cursor throws(IndexError) in
-                scheduled = 0
                 let rows = try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256)
-                if !rows.isEmpty, let reason = pause?(rows.count) {
-                    paused = reason
-                    return ([], nil)
-                }
-                return (rows.filter { scope.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, rows.last?.cursor)
+                let items = rows.filter { scope.containsRegion($0.record) }.map { ($0.rowID, $0.record) }
+                (scheduled, paged) = (0, items.count)
+                return (items, rows.last?.cursor)
             },
             work: { (record: PhotoRecord) -> Result<[FoundFace], Failure>? in
                 defer { heard?() }
