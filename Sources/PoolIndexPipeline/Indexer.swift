@@ -700,6 +700,7 @@ extension Indexer {
 
     public func runJob<Item: Sendable, Output: Sendable, Cursor>(
         width: Int, batch: Int,
+        shouldStop: (() -> Bool)? = nil,
         page: (_ after: Cursor?) throws(IndexError) -> (items: [(rowID: Int64, item: Item)], last: Cursor?),
         work: @escaping @Sendable (Item) async -> Result<Output, Failure>?,
         save: ([(rowID: Int64, output: Output)]) throws(IndexError) -> Void,
@@ -707,15 +708,21 @@ extension Indexer {
         var unreadable = 0
         var cursor: Cursor?
         while !Task.isCancelled {
+            if shouldStop?() == true { break }
             let next = try indexed { () throws(IndexError) in try page(cursor) }
             let (items, last) = (next.items, next.last)
             guard let last else { break }
             cursor = last
             var failure: IndexingError<Failure>?
+            var stopped = false
             await withTaskGroup(of: (rowID: Int64, answer: Result<Output, Failure>?).self) { group in
                 var pending = items.makeIterator()
                 func addNext() {
-                    guard failure == nil, !Task.isCancelled, let next = pending.next() else { return }
+                    guard failure == nil, !stopped, !Task.isCancelled, let next = pending.next() else { return }
+                    if shouldStop?() == true {
+                        stopped = true
+                        return
+                    }
                     group.addTask { (next.rowID, await work(next.item)) }
                 }
                 for _ in 0..<width { addNext() }
@@ -745,6 +752,7 @@ extension Indexer {
             }
             if Task.isCancelled { throw .cancelled }
             if let failure { throw failure }
+            if stopped { break }
         }
         if Task.isCancelled { throw .cancelled }
         return unreadable

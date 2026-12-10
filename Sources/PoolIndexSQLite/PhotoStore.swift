@@ -531,6 +531,52 @@ extension String {
 
     // MARK: Embeddings
 
+    /// Walks pending rows newest first (`creationDate DESC, rowid DESC`, undated last) through the
+    /// `photo_creationDate` index with no temp B-tree sort: dated rows first, then undated rows once dated run out.
+    static func newestFirst(
+        in db: Database,
+        from join: String = "photo",
+        clauses: [String],
+        arguments: StatementArguments,
+        after cursor: PendingCursor?,
+        limit: Int,
+    ) throws -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
+        guard limit > 0 else { return [] }
+        func decode(_ row: Row) -> (rowID: Int64, record: PhotoRecord, cursor: PendingCursor) {
+            let rowID: Int64 = row["rowid"]
+            let date: Double? = row["creationDate"]
+            return (rowID, Self.record(row), PendingCursor(creationDate: date ?? -.infinity, rowID: rowID))
+        }
+        var results = [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]()
+        let inUndated = cursor.map { !$0.creationDate.isFinite } ?? false
+        if !inUndated {
+            var datedClauses = clauses
+            var datedArgs = arguments
+            datedClauses.append("photo.creationDate IS NOT NULL")
+            if let cursor {
+                datedClauses.append("(photo.creationDate, photo.rowid) < (?, ?)")
+                _ = datedArgs.append(contentsOf: [cursor.creationDate, cursor.rowID])
+            }
+            _ = datedArgs.append(contentsOf: [limit])
+            let sql = "SELECT photo.* FROM \(join) WHERE \(datedClauses.joined(separator: " AND ")) ORDER BY photo.creationDate DESC, photo.rowid DESC LIMIT ?"
+            results = try Row.fetchAll(db, sql: sql, arguments: datedArgs).map(decode)
+        }
+        let remaining = limit - results.count
+        if remaining > 0 {
+            var undatedClauses = clauses
+            var undatedArgs = arguments
+            undatedClauses.append("photo.creationDate IS NULL")
+            if let cursor, inUndated {
+                undatedClauses.append("photo.rowid < ?")
+                _ = undatedArgs.append(contentsOf: [cursor.rowID])
+            }
+            _ = undatedArgs.append(contentsOf: [remaining])
+            let sql = "SELECT photo.* FROM \(join) WHERE \(undatedClauses.joined(separator: " AND ")) ORDER BY photo.rowid DESC LIMIT ?"
+            results += try Row.fetchAll(db, sql: sql, arguments: undatedArgs).map(decode)
+        }
+        return results
+    }
+
     /// Photos of `sources` (every source when nil) without a vector for the current model, newest first, after `cursor`. Walking the
     /// cursor visits each pending photo once per pass, so a photo whose image is not on the Mac yet
     /// stays pending for the next pass instead of being retried in a loop.
@@ -539,22 +585,18 @@ extension String {
         after cursor: PendingCursor?,
         limit: Int,
     ) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
-        let start = cursor ?? PendingCursor(creationDate: .greatestFiniteMagnitude, rowID: .max)
         let sourceList = try Self.sourceList(sources)
+        let signature = signature
+        let join = "photo LEFT JOIN embedding ON embedding.photoID = photo.rowid AND embedding.signature = ?"
+        // `+photo.source` keeps SQLite on `photo_creationDate` instead of scanning `photo_source` and sorting.
+        let clauses = [
+            "embedding.photoID IS NULL",
+            "NOT EXISTS (SELECT 1 FROM embedding_failure WHERE photoID = photo.rowid AND signature IN ('', ?))",
+            "(? IS NULL OR +photo.source IN (SELECT value FROM json_each(?)))",
+        ]
+        let arguments: StatementArguments = [signature, signature, sourceList, sourceList]
         return try read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT photo.*, COALESCE(photo.creationDate, -1) AS sortKey FROM photo
-                LEFT JOIN embedding ON embedding.photoID = photo.rowid AND embedding.signature = ?
-                WHERE embedding.photoID IS NULL
-                  AND NOT EXISTS (SELECT 1 FROM embedding_failure WHERE photoID = photo.rowid AND signature IN ('', ?))
-                  AND (? IS NULL OR photo.source IN (SELECT value FROM json_each(?)))
-                  AND (COALESCE(photo.creationDate, -1), photo.rowid) < (?, ?)
-                ORDER BY COALESCE(photo.creationDate, -1) DESC, photo.rowid DESC
-                LIMIT ?
-                """, arguments: [signature, signature, sourceList, sourceList, start.creationDate, start.rowID, limit]).map { row in
-                    // The raw stored key: a round trip through Date is not exact and could revisit the row.
-                    (row["rowid"], Self.record(row), PendingCursor(creationDate: row["sortKey"], rowID: row["rowid"]))
-                }
+            try Self.newestFirst(in: db, from: join, clauses: clauses, arguments: arguments, after: cursor, limit: limit)
         }
     }
 
@@ -566,25 +608,13 @@ extension String {
         after cursor: PendingCursor?,
         limit: Int,
     ) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
-        let start = cursor ?? PendingCursor(creationDate: .greatestFiniteMagnitude, rowID: .max)
         let sourceList = try Self.sourceList(sources)
-        var (clauses, arguments) = Self.filters(for: query)
-        clauses += [
-            "photo.kind = 'video'", "photo.framesIndexed = 0", "(? IS NULL OR photo.source IN (SELECT value FROM json_each(?)))",
-            "(COALESCE(photo.creationDate, -1), photo.rowid) < (?, ?)",
-        ]
-        _ = arguments.append(contentsOf: [sourceList, sourceList, start.creationDate, start.rowID, limit])
-        let sql = """
-            SELECT photo.*, COALESCE(photo.creationDate, -1) AS sortKey FROM photo
-            WHERE \(clauses.joined(separator: " AND "))
-            ORDER BY COALESCE(photo.creationDate, -1) DESC, photo.rowid DESC
-            LIMIT ?
-            """
+        var (clauses, arguments) = Self.filters(for: query, preferDateOrder: true)
+        clauses += ["photo.kind = 'video'", "photo.framesIndexed = 0", "(? IS NULL OR +photo.source IN (SELECT value FROM json_each(?)))"]
+        _ = arguments.append(contentsOf: [sourceList, sourceList])
         let statementArguments = arguments
         return try read { db in
-            try Row.fetchAll(db, sql: sql, arguments: statementArguments).map { row in
-                (row["rowid"], Self.record(row), PendingCursor(creationDate: row["sortKey"], rowID: row["rowid"]))
-            }
+            try Self.newestFirst(in: db, clauses: clauses, arguments: statementArguments, after: cursor, limit: limit)
         }
     }
 
@@ -640,7 +670,7 @@ extension String {
 
     /// The SQL side of a query's filters: dates, kinds, sources, flags and R*Tree boxes. Exact
     /// circle and polygon tests happen in Swift on what this returns.
-    static func filters(for query: PhotoQuery) -> (clauses: [String], arguments: StatementArguments) {
+    static func filters(for query: PhotoQuery, preferDateOrder: Bool = false) -> (clauses: [String], arguments: StatementArguments) {
         var clauses = [String](), arguments = StatementArguments()
         if let from = query.from {
             clauses.append("photo.creationDate >= ?")
@@ -665,7 +695,8 @@ extension String {
             clauses.append("(" + kindClauses.joined(separator: " OR ") + ")")
         }
         if !query.sources.isEmpty {
-            clauses.append("photo.source IN (\(databaseQuestionMarks(count: query.sources.count)))")
+            let column = preferDateOrder ? "+photo.source" : "photo.source"
+            clauses.append("\(column) IN (\(databaseQuestionMarks(count: query.sources.count)))")
             _ = arguments.append(contentsOf: StatementArguments(query.sources.sorted()))
         }
         if query.excludeScreenshots { clauses.append("photo.isScreenshot = 0") }

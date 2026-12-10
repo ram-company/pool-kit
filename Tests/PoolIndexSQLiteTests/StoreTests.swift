@@ -33,6 +33,27 @@ import Testing
         #expect(order[2...3].allSatisfy { $0.hasPrefix("twin") })
     }
 
+    /// Pre-1970 negative timestamps stay ahead of undated photos, and `pendingFaceCount` matches paged reads.
+    @Test func pendingPagesOrderPre1970AheadOfUndatedAndCountMatches() throws {
+        let records = [
+            record("recent", date: Date(timeIntervalSince1970: 100)),
+            record("pre1970", date: Date(timeIntervalSince1970: -500)),
+            record("undated-a", date: nil),
+            record("undated-b", date: nil),
+        ]
+        _ = try store.sync(records, source: "a")
+        var embOrder = [String](), cursor: PendingCursor?
+        while true {
+            let page = try store.pendingEmbeddings(from: ["a"], after: cursor, limit: 2)
+            guard let last = page.last else { break }
+            embOrder += page.map(\.record.id)
+            cursor = last.cursor
+        }
+        #expect(embOrder.prefix(2) == ["recent", "pre1970"])
+        #expect(Set(embOrder.dropFirst(2)) == ["undated-a", "undated-b"])
+        #expect(try store.pendingFaceCount(PhotoQuery(), source: "model", revision: "1") == 4)
+    }
+
     @Test func aPathAnotherSourceHoldsIsSkippedNotFatal() throws {
         _ = try store.sync([record("/p/1.jpg"), record("/p/t/2.jpg")], source: "folder:/p")
         let nested = try store.sync([record("/p/t/2.jpg", source: "folder:/p/t")], source: "folder:/p/t")

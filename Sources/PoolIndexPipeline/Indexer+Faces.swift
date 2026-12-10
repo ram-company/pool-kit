@@ -31,12 +31,26 @@ extension Indexer {
         guard var scoped = Self.scope(query, to: source) else { return FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil) }
         if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
         let scope = scoped
+        var scheduled = 0
         let unreadable = try await runJob(
             // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
             width: max(1, width), batch: 32,
+            shouldStop: pause.map { pause in
+                {
+                    if paused != nil { return true }
+                    scheduled += 1
+                    // Checked every 32 photos scheduled so pauses stop promptly without draining the task group every 32 items.
+                    guard scheduled > 1, (scheduled - 1).isMultiple(of: 32) else { return false }
+                    if let reason = pause(32) {
+                        paused = reason
+                        return true
+                    }
+                    return false
+                }
+            },
             page: { cursor throws(IndexError) in
-                // Smaller pages under a power check: a pause stops within the photos of one.
-                let rows = try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: pause == nil ? 256 : 32)
+                scheduled = 0
+                let rows = try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256)
                 if !rows.isEmpty, let reason = pause?(rows.count) {
                     paused = reason
                     return ([], nil)
