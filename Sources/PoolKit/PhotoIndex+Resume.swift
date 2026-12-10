@@ -201,8 +201,7 @@ enum Resumption {
         let maintained = index.keepsCurrent && scheduler?.bundleIdentifier.flatMap { Maintenance.existing(identifier: Maintenance.identifier(bundle: $0)) } != nil
         // With keepsCurrent on, the activation pass reads text and faces; this owns only the pass.
         let owned = { index.unfinished.filter { !maintained || $0.kind == .index }.count }
-        // Faces over the whole library are a pass's to read, on its power and network rules.
-        let owesPass = index.unfinished.contains { $0.kind == .index || (!maintained && index.readsInPass($0)) }
+        let owesPass = index.unfinished.contains { $0.kind == .index }
         let ownedBefore = owned()
         guard ownedBefore > 0 else { return .done }
         let before = await index.storedProgress()

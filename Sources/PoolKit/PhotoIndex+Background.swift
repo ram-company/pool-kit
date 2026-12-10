@@ -64,8 +64,8 @@ extension PhotoIndex {
 
     /// Goes on with the text and face reading calls left unfinished, over the photos each named. A wake
     /// reads text only from what is on the device, never fetching from iCloud, and never reads faces;
-    /// without `config.faces` nothing can read them, so their entry is dropped, and faces over the whole library are
-    /// left to the pass, which reads them. Returns false when a call
+    /// without `config.faces` nothing can read them, so their entry is dropped. Faces wait for their model, and the power
+    /// setting holds them as it holds a pass. Returns false when a call
     /// was stopped, and then starts none after it.
     @discardableResult
     func resumeUnfinished(time: BackgroundTime) async -> Bool {
@@ -83,19 +83,14 @@ extension PhotoIndex {
             WorkIntents(directory: config.directory).end(faces)
             return true
         }
-        // The pass that ran before this reads them, and the pause and the network rules a call would skip apply there.
-        guard !readsInPass(faces) else { return true }
+        // Not before the model is there; PoolKit's run follows the power setting as a pass does.
+        guard config.faces?.isInstalled() == true else { return true }
         do throws(PhotoIndexError) {
-            _ = try await readFaces(in: faces.scope ?? PhotoQuery())
+            _ = try await readFaces(in: faces.scope ?? PhotoQuery(), counts: nil, origin: .poolKit)
         } catch {
             return !error.stopped
         }
         return true
-    }
-
-    /// Whether a pass reads the faces `work` owes, rather than a face call.
-    func readsInPass(_ work: UnfinishedWork) -> Bool {
-        work.kind == .faces && work.coversLibrary && passFaces != nil
     }
 
     func maintenance() throws(PhotoIndexError) -> Maintenance {

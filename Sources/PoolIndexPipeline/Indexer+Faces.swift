@@ -19,7 +19,7 @@ extension Indexer {
     }
 
     /// `readFaces(source:query:reader:width:side:)`; without `network` it reads only what is on the device. `pause` is
-    /// asked before each page, and a reason ends the run after the photos in flight, with `paused` set; `heard` hears
+    /// asked with the page's count before each page of 32, and a reason ends the run after the photos in flight, with `paused` set; `heard` hears
     /// each photo read or given up on.
     public func readFaces(
         source: any AssetSource, query: PhotoQuery, reader: any FaceReading, width: Int = 32, side: CGFloat = 1200,
@@ -35,7 +35,8 @@ extension Indexer {
             // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
             width: max(1, width), batch: 32,
             page: { cursor throws(IndexError) in
-                let rows = try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256)
+                // Smaller pages under a power check: a pause stops within the photos of one.
+                let rows = try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: pause == nil ? 256 : 32)
                 if !rows.isEmpty, let reason = pause?(rows.count) {
                     paused = reason
                     return ([], nil)

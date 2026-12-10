@@ -103,8 +103,12 @@ extension PhotoIndex {
     }
     #endif
 
-    /// The face job in its own run of the writer; `counts` hears the photos read and those unread when it began.
-    func readFaces(in query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?) async throws(PhotoIndexError) -> FaceSummary {
+    /// The face job in its own run of the writer; `counts` hears the photos read and those unread when it began. Started by
+    /// PoolKit (`origin`), it follows the power setting, and `network` off reads only what is on the device; its entry
+    /// stays while it is paused or left photos only in iCloud unread.
+    func readFaces(
+        in query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, origin: PowerConditions.Origin = .app, network: Bool = true,
+    ) async throws(PhotoIndexError) -> FaceSummary {
         guard let setup = config.faces else { throw .notSupported("Reading faces needs a face model: set config.faces.") }
         // A refused query must not replace the unfinished pass it would have saved over.
         do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
@@ -121,8 +125,9 @@ extension PhotoIndex {
                 intents.begin(intent)
                 let result: Result<FaceSummary, PhotoIndexError>
                 do throws(PhotoIndexError) {
-                    let summary = try await readFaces(store, query: query, setup: setup, counts: counts, publish: publish)
-                    intents.end(intent)
+                    let pause = origin == .app ? nil : config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
+                    let summary = try await readFaces(store, query: query, setup: setup, counts: counts, network: network, pause: pause, publish: publish)
+                    if summary.paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
                     result = .success(summary)
                 } catch PhotoIndexError.index(.cancelled) {
                     result = .failure(.indexing(.cancelled))
@@ -143,7 +148,7 @@ extension PhotoIndex {
 
     private func readFaces(
         _ store: OpenedIndex, query: PhotoQuery, setup: FaceSetup, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?,
-        publish: @escaping IndexWriter.Publish,
+        network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?, publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> FaceSummary {
         if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
         var reading: (indexer: Indexer<PhotoIndexError>, scope: PhotoQuery)?
@@ -170,16 +175,18 @@ extension PhotoIndex {
             }
             reading = (indexer, scope)
         }
-        return try await faceStage(store, reading: reading, setup: setup, counts: counts, publish: publish)
+        return try await faceStage(store, reading: reading, setup: setup, counts: counts, network: network, pause: pause, publish: publish)
     }
 
     /// Reads the faces of the photos `reading` scopes, then groups every face into people, inside a writer run that
     /// listed the library already; `faces` follows each step. Without `reading` it only groups, paying grouping a stopped run left owed.
-    /// The reader loads only when a photo is unread. A run `pause` stops leaves the grouping to the run that reads the rest.
+    /// The reader loads only when a photo is unread; a model replaced while the app runs is read from its next launch. A
+    /// run `pause` stops leaves the grouping to the run that reads the rest.
     func faceStage(
         _ store: OpenedIndex, reading: (indexer: Indexer<PhotoIndexError>, scope: PhotoQuery)?, setup: FaceSetup,
         counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool = true,
-        pause: (@Sendable (_ remaining: Int) -> IndexPause?)? = nil, publish: @escaping IndexWriter.Publish,
+        pause: (@Sendable (_ remaining: Int) -> IndexPause?)? = nil, unloadable: (@Sendable (FaceModelError) -> Void)? = nil,
+        publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> FaceSummary {
         let index = try Self.peopleIndex(store)
         var summary = FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil)
@@ -195,7 +202,15 @@ extension PhotoIndex {
             model = known.map { (setup.source, $0) }
             if known == nil || unread > 0 {
                 let reader: any FaceReading
-                do throws(FaceModelError) { reader = try setup.makeReader() } catch { throw .faces(error) }
+                do throws(FaceModelError) {
+                    reader = try setup.makeReader()
+                } catch {
+                    guard let unloadable else { throw .faces(error) }
+                    // Neither read nor grouped: the faces wait for a run whose model loads.
+                    unloadable(error)
+                    writer.facesAre(.failed(.faces(error)))
+                    return summary
+                }
                 faceRevisions.withLock { $0[reader.source] = reader.revision }
                 model = (reader.source, reader.revision)
                 do throws(IndexError) {
@@ -252,19 +267,23 @@ extension PhotoIndex {
     ) async throws(PhotoIndexError) -> FaceSummary {
         writer.facesAre(.reading(read: 0, of: unread, faces: 0))
         publish(.readingFaces(read: 0, faces: 0))
+        let done = Mutex(0)
         let report = { @Sendable [writer] (status: IndexStatus) in
             publish(status)
             if case .readingFaces(let read, let faces) = status {
+                done.withLock { $0 = read }
                 counts?(read, unread)
                 writer.facesAre(.reading(read: read, of: unread, faces: faces))
             }
         }
         // A photo at reading size is far larger than at the model's: no more in flight than a pass loads at once.
         let width = config.indexOptions.localWorkers
+        // The power setting weighs the photos this job has left, as a pass's check weighs its own.
+        let left = pause.map { pause in { @Sendable (_: Int) in pause(max(0, unread - done.withLock { $0 })) } }
         let result = await following(indexer, publish: report) { [writer] () async -> Result<FaceSummary, PhotoIndexError> in
             do throws(IndexingError<PhotoIndexError>) {
                 return .success(try await indexer.readFaces(
-                    source: source, query: scope, reader: reader, width: width, network: network, pause: pause, heard: { writer.heardWork() }))
+                    source: source, query: scope, reader: reader, width: width, network: network, pause: left, heard: { writer.heardWork() }))
             } catch {
                 return .failure(PhotoIndexError(error))
             }
@@ -301,8 +320,15 @@ extension PhotoIndex {
             do throws(IndexError) { scope = try store.settled(PhotoQuery()) } catch { throw .index(error) }
             let revision = config.photoLibrary?.changeRevision
             let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
+            // A model that cannot load yet (not downloaded, an adapter's own install) leaves the faces owed, not the pass failed.
+            let unloadable = Mutex(false)
             let summary = try await faceStage(
-                store, reading: (try indexer(on: store), scope), setup: setup, counts: nil, network: network, pause: pause, publish: publish)
+                store, reading: (try indexer(on: store), scope), setup: setup, counts: nil, network: network, pause: pause,
+                unloadable: { _ in unloadable.withLock { $0 = true } }, publish: publish)
+            if unloadable.withLock({ $0 }) {
+                IndexingSignposts.facesOwed()
+                return nil
+            }
             // The person may have stopped sharing photos while their faces were read.
             if config.photoLibrary?.changeRevision != revision, case .withheld(let reason) = try await keepReadable(reading: store, writing: store) {
                 throw .source(reason)

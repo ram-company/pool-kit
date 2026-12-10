@@ -181,8 +181,8 @@ public final class PhotoIndex: Sendable, Observable {
     /// their auto albums; `status` follows it. With `config.faces` set it then reads the faces of every still, newest
     /// first, and groups them into people in the same run, as `faces` reports; a background wake never does. The power
     /// setting pauses that reading as it does the embedding, with `paused` set and the grouping left for later. While
-    /// the face model is not installed (`FaceSetup.isInstalled`) the faces stay owed in `unfinished` and the pass ends
-    /// well; any other face failure fails the call, with every vector already saved. Asked while a pass of the same
+    /// the face model is not installed (`FaceSetup.isInstalled`) or cannot load, the faces stay owed in `unfinished`, `faces`
+    /// says why, and the pass ends well; any other face failure fails the call, with every vector already saved. Asked while a pass of the same
     /// directory runs in this process, it joins the pass that starts after that one, which every caller
     /// asking meanwhile shares, so a change the caller saw is never missed; while another process
     /// indexes the directory it throws `IndexError.indexerRunning`. Cancel the task to leave: the call

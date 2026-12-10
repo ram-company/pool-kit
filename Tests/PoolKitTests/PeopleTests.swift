@@ -155,13 +155,14 @@ import Testing
         #expect(try await index.people().count == 2)
     }
 
-    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFaceReaderThatFailsFailsThePassWithItsVectorsSaved() async throws {
+    /// An adapter whose model cannot load yet says so in `faces`; the pass ends well and the faces stay owed.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFaceModelThatCannotLoadLeavesTheFacesOwed() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         var config = try config()
         config.faces?.makeReader = { () throws(FaceModelError) -> any FaceReading in throw .unreadable("gone") }
         config.resumesUnfinishedWork = false
         let index = PhotoIndex(config: config)
-        await #expect(throws: PhotoIndexError.self) { try await index.index() }
+        #expect(try await index.index().paused == nil)
         guard case .failed(let error) = index.faces else { Issue.record("faces \(index.faces)"); return }
         #expect(error.code == "faces.unreadable")
         #expect(try await index.progress().embedded == 16)
@@ -190,9 +191,10 @@ import Testing
         #expect(summary.embedded == 16 && summary.paused == .byApp)
         guard case .paused(.byApp, read: 0, of: 16) = index.faces else { Issue.record("faces \(index.faces)"); return }
         #expect(index.unfinished.contains { $0.kind == .faces })
-        // Going on with the work left reads no faces outside a pass, which would skip the power setting.
+        // Going on with the work left follows the power setting too.
         #expect(await index.resumeUnfinished(time: .wrapUp))
         guard case .paused = index.faces else { Issue.record("faces \(index.faces)"); return }
+        #expect(index.unfinished.contains { $0.kind == .faces })
     }
 
     /// A pass that finds every photo's faces read does not load the face model again.
