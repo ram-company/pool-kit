@@ -198,7 +198,10 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     without a lock and holds IndexLock on `install.lock` only to mark the model complete
                                     and place the head; then the image model's first Neural Engine load, once per install,
                                     best effort, as `modelLoad`, which every image-encoder load through `ModelBackend` moves), index (one
-                                    Indexer pass over the config's photo library, then auto albums, with live IndexStatus),
+                                    Indexer pass over the config's photo library, then auto albums, with live IndexStatus;
+                                    with `config.faces`, then the face stage of `readFaces` in the same writer run, never in a
+                                    wake, on the pass's network and power rules, its `.faces` entry written before the pass ends
+                                    its own and left owed while the face model is not installed or cannot load),
                                     pictures (PhotoIndex+Pictures: `thumbnail(for:fitting:)`, the `images(for:fitting:)` stream, a face's picture
                                     (`image(of:fitting:)`: FacePoints.portrait over the photo loaded once, capped and never stored), prefetch and
                                     `memoryPolicy` over `PoolConfig.thumbnails`, by default PoolThumbnailsFile in the directory's
