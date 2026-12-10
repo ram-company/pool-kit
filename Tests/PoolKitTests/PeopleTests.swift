@@ -93,6 +93,38 @@ import Testing
         #expect(try await index.readFaces().read == 0)
     }
 
+    /// Each step of a face run has a value an app can show, grouping included, which said nothing before.
+    @MainActor @Test @available(macOS 26, iOS 26, visionOS 26, *) func facesSaysEachStepOfARunAndEndsWithItsSummary() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        #expect(index.faces == .notStarted)
+        let heard = Mutex<[FaceStatus]>([])
+        // Told on the main thread, so registering again in the handler follows every change.
+        @Sendable func follow() {
+            let status = withObservationTracking { index.faces } onChange: { follow() }
+            heard.withLock { $0.append(status) }
+        }
+        follow()
+        let summary = try await index.readFaces()
+        await mainThreadCaughtUp()
+        let steps = heard.withLock { $0 }
+        #expect(steps.contains(.listingLibrary) && steps.contains(.grouping))
+        #expect(steps.contains { if case .reading(_, 16, _) = $0 { true } else { false } })
+        #expect(index.faces == .done(summary) && steps.last == .done(summary))
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFaceRunThatFailsSaysSo() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var broken = try config()
+        broken.faces = FaceSetup(source: "made-up", makeReader: { () throws(FaceModelError) -> any FaceReading in throw .unreadable("gone") }) { _ in
+            PoolFaceGrouper(options: FaceGrouping.Options(link: 0.85, minimumNeighbours: 3, accept: 0.6, merge: 0.85))
+        }
+        let index = PhotoIndex(config: broken)
+        await #expect(throws: PhotoIndexError.self) { try await index.readFaces() }
+        guard case .failed(let error) = index.faces else { Issue.record("faces \(index.faces)"); return }
+        #expect(error.code == "faces.unreadable")
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aGroupNobodyNamedIsSearchedByItsIdUntilItIsNamed() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let index = PhotoIndex(config: try config())

@@ -92,6 +92,10 @@ public final class PhotoIndex: Sendable, Observable {
     /// `PhotoIndex` ran it.
     public var modelDownload: ModelDownload { installation.download }
 
+    /// Where finding faces and grouping them into people stands for the config's directory: the last face run in this
+    /// process, from any `PhotoIndex` of the directory. Each stage has a value of its own; this one is the faces'.
+    public var faces: FaceStatus { writer.faces }
+
     /// Installs what the config's search model and photo labeler need that is missing into the config's
     /// `modelDirectory`, through the config's downloader; `modelDownload` follows it. Calling it again, or from
     /// another app given the same model directory, fetches nothing that is there. A config without `installMissing`

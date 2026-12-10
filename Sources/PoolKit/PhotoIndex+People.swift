@@ -114,15 +114,18 @@ extension PhotoIndex {
             let intents = WorkIntents(directory: config.directory)
             let intent = UnfinishedWork(kind: .faces, scope: query, started: .now)
             intents.begin(intent)
+            let result: Result<FaceSummary, PhotoIndexError>
             do throws(PhotoIndexError) {
                 let summary = try await readFaces(store, query: query, setup: setup, counts: counts, publish: publish)
                 intents.end(intent)
-                return .success(summary)
+                result = .success(summary)
             } catch PhotoIndexError.index(.cancelled) {
-                return .failure(.indexing(.cancelled))
+                result = .failure(.indexing(.cancelled))
             } catch {
-                return .failure(Task.isCancelled ? .indexing(.cancelled) : error)
+                result = .failure(Task.isCancelled ? .indexing(.cancelled) : error)
             }
+            if case .failure(let error) = result { writer.facesAre(.failed(error)) }
+            return result
         }
     }
 
@@ -131,12 +134,11 @@ extension PhotoIndex {
         publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> FaceSummary {
         if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
-        let index = try Self.peopleIndex(store)
-        var summary = FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil)
-        var model: (source: String, revision: String)?
+        var reading: (indexer: Indexer<PhotoIndexError>, scope: PhotoQuery)?
         if let source = config.photoLibrary {
             do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
             let indexer = try indexer(on: store)
+            writer.facesAre(.listingLibrary)
             // The library's photos first, without their vectors: an app that only reads faces never downloads or loads the search model.
             var listing = config.indexOptions
             listing.embeds = false
@@ -154,15 +156,34 @@ extension PhotoIndex {
             guard scope.sources.isEmpty || scope.sources.contains(source.id) else {
                 throw .notSupported("Reading the faces of a source other than the config's photo library is not built yet.")
             }
+            reading = (indexer, scope)
+        }
+        return try await faceStage(store, reading: reading, setup: setup, counts: counts, publish: publish)
+    }
+
+    /// Reads the faces of the photos `reading` scopes, then groups every face into people, inside a writer run that
+    /// listed the library already; `faces` follows each step. Without `reading` it only groups, paying grouping a stopped run left owed.
+    func faceStage(
+        _ store: OpenedIndex, reading: (indexer: Indexer<PhotoIndexError>, scope: PhotoQuery)?, setup: FaceSetup,
+        counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, publish: @escaping IndexWriter.Publish,
+    ) async throws(PhotoIndexError) -> FaceSummary {
+        let index = try Self.peopleIndex(store)
+        var summary = FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil)
+        var model: (source: String, revision: String)?
+        if let source = config.photoLibrary, let (indexer, scope) = reading {
             let reader: any FaceReading
             do throws(FaceModelError) { reader = try setup.makeReader() } catch { throw .faces(error) }
             model = (reader.source, reader.revision)
             let unread: Int
-            do throws(IndexError) { unread = counts == nil ? 0 : try Self.unreadFaces(in: scope, of: source, reader: reader, store) } catch { throw .index(error) }
+            do throws(IndexError) { unread = try Self.unreadFaces(in: scope, of: source, reader: reader, store) } catch { throw .index(error) }
+            writer.facesAre(.reading(read: 0, of: unread, faces: 0))
             publish(.readingFaces(read: 0, faces: 0))
-            let report = { @Sendable (status: IndexStatus) in
+            let report = { @Sendable [writer] (status: IndexStatus) in
                 publish(status)
-                if case .readingFaces(let read, _) = status { counts?(read, unread) }
+                if case .readingFaces(let read, let faces) = status {
+                    counts?(read, unread)
+                    writer.facesAre(.reading(read: read, of: unread, faces: faces))
+                }
             }
             // A photo at reading size is far larger than at the model's: no more in flight than a pass loads at once.
             let width = config.indexOptions.localWorkers
@@ -175,6 +196,7 @@ extension PhotoIndex {
             }
             summary = try result.get()
         }
+        writer.facesAre(.grouping)
         let record = try Self.record(config.people)
         do throws(GroupingError<IndexError>) {
             summary.groups = try People.regroup(
@@ -194,6 +216,7 @@ extension PhotoIndex {
             throw Task.isCancelled ? .indexing(.cancelled) : .index(error)
         }
         try saveQueuedReads(in: store)
+        writer.facesAre(.done(summary))
         return summary
     }
 

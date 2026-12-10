@@ -48,6 +48,23 @@ final class IndexWriter: Sendable, Observable {
     let directory: URL
     private let state = Mutex(State())
     private let changes = MainThreadChanges(\IndexWriter.status)
+    private let faceChanges = MainThreadChanges(\IndexWriter.faces)
+    private let faceState = Mutex(FaceStatus.notStarted)
+
+    /// Where the last face run of the directory in this process stands.
+    var faces: FaceStatus {
+        faceChanges.access(self)
+        return faceState.withLock { $0 }
+    }
+
+    /// Set only by the face run that holds the writer, so its steps arrive in order.
+    func facesAre(_ status: FaceStatus) {
+        let changed = faceState.withLock { faces in
+            defer { faces = status }
+            return faces != status
+        }
+        if changed { faceChanges.changed(self) }
+    }
     /// Where every writer asks for time to finish when the app leaves the foreground; the last `PhotoIndex` made sets it.
     private let scheduler = Mutex<(any BackgroundScheduler)?>(nil)
 
