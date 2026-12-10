@@ -26,6 +26,11 @@ public struct UnfinishedWork: Sendable, Hashable, Codable {
     }
 }
 
+extension UnfinishedWork {
+    /// Whether it covers the whole library.
+    var coversLibrary: Bool { (scope ?? PhotoQuery()) == PhotoQuery() }
+}
+
 /// The unfinished work of one index directory, one entry per kind. Each job keeps its own small file beside the
 /// index, `unfinished-<kind>-<start>.json`, written before the job starts and removed once it ends well, so one that
 /// stays says the job was cut short. A job only writes and removes its own file, so no two processes ever write

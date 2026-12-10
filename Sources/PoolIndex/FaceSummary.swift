@@ -15,7 +15,11 @@ public struct FaceSummary: Sendable, Hashable, Codable {
     /// Why the power setting stopped the run before every photo was read, or nil; the next run reads the rest.
     public var paused: IndexPause?
 
-    public init(read: Int, faces: Int, unreadable: Int, duration: Duration, source: String?, groups: Int? = nil, paused: IndexPause? = nil) {
+    public init(read: Int, faces: Int, unreadable: Int, duration: Duration, source: String?, groups: Int? = nil) {
+        self.init(read: read, faces: faces, unreadable: unreadable, duration: duration, source: source, groups: groups, paused: nil)
+    }
+
+    public init(read: Int, faces: Int, unreadable: Int, duration: Duration, source: String?, groups: Int?, paused: IndexPause?) {
         self.read = read
         self.faces = faces
         self.unreadable = unreadable

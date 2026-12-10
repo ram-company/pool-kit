@@ -47,6 +47,8 @@ public final class PhotoIndex: Sendable, Observable {
     let pictures: Pictures
     /// The image encoder of `embedding(of:)`, apart from a pass's.
     let embeddings = EncoderLease()
+    /// Each face model's revision, by source, once a reader of it was loaded: a later run counts what is unread without loading it.
+    let faceRevisions = Mutex<[String: String]>([:])
 
     public convenience init(config: PoolConfig) {
         self.init(
@@ -177,7 +179,8 @@ public final class PhotoIndex: Sendable, Observable {
 
     /// Runs one pass over the config's photo library with the config's options, then puts photos into
     /// their auto albums; `status` follows it. With `config.faces` set it then reads the faces of every still, newest
-    /// first, and groups them into people in the same run, as `faces` reports; a background wake never does. While
+    /// first, and groups them into people in the same run, as `faces` reports; a background wake never does. The power
+    /// setting pauses that reading as it does the embedding, with `paused` set and the grouping left for later. While
     /// the face model is not installed (`FaceSetup.isInstalled`) the faces stay owed in `unfinished` and the pass ends
     /// well; any other face failure fails the call, with every vector already saved. Asked while a pass of the same
     /// directory runs in this process, it joins the pass that starts after that one, which every caller
@@ -263,11 +266,13 @@ public final class PhotoIndex: Sendable, Observable {
                     options.loadsModelWhileListing = false
                     summary = summary.followed(by: try await onePass(store, options: options, origin: origin, publish: publish))
                 }
+                // Faces once the photos are embedded, in the same run: never in a wake, and only from the device when the pass is.
+                let faces = summary.paused == nil && origin != .backgroundWake && options.job.isStills ? passFaces : nil
+                let owedFaces = faces.flatMap { _ in owedFacesInPass(intents) }
                 if summary.paused == nil, !skipsICloud || summary.unavailable == 0 { owned.forEach(intents.end) }
                 if let pause = summary.paused { IndexingSignposts.paused(pause, left: summary.progress.remaining) }
-                // Faces once the photos are embedded, in the same run: never in a wake, and only from the device when the pass is.
-                if summary.paused == nil, origin != .backgroundWake, case .stills = options.job, let setup = config.faces, config.photoLibrary != nil {
-                    try await facesInPass(store, setup: setup, network: !skipsICloud, origin: origin, publish: publish)
+                if let faces {
+                    summary.paused = try await facesInPass(store, setup: faces, owned: owedFaces, network: !skipsICloud, origin: origin, publish: publish)
                 }
                 return .success(summary)
             } catch PhotoIndexError.index(.cancelled) {
@@ -277,6 +282,9 @@ public final class PhotoIndex: Sendable, Observable {
             }
         }
     }
+
+    /// The face setup a pass reads faces with after its embedding: the config's, while it has a photo library.
+    var passFaces: FaceSetup? { config.photoLibrary == nil ? nil : config.faces }
 
     private func onePass(
         _ store: OpenedIndex, options: IndexOptions, origin: PowerConditions.Origin, publish: @escaping IndexWriter.Publish,

@@ -62,7 +62,8 @@ public struct IndexSummary: Sendable, Hashable, Codable {
     /// Sources that did not answer this pass (a folder macOS may be asking the person about): their
     /// photos stay in the index as they were, and none of them was embedded.
     public var notAnswering: [String]
-    /// Why the pass stopped before the end, when the power setting paused it; what it embedded is saved.
+    /// Why the pass stopped before the end, when the power setting paused it, its face reading included; what it embedded
+    /// and the faces it read are saved.
     public var paused: IndexPause?
 
     @_spi(PoolCLI) public init(
@@ -123,6 +124,11 @@ public struct IndexOptions: Sendable {
 @frozen @_spi(PoolCLI) public enum IndexJob: Sendable {
     case stills
     case videoFrames(PhotoQuery)
+
+    /// Whether it embeds the stills.
+    public var isStills: Bool {
+        if case .stills = self { true } else { false }
+    }
 }
 
 /// What reading creators did.

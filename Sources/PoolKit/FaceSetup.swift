@@ -21,7 +21,13 @@ public struct FaceSetup: Sendable {
     public init(
         source: String, makeReader: @escaping @Sendable () throws(FaceModelError) -> any FaceReading,
         makeGrouper: @escaping @Sendable (_ source: String) -> any FaceGrouper,
-        isInstalled: @escaping @Sendable () -> Bool = { true },
+    ) {
+        self.init(source: source, makeReader: makeReader, makeGrouper: makeGrouper, isInstalled: { true })
+    }
+
+    public init(
+        source: String, makeReader: @escaping @Sendable () throws(FaceModelError) -> any FaceReading,
+        makeGrouper: @escaping @Sendable (_ source: String) -> any FaceGrouper, isInstalled: @escaping @Sendable () -> Bool,
     ) {
         self.source = source
         self.makeReader = makeReader

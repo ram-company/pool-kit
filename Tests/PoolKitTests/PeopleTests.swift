@@ -186,9 +186,31 @@ import Testing
         config.power = .custom { _ in facesStarted.withLock { $0 } ? .pause : .run }
         config.resumesUnfinishedWork = false
         let index = PhotoIndex(config: config)
-        #expect(try await index.index().embedded == 16)
+        let summary = try await index.index()
+        #expect(summary.embedded == 16 && summary.paused == .byApp)
         guard case .paused(.byApp, read: 0, of: 16) = index.faces else { Issue.record("faces \(index.faces)"); return }
         #expect(index.unfinished.contains { $0.kind == .faces })
+        // Going on with the work left reads no faces outside a pass, which would skip the power setting.
+        #expect(await index.resumeUnfinished(time: .wrapUp))
+        guard case .paused = index.faces else { Issue.record("faces \(index.faces)"); return }
+    }
+
+    /// A pass that finds every photo's faces read does not load the face model again.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aPassWithNoFacesToReadLeavesTheModelUnloaded() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        let loads = Mutex(0)
+        let makeReader = try #require(config.faces?.makeReader)
+        config.faces?.makeReader = { () throws(FaceModelError) -> any FaceReading in
+            loads.withLock { $0 += 1 }
+            return try makeReader()
+        }
+        let index = PhotoIndex(config: config)
+        try await index.index()
+        try await index.index()
+        #expect(loads.withLock { $0 } == 1)
+        guard case .done(let faces) = index.faces else { Issue.record("faces \(index.faces)"); return }
+        #expect(faces.read == 0 && faces.groups == 2)
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aGroupNobodyNamedIsSearchedByItsIdUntilItIsNamed() async throws {
