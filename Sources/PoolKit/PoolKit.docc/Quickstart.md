@@ -80,32 +80,34 @@ Everything throws `PhotoIndexError`, with a stable `code`, `isRetryable` and a `
 
 To show a match, ask PoolKit for its picture: `try await photos.thumbnail(for: match.photo, fitting: size)`, with `size` in pixels. [Pictures](doc:Pictures) has the grid version, which shows something at once and then the sharp picture. `match.photo.id` stays the photo's PhotoKit local identifier, for anything else your app does with it. Every `async` call but `setKeepsCurrent(_:)` runs off the caller's actor. `setKeepsCurrent(_:)` and the calls that only record what the app asks for, such as `registerBackgroundTasks()`, run on it.
 
-`PhotoIndex` is `Observable`: `status` says what a pass is doing and `modelDownload` how far `prepare()` has got. A SwiftUI view that reads them redraws as they change:
+`PhotoIndex` is `Observable`, and `setup` reads every stage of getting search ready together: the model's `download`, its first load (`model`), the pass (`indexing`) and the `faces`. A SwiftUI view that reads it redraws as any of them changes:
 
 ```swift
-struct IndexingProgress: View {
+struct SetupProgress: View {
     let photos: PhotoIndex
 
     var body: some View {
-        switch photos.status {
-        case .idle:
-            // No pass yet in this process: show progress only while prepare() runs.
-            switch photos.modelDownload {
-            case .checking: ProgressView()
-            case .downloading: ProgressView(value: photos.modelDownload.fractionCompleted)
-            case .waitingForNetwork: ProgressView(value: photos.modelDownload.fractionCompleted) { Text("Waiting for Wi-Fi") }
-            default: EmptyView()
+        let setup = photos.setup
+        if setup.running.contains(.download) {
+            ProgressView(value: setup.download.fractionCompleted) { Text("Downloading the model") }
+        } else if case .waitingForNetwork = setup.download {
+            ProgressView(value: setup.download.fractionCompleted) { Text("Waiting for Wi-Fi") }
+        } else if case .compiling(let expected) = setup.model {
+            ProgressView(timerInterval: expected, countsDown: false) { Text("Preparing the model") }
+        } else {
+            switch setup.indexing {
+            case .idle: EmptyView()
+            case .embedding(let progress, _): ProgressView(value: Double(progress.total - progress.remaining), total: Double(max(progress.total, 1)))
+            case .paused(.lowPower, _): Text("Paused for Low Power Mode")
+            case .ready(let progress): Text("\(progress.embedded) photos indexed")
+            default: ProgressView()
             }
-        case .embedding(let progress, _): ProgressView(value: Double(progress.total - progress.remaining), total: Double(max(progress.total, 1)))
-        case .paused(.lowPower, _): Text("Paused for Low Power Mode")
-        case .ready(let progress): Text("\(progress.embedded) photos indexed")
-        default: ProgressView()
         }
     }
 }
 ```
 
-Without SwiftUI, follow `status` with `Observations` or `withObservationTracking`: [Show progress](doc:Indexing#Show-progress) has both.
+Each stage keeps its own unit, and `setup.running` lists the ones working now. Without SwiftUI, follow `setup` with `Observations` or `withObservationTracking`: [Show progress](doc:Indexing#Show-progress) has both.
 
 On iOS 27, macOS 27 and visionOS 27, hand `prepare(progress:)` and `index(progress:)` a `Subprogress` to report into your own `ProgressManager`. See [Indexing and progress](doc:Indexing).
 

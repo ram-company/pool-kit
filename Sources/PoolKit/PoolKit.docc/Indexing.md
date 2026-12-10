@@ -51,6 +51,14 @@ struct IndexingStatus: View {
 }
 ```
 
+### Every stage at once
+
+`photos.setup` reads `status` together with the model's download (`modelDownload`), the model's first load (`modelLoad`, see [The first load](doc:Models#The-first-load)) and the faces (`faces`, see [Read faces](doc:People#Read-faces)). Nothing stores it: each read takes the four values as they are, so a view that reads it redraws when any of them changes, and on iOS 26, macOS 26 and visionOS 26 `Observations { photos.setup }` is one stream of all four.
+
+- `setup.running` lists the stages working now: `.download`, `.model`, `.indexing` and `.faces`, in that order. Two at once is normal, since a pass loads the model while it lists the library.
+- Each stage keeps its own unit: bytes, a time range, photos, faces. PoolKit weighs none against another, so an app that shows one bar gives each stage a share of its own.
+- `findsFaces` says whether the config reads faces. Without it, `faces` stays `.notStarted`: don't wait for it.
+
 ### With your own progress tree
 
 On iOS 27, macOS 27 and visionOS 27, `index(progress:)` takes a `Subprogress` from your `ProgressManager`:

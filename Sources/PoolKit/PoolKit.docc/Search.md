@@ -183,14 +183,17 @@ let scores = try await photos.similarities(of: crop, to: ["a shirt", "jeans", "s
 
 ```swift
 for group in try await photos.similarGroups() {
-    guard let newest = group.photos.last else { continue }
-    let keep = group.photos.first { $0.isFavorite } ?? newest
-    print("\(group.photos.count) alike, keep \(keep.id)")
+    let keep = try await photos.bestShot(in: group)
+    let others = group.photos.filter { $0.id != keep.id }
+    let saved = try await photos.byteSizes(of: others).values.reduce(0, +)
+    print("\(group.photos.count) alike, keep \(keep.id), \(saved) bytes to free")
 }
 ```
 
 - A photo joins a group when it is at least `minimumSimilarity` alike to one of the group's photos, on the scale of `Match.score`, and was taken within `window` of the group's first photo, so a slow drift never chains into one long group. The defaults are 0.95 and 90 seconds.
-- Each group lists its photos oldest first; groups come in the order they start, and a single photo is never a group. Which one to keep is your app's choice: each record carries what it may weigh, such as `isFavorite`, its size and its dates.
+- Each group lists its photos oldest first; groups come in the order they start, and a single photo is never a group.
+- `bestShot(in:)` suggests the photo to keep: a favourite when the group has one, else the one Vision rates the best picture, the newer on a tie. Which one to keep stays your app's choice; each record also carries `isFavorite`, its size and its dates.
+- `byteSizes(of:)` says how many bytes each photo takes, which is what deleting it frees. Photos counts all of a photo's files, a Live Photo's video and an edit's too, from iOS, macOS and visionOS 27, and says nothing earlier. A folder gives each file's size. A photo the person no longer shares is left out.
 - A `PhotoQuery` chooses the photos: every one by default, and without `kinds` neither videos nor screen recordings. Its texts, similar photo, score floor, order and paging are not read. Photos without a date or an embedding are left out.
 - No model runs: the index's embeddings are read once, oldest first.
 

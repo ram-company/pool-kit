@@ -34,6 +34,23 @@ The model files are 376 MB, and they live in the config's model directory. A sec
 
 Until `prepare()` has run, a call that needs the model throws `model.not_installed`.
 
+## The first load
+
+The first time the search model loads after your app is installed or updated, Core ML compiles it for the device; later loads are quick. Once the files are there, `prepare()` does that load, so the person waits for it with the download rather than at the first pass or search. `photos.modelLoad` says where it stands:
+
+| State | Meaning |
+|---|---|
+| `.notLoaded` | No load has started in this process, or the first ones were cancelled. |
+| `.compiling(expected:)` | The first load since an install. Core ML says nothing while it compiles, so `expected` is when it began and when it usually ends. It can run past the end. |
+| `.loading` | A load of a model compiled before. |
+| `.loaded` | The model has loaded in this process. |
+| `.failed(error)` | The last load failed with `error`, which the call that started it threw too. |
+
+- A compile that fails does not fail `prepare()`: `modelLoad` reads `.failed`, and the first pass loads the model as before.
+- Cancel `prepare()` during the compile and Core ML goes on compiling while the app runs; the next call finds it done if it finished.
+- `modelLoad` follows every load of the search model in the process: `prepare()`'s, a pass's and the [embeddings](doc:Search#Embeddings) calls'. When they overlap, it settles once the last one ends.
+- `ProgressView(timerInterval: expected, countsDown: false)` shows a compile as a bar that fills over the time it usually takes.
+
 ## Share the model between your apps
 
 To download the model once for two of your own apps, give both the same folder, one both apps can reach:
