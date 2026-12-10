@@ -206,8 +206,7 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     descriptions are not run), readFaces, people, faces(of:), name, reject and merge
                                     (PhotoIndex+People: the indexer's face job with `config.faces`, a FaceSetup of a reader and a
                                     grouper, then People.regroup, which also pays grouping a stopped run left owed; edits go
-                                    through `config.people` and are refused once what the app was shown has changed; a reject
-                                    from a group nobody named records the face apart from the group's other faces and groups again at once),
+                                    through `config.people` and are refused once what the app was shown has changed),
                                     search (PoolSearchScan's Search over only the photos the source says are readable: those it
                                     no longer shares are removed from the index first, through the writer, and a source that
                                     cannot say withholds its photos; people are resolved from `config.faces`' faces and the record, and refused without it; it reads through a read-only
