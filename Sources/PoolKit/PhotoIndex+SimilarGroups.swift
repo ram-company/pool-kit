@@ -42,7 +42,7 @@ extension PhotoIndex {
     }
 
     /// Whether the person shares a photo now, by what the library says.
-    private func shared() async throws(PhotoIndexError) -> @Sendable (PhotoRecord) -> Bool {
+    func shared() async throws(PhotoIndexError) -> @Sendable (PhotoRecord) -> Bool {
         guard let source = config.photoLibrary else { return { _ in true } }
         switch await source.readable() {
         case .all: return { _ in true }

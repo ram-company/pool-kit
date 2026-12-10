@@ -255,6 +255,22 @@ public struct FolderSource: AssetSource {
         return await VideoSampler.frame(at: URL(filePath: asset.id), time: time, longSide: longSide)
     }
 
+    /// Each file's size; a file that is gone or cannot be read now is left out.
+    @concurrent
+    public func byteSizes(of assets: [PhotoRecord]) async -> [String: Int] {
+        var sizes = [String: Int](), answering = [URL: Bool]()
+        for asset in assets where asset.source == id {
+            // A folder macOS has not let this app open yet does not answer: its photos are left out, not waited for.
+            let folder = URL(filePath: asset.id).deletingLastPathComponent()
+            if answering[folder] == nil {
+                do throws(SourceError) { try await answer(for: asset); answering[folder] = true } catch { answering[folder] = false }
+            }
+            guard answering[folder] == true else { continue }
+            if let size = try? URL(filePath: asset.id).resourceValues(forKeys: [.fileSizeKey]).fileSize { sizes[asset.id] = size }
+        }
+        return sizes
+    }
+
     @concurrent
     public func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage {
         do throws(SourceError) {

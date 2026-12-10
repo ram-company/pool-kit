@@ -429,6 +429,24 @@ public struct PhotoLibrarySource: AssetSource {
         return try answer.get()
     }
 
+    /// Every resource of each photo counted, so a Live Photo's video and an edit's files are in: what a delete
+    /// frees. Photos says a resource's size from macOS, iOS and visionOS 27; a photo with a resource it
+    /// cannot size, or before 27, is left out.
+    public func byteSizes(of assets: [PhotoRecord]) async -> [String: Int] {
+        guard #available(macOS 27, iOS 27, visionOS 27, *) else { return [:] }
+        let ids = assets.filter { $0.source == id }.map(\.id)
+        guard !ids.isEmpty else { return [:] }
+        return await Self.lookUp {
+            var sizes = [String: Int]()
+            PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { asset, _, _ in
+                let resources = PHAssetResource.assetResources(for: asset)
+                let known = resources.compactMap(\.dataSize)
+                if !resources.isEmpty, known.count == resources.count { sizes[asset.localIdentifier] = known.reduce(0, +) }
+            }
+            return sizes
+        } ?? [:]
+    }
+
     static func fetch(_ id: String) -> PHAsset? {
         PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
     }

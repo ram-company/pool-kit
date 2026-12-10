@@ -22,11 +22,12 @@ Sources/PoolSources                 Interface: AssetSource and its values, the p
                                     ImageMemoryPolicy
 Sources/PoolPhotoLibraryInternals   Interface: PhotoLibraryInternals, what the Apple Photos source asks of
                                     interfaces macOS does not document, on PhotoKit; PhotoLibrarySignature
-Sources/PoolFolderSource            Implementation: a folder of images and videos
+Sources/PoolFolderSource            Implementation: a folder of images and videos (each file's size, a folder that does not answer left out)
 Sources/PoolPhotoLibrary            Implementation: the Apple Photos library on PhotoKit (a photo's content type and
                                     added date from OS 26), full or the person's selection (`limited`, iOS and visionOS; changes and
                                     the internals need full access), the selected-photos picker (links PhotosUI there),
-                                    and every kind of change to it, one change block each; Photos' history of changes
+                                    and every kind of change to it, one change block each; each photo's bytes, every resource summed
+                                    (`PHAssetResource.dataSize`, OS 27 only); Photos' history of changes
                                     under full access (the saved position is the archived token after a byte for the fields its listing read);
                                     its content signature's format is the interface's, since pool-kit-spi reads it too
 Sources/PoolSourcesTesting          InMemoryAssetSource, a fake source for tests and previews; ChangeableSource, one
@@ -216,7 +217,9 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     loaded apart from a pass's and let go a minute after the last call; a photo's as the index holds it,
                                     read like `text(of:)`; an image's similarity to a few texts), similar groups
                                     (`PhotoIndex+SimilarGroups.swift`: a query's stills read once, oldest first, through SimilarGrouping;
-                                    unshared photos leave first, and the grouping runs once more when any leave during the read), watches
+                                    unshared photos leave first, and the grouping runs once more when any leave during the read), clean-up
+                                    (`PhotoIndex+Cleanup.swift`: `byteSizes(of:)` through each source's `byteSizes`, only shared photos;
+                                    `bestShot(in:)`, a favourite first, else Vision's aesthetics score on a 512-pixel picture), watches
                                     (`PhotoIndex+Watch.swift`: registered in memory per directory, stored at the start of the next
                                     pass, every pass's new photos scored against them after it, matches handed to handlers once the
                                     writer is let go, each match claimed once per process; bars per model in `WatchBars`), interpret (a search text read by PoolSearchGrammar against the index's QueryNames,

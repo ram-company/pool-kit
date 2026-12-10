@@ -1,3 +1,4 @@
+import CoreGraphics
 public import Foundation
 @_spi(PoolCLI) public import PoolCategories
 @_spi(PoolCLI) import PoolCategoriesHead
@@ -93,6 +94,8 @@ public struct PoolConfig: Sendable {
     var deviceSampling: Duration = .milliseconds(500)
     /// Waits out the delay before unfinished work is tried again while the app is open; tests end it by hand.
     var resumeWait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// How good a picture is for `bestShot(in:)`, higher is better; nil when it cannot be rated. Tests rate by hand.
+    var ratePicture: @Sendable (CGImage) async -> Double? = { await PictureRating.rate($0) }
     /// The app's publishable key from platform.pool.day, which production use needs. Nil or blank: no License Check.
     /// Leave it out while building and testing: PoolKit never checks in Debug builds, the Simulator or unit tests.
     public var publishableKey: String?

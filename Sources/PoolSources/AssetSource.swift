@@ -80,6 +80,10 @@ public protocol AssetSource: Sendable {
     /// An image for people to look at, at most `longSide` on the long side; throws why there is none.
     func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage
 
+    /// The bytes each of `assets` takes in the source, by id: what deleting it frees. A photo the source
+    /// cannot say for now is left out; the default says nothing.
+    func byteSizes(of assets: [PhotoRecord]) async -> [String: Int]
+
     /// The same image only when this Mac has it: nothing is fetched and the answer is quick. Nil
     /// when it would have to come from elsewhere.
     func localImage(for asset: PhotoRecord, longSide: CGFloat) async -> CGImage?
@@ -253,6 +257,7 @@ extension AssetSource {
     public func changePosition() async -> Data? { nil }
     public func changes(since position: Data) async throws(SourceError) -> SourceChanges? { nil }
     public var changeRevision: Int { 0 }
+    public func byteSizes(of assets: [PhotoRecord]) async -> [String: Int] { [:] }
     public func albums() async throws(SourceError) -> [PhotoAlbum] { [] }
     public func people() async throws(SourceError) -> [PhotoAlbum]? { [] }
     public func namedFaces() async throws(SourceError) -> [NamedFace]? { [] }
