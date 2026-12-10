@@ -12,6 +12,7 @@ public enum FaceReader: Sendable {
     /// Smaller faces are not stored: there is nothing in them to tell people apart.
     static let minimumPixels = 32
     static let cropSide = 112
+    private static let grayColorSpace = CGColorSpaceCreateDeviceGray()
 
     /// The faces of at least `minimumPixels`, empty when there are none, nil when Vision failed.
     /// Vision works on the calling thread and waits on its own locks, so a host caps how many run at once.
@@ -42,8 +43,15 @@ public enum FaceReader: Sendable {
         let landmarks = VNDetectFaceLandmarksRequest(), quality = VNDetectFaceCaptureQualityRequest()
         landmarks.inputFaceObservations = found
         quality.inputFaceObservations = found
-        let marked = (try? handler.perform([landmarks])) != nil ? landmarks.results ?? [] : []
-        let scored = (try? handler.perform([quality])) != nil ? quality.results ?? [] : []
+        let marked: [VNFaceObservation]
+        let scored: [VNFaceObservation]
+        if (try? handler.perform([landmarks, quality])) != nil {
+            marked = landmarks.results ?? []
+            scored = quality.results ?? []
+        } else {
+            marked = (try? handler.perform([landmarks])) != nil ? landmarks.results ?? [] : []
+            scored = (try? handler.perform([quality])) != nil ? quality.results ?? [] : []
+        }
         // The embedders get faces that carry landmarks and pose together.
         let faces = found.map { face in answer(for: face, among: marked) { $0.landmarks == nil ? nil : $0 } ?? face }
         guard let vectors = embedder.vectors(for: FacePhoto(image: image, handler: handler, faces: faces)) else { return nil }
@@ -69,7 +77,7 @@ public enum FaceReader: Sendable {
         let side = cropSide
         guard let context = CGContext(
             data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue,
+            space: grayColorSpace, bitmapInfo: CGImageAlphaInfo.none.rawValue,
         ) else { return nil }
         context.interpolationQuality = .medium
         let face = CGRect(x: box.minX * width, y: box.minY * height, width: box.width * width, height: box.height * height)
