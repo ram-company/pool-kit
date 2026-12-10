@@ -110,22 +110,26 @@ extension PhotoIndex {
         guard query.people.isEmpty else { throw .notSupported("Reading the faces of photos chosen by person is not built yet.") }
         license.noteUse()
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
-        return try await writer.pass(for: nil, open: opener(.writing), progress: { _ in }) { [self] store, publish in
-            let intents = WorkIntents(directory: config.directory)
-            let intent = UnfinishedWork(kind: .faces, scope: query, started: .now)
-            intents.begin(intent)
-            let result: Result<FaceSummary, PhotoIndexError>
-            do throws(PhotoIndexError) {
-                let summary = try await readFaces(store, query: query, setup: setup, counts: counts, publish: publish)
-                intents.end(intent)
-                result = .success(summary)
-            } catch PhotoIndexError.index(.cancelled) {
-                result = .failure(.indexing(.cancelled))
-            } catch {
-                result = .failure(Task.isCancelled ? .indexing(.cancelled) : error)
+        do throws(PhotoIndexError) {
+            return try await writer.pass(for: nil, open: opener(.writing), progress: { _ in }) { [self] store, publish in
+                writer.facesAre(.listingLibrary)
+                let intents = WorkIntents(directory: config.directory)
+                let intent = UnfinishedWork(kind: .faces, scope: query, started: .now)
+                intents.begin(intent)
+                do throws(PhotoIndexError) {
+                    let summary = try await readFaces(store, query: query, setup: setup, counts: counts, publish: publish)
+                    intents.end(intent)
+                    return .success(summary)
+                } catch PhotoIndexError.index(.cancelled) {
+                    return .failure(.indexing(.cancelled))
+                } catch {
+                    return .failure(Task.isCancelled ? .indexing(.cancelled) : error)
+                }
             }
-            if case .failure(let error) = result { writer.facesAre(.failed(error)) }
-            return result
+        } catch {
+            // A run that never started fails too: another process held the index, or the caller left while it waited.
+            writer.facesAre(.failed(error))
+            throw error
         }
     }
 

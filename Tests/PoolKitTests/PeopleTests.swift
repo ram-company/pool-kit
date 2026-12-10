@@ -107,10 +107,10 @@ import Testing
         follow()
         let summary = try await index.readFaces()
         await mainThreadCaughtUp()
+        // Steps stored before the main thread gets to them are told together, so only the order and the end are certain.
         let steps = heard.withLock { $0 }
-        #expect(steps.contains(.listingLibrary) && steps.contains(.grouping))
-        #expect(steps.contains { if case .reading(_, 16, _) = $0 { true } else { false } })
-        #expect(index.faces == .done(summary) && steps.last == .done(summary))
+        #expect(steps.first == .notStarted && steps.last == .done(summary) && index.faces == .done(summary))
+        #expect(!steps.dropFirst().contains(.notStarted))
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFaceRunThatFailsSaysSo() async throws {

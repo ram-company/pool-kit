@@ -15,7 +15,8 @@ public enum FaceStatus: Sendable, Hashable {
     case grouping
     /// The run ended well.
     case done(FaceSummary)
-    /// The run failed or was stopped with `error`, which the call threw too. The faces saved so far stay.
+    /// The run failed or was stopped with `error`, which the call threw too; a stop reads `indexing.cancelled`, also when
+    /// PoolKit goes on with the run later. The faces saved so far stay. A call refused before it started changes nothing.
     case failed(PhotoIndexError)
 
     public static func == (one: FaceStatus, other: FaceStatus) -> Bool {
