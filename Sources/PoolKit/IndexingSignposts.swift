@@ -36,6 +36,11 @@ enum IndexingSignposts {
         log.notice("Indexing paused by config.power: \(pause.code, privacy: .public), \(left, privacy: .private) photos left")
     }
 
+    /// A pass leaves the faces owed while the face model is not installed: they are read once it is.
+    static func facesOwed() {
+        log.notice("Faces owed: the face model is not installed yet")
+    }
+
     static func ended(_ what: StaticString, _ result: Result<IndexSummary, PhotoIndexError>) {
         switch result {
         case .success(let summary):

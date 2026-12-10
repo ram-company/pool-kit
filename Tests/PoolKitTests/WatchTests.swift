@@ -310,7 +310,8 @@ private struct HeldFaceReader: FaceReading {
         }
         let photos = PhotoIndex(config: config)
         try photos.watch("reds", for: "red")
-        try await photos.index()
+        // A wake reads no faces, so the face job below is the one that holds the index.
+        try await photos.index(options: config.indexOptions, origin: .backgroundWake)
         let unread = try await photos.unreadMatches(for: "reds")
         #expect(unread.map(\.photo.id) == ["new-red"])
 

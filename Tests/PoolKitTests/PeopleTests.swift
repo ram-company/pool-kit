@@ -55,8 +55,9 @@ import Testing
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func facesReadAreGroupedIntoPeopleTheAppNamesAndSearchesBy() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
-        let index = PhotoIndex(config: try config())
-        try await index.index()
+        let config = try config()
+        let index = PhotoIndex(config: config)
+        try await index.index(options: config.indexOptions, origin: .backgroundWake)
         #expect(try await index.people().isEmpty)
 
         let summary = try await index.readFaces()
@@ -125,6 +126,71 @@ import Testing
         #expect(error.code == "faces.unreadable")
     }
 
+    /// Faces come with indexing, in the same run: an app that sets a face model calls index() and has its people.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func indexReadsFacesInTheSamePass() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        let summary = try await index.index()
+        #expect(summary.embedded == 16)
+        #expect(try await index.people().map(\.photoCount) == [8, 8])
+        guard case .done(let faces) = index.faces else { Issue.record("faces \(index.faces)"); return }
+        #expect(faces.read == 16 && faces.groups == 2)
+        #expect(!index.unfinished.contains { $0.kind == .faces })
+        #expect(try await index.readFaces().read == 0)
+    }
+
+    /// The face model is often downloaded after the first index: the faces are owed, not a failure, and read once it is there.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFaceModelNotInstalledLeavesTheFacesOwed() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        let installed = Mutex(false)
+        config.faces?.isInstalled = { installed.withLock { $0 } }
+        config.resumesUnfinishedWork = false
+        let index = PhotoIndex(config: config)
+        #expect(try await index.index().embedded == 16)
+        #expect(index.unfinished.contains { $0.kind == .faces } && index.faces == .notStarted)
+        installed.withLock { $0 = true }
+        try await index.index()
+        #expect(!index.unfinished.contains { $0.kind == .faces })
+        #expect(try await index.people().count == 2)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFaceReaderThatFailsFailsThePassWithItsVectorsSaved() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        config.faces?.makeReader = { () throws(FaceModelError) -> any FaceReading in throw .unreadable("gone") }
+        config.resumesUnfinishedWork = false
+        let index = PhotoIndex(config: config)
+        await #expect(throws: PhotoIndexError.self) { try await index.index() }
+        guard case .failed(let error) = index.faces else { Issue.record("faces \(index.faces)"); return }
+        #expect(error.code == "faces.unreadable")
+        #expect(try await index.progress().embedded == 16)
+        #expect(index.unfinished.contains { $0.kind == .faces })
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aBackgroundWakeReadsNoFaces() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = try config()
+        let index = PhotoIndex(config: config)
+        #expect(try await index.index(options: config.indexOptions, origin: .backgroundWake).embedded == 16)
+        let people = try await index.people()
+        #expect(index.faces == .notStarted && people.isEmpty)
+    }
+
+    /// The power setting holds faces as it holds embedding: they stay owed and the next run reads them.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func thePowerSettingHoldsTheFaceStage() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        let facesStarted = Mutex(false)
+        config.faces?.isInstalled = { facesStarted.withLock { $0 = true }; return true }
+        config.power = .custom { _ in facesStarted.withLock { $0 } ? .pause : .run }
+        config.resumesUnfinishedWork = false
+        let index = PhotoIndex(config: config)
+        #expect(try await index.index().embedded == 16)
+        guard case .paused(.byApp, read: 0, of: 16) = index.faces else { Issue.record("faces \(index.faces)"); return }
+        #expect(index.unfinished.contains { $0.kind == .faces })
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aGroupNobodyNamedIsSearchedByItsIdUntilItIsNamed() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let index = PhotoIndex(config: try config())
@@ -181,7 +247,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
         let config = try config()
         let index = PhotoIndex(config: config)
-        try await index.index()
+        try await index.index(options: config.indexOptions, origin: .backgroundWake)
         // What a run cut before grouping leaves: every photo read for faces, and no groups.
         let store = try config.openIndex(config.model.signature, config.people, .writing)
         let rows = try store.pendingFaces(PhotoQuery(), source: "made-up", revision: "1", after: nil, limit: 100)
@@ -363,7 +429,7 @@ import Testing
         broken.faces = FaceSetup(source: "made-up", makeReader: { () throws(FaceModelError) -> any FaceReading in throw .unreadable("gone") }) { _ in
             PoolFaceGrouper.tuned(for: "made-up")
         }
-        try await PhotoIndex(config: broken).index()
+        try await PhotoIndex(config: broken).index(options: broken.indexOptions, origin: .backgroundWake)
         await #expect(throws: PhotoIndexError.self) { try await PhotoIndex(config: broken).readFaces() }
         let noted = try #require(PhotoIndex(config: broken).unfinished.first { $0.kind == .faces })
         #expect(noted.scope == PhotoQuery())
@@ -397,7 +463,7 @@ import Testing
             PoolFaceGrouper.tuned(for: "made-up")
         }
         let index = PhotoIndex(config: broken)
-        try await index.index()
+        try await index.index(options: broken.indexOptions, origin: .backgroundWake)
         await #expect(throws: PhotoIndexError.self) { try await index.readFaces() }
         var byPerson = PhotoQuery()
         byPerson.people = ["Maya"]

@@ -176,7 +176,10 @@ public final class PhotoIndex: Sendable, Observable {
     }
 
     /// Runs one pass over the config's photo library with the config's options, then puts photos into
-    /// their auto albums; `status` follows it. Asked while a pass of the same
+    /// their auto albums; `status` follows it. With `config.faces` set it then reads the faces of every still, newest
+    /// first, and groups them into people in the same run, as `faces` reports; a background wake never does. While
+    /// the face model is not installed (`FaceSetup.isInstalled`) the faces stay owed in `unfinished` and the pass ends
+    /// well; any other face failure fails the call, with every vector already saved. Asked while a pass of the same
     /// directory runs in this process, it joins the pass that starts after that one, which every caller
     /// asking meanwhile shares, so a change the caller saw is never missed; while another process
     /// indexes the directory it throws `IndexError.indexerRunning`. Cancel the task to leave: the call
@@ -227,7 +230,21 @@ public final class PhotoIndex: Sendable, Observable {
         // A pass cut short with the app open is tried again after a wait; one left by a wake waits for the app.
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
         // The app's call never joins a pass PoolKit started, which Low Power Mode may pause.
-        let passed = try await writer.pass(for: owner ?? (origin == .app ? self : ownPasses), time: time, open: opener(.writing), progress: progress) { [self] store, publish in
+        let passed: Result<IndexSummary, PhotoIndexError>
+        do throws(PhotoIndexError) {
+            passed = .success(try await run(options: options, owner: owner, time: time, origin: origin, progress: progress))
+        } catch {
+            passed = .failure(error)
+        }
+        // Also after a pass whose faces failed: the matches its embedding committed are the app's.
+        await deliverWatchMatches()
+        return try passed.get()
+    }
+
+    private func run(
+        options: IndexOptions, owner: AnyObject?, time: BackgroundTime, origin: PowerConditions.Origin, progress: @escaping IndexWriter.Publish,
+    ) async throws(PhotoIndexError) -> IndexSummary {
+        try await writer.pass(for: owner ?? (origin == .app ? self : ownPasses), time: time, open: opener(.writing), progress: progress) { [self] store, publish in
             let intents = WorkIntents(directory: config.directory)
             // keepsCurrent's passes skip iCloud: they write no entry and end a cut pass's only once nothing waits on iCloud.
             let skipsICloud = options.remoteWorkers == 0 && config.indexOptions.remoteWorkers > 0
@@ -248,6 +265,10 @@ public final class PhotoIndex: Sendable, Observable {
                 }
                 if summary.paused == nil, !skipsICloud || summary.unavailable == 0 { owned.forEach(intents.end) }
                 if let pause = summary.paused { IndexingSignposts.paused(pause, left: summary.progress.remaining) }
+                // Faces once the photos are embedded, in the same run: never in a wake, and only from the device when the pass is.
+                if summary.paused == nil, origin != .backgroundWake, case .stills = options.job, let setup = config.faces, config.photoLibrary != nil {
+                    try await facesInPass(store, setup: setup, network: !skipsICloud, origin: origin, publish: publish)
+                }
                 return .success(summary)
             } catch PhotoIndexError.index(.cancelled) {
                 return .failure(.indexing(.cancelled))
@@ -255,8 +276,6 @@ public final class PhotoIndex: Sendable, Observable {
                 return .failure(error)
             }
         }
-        await deliverWatchMatches()
-        return passed
     }
 
     private func onePass(

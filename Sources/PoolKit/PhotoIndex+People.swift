@@ -177,7 +177,8 @@ extension PhotoIndex {
     /// listed the library already; `faces` follows each step. Without `reading` it only groups, paying grouping a stopped run left owed.
     func faceStage(
         _ store: OpenedIndex, reading: (indexer: Indexer<PhotoIndexError>, scope: PhotoQuery)?, setup: FaceSetup,
-        counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, publish: @escaping IndexWriter.Publish,
+        counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool = true,
+        pause: (@Sendable (_ remaining: Int) -> IndexPause?)? = nil, publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> FaceSummary {
         let index = try Self.peopleIndex(store)
         var summary = FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil)
@@ -201,12 +202,17 @@ extension PhotoIndex {
             let width = config.indexOptions.localWorkers
             let result = await following(indexer, publish: report) { () async -> Result<FaceSummary, PhotoIndexError> in
                 do throws(IndexingError<PhotoIndexError>) {
-                    return .success(try await indexer.readFaces(source: source, query: scope, reader: reader, width: width))
+                    return .success(try await indexer.readFaces(source: source, query: scope, reader: reader, width: width, network: network, pause: pause))
                 } catch {
                     return .failure(PhotoIndexError(error))
                 }
             }
             summary = try result.get()
+            // Grouping waits for the run that reads the rest: it uses the device as reading does.
+            if let reason = summary.paused {
+                writer.facesAre(.paused(reason, read: summary.read, of: unread))
+                return summary
+            }
         }
         writer.facesAre(.grouping)
         let record = try Self.record(config.people)
@@ -230,6 +236,36 @@ extension PhotoIndex {
         try saveQueuedReads(in: store)
         writer.facesAre(.done(summary))
         return summary
+    }
+
+    /// The pass's own face stage, once its embedding is saved: every still of the library, newest first, on the pass's
+    /// network and power rules. It owes the faces in `unfinished` until it ends well, without replacing a face call's own
+    /// entry, and a model whose files are not there yet leaves them owed. Any other failure fails the pass.
+    func facesInPass(
+        _ store: OpenedIndex, setup: FaceSetup, network: Bool, origin: PowerConditions.Origin, publish: @escaping IndexWriter.Publish,
+    ) async throws(PhotoIndexError) {
+        let intents = WorkIntents(directory: config.directory)
+        // A whole-library entry, an earlier pass's or a face call's, is this stage's to end; a narrower call's stays for that call.
+        let entry = intents.all.first { $0.kind == .faces }
+        let owned: UnfinishedWork? = switch entry {
+        case nil: UnfinishedWork(kind: .faces, scope: PhotoQuery(), started: .now)
+        case let entry? where (entry.scope ?? PhotoQuery()) == PhotoQuery(): entry
+        case _?: nil
+        }
+        if entry == nil, let owned { intents.begin(owned) }
+        guard setup.isInstalled() else { return IndexingSignposts.facesOwed() }
+        do throws(PhotoIndexError) {
+            let scope: PhotoQuery
+            do throws(IndexError) { scope = try store.settled(PhotoQuery()) } catch { throw .index(error) }
+            let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
+            let summary = try await faceStage(
+                store, reading: (try indexer(on: store), scope), setup: setup, counts: nil, network: network, pause: pause, publish: publish)
+            if summary.paused == nil, network || summary.unreadable == 0, let owned { intents.end(owned) }
+        } catch {
+            let failure: PhotoIndexError = Task.isCancelled || error.code == "index.cancelled" ? .indexing(.cancelled) : error
+            writer.facesAre(.failed(failure))
+            throw failure
+        }
     }
 
     /// The stills `scope` leaves in that `reader`'s model has not read, counted as the face job pages them.

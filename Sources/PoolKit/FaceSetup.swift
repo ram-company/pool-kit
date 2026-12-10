@@ -14,14 +14,19 @@ public struct FaceSetup: Sendable {
     public var makeReader: @Sendable () throws(FaceModelError) -> any FaceReading
     /// The grouper for vectors of the source it is given.
     public var makeGrouper: @Sendable (_ source: String) -> any FaceGrouper
+    /// Whether the model's files are there, asked without loading it: `index()` reads faces only once they are, and
+    /// remembers the faces it owes until then. True unless the setup says otherwise.
+    public var isInstalled: @Sendable () -> Bool
 
     public init(
         source: String, makeReader: @escaping @Sendable () throws(FaceModelError) -> any FaceReading,
         makeGrouper: @escaping @Sendable (_ source: String) -> any FaceGrouper,
+        isInstalled: @escaping @Sendable () -> Bool = { true },
     ) {
         self.source = source
         self.makeReader = makeReader
         self.makeGrouper = makeGrouper
+        self.isInstalled = isInstalled
     }
 
     /// Vision finds the faces and the embedder `makeEmbedder` loads gives each its vector; faces are
@@ -37,10 +42,12 @@ public struct FaceSetup: Sendable {
     /// An open face model (`sface`, `auraface`) installed under `directory` in its `FaceModels` folder,
     /// as the converter writes it. Reading throws `FaceModelError.unreadable` while it is not there.
     public static func openModel(_ id: String, in directory: URL) -> FaceSetup {
-        vision(source: id) { () throws(FaceModelError) -> any FaceEmbedder in
+        var setup = vision(source: id) { () throws(FaceModelError) -> any FaceEmbedder in
             guard let model = FaceModel.catalog.first(where: { $0.id == id }) else { throw .unreadable("There is no open face model called \(id).") }
             guard model.isInstalled(in: directory) else { throw .unreadable("The face model \(id) is not installed in \(directory.path).") }
             return try CoreMLFaceEmbedder(folder: model.directory(in: directory))
         }
+        setup.isInstalled = { FaceModel.catalog.first { $0.id == id }?.isInstalled(in: directory) ?? false }
+        return setup
     }
 }
