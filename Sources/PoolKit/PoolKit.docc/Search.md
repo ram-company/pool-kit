@@ -185,8 +185,10 @@ let scores = try await photos.similarities(of: crop, to: ["a shirt", "jeans", "s
 for group in try await photos.similarGroups() {
     let keep = try await photos.bestShot(in: group)
     let others = group.photos.filter { $0.id != keep.id }
-    let saved = try await photos.byteSizes(of: others).values.reduce(0, +)
-    print("\(group.photos.count) alike, keep \(keep.id), \(saved) bytes to free")
+    let sizes = try await photos.byteSizes(of: others)
+    // Before OS 27 Photos says no sizes: show nothing rather than zero.
+    let saved = sizes.count == others.count ? "\(sizes.values.reduce(0, +)) bytes" : "an unknown amount"
+    print("\(group.photos.count) alike, keep \(keep.id), \(saved) to save")
 }
 ```
 
