@@ -85,9 +85,9 @@ try await photos.index(progress: overall.subprogress(assigningCount: 1))
 | `.savingLibrary(LibraryStep, done:, total:)` | Saving what the listing found, one step after another: the photos and the rows of photos gone, their albums, every dated photo grouped into events, then the located photos given their places. `done` of `total` counts that step's rows and moves every 1,000 of them. |
 | `.loadingModel` | Loading SigLIP 2. Told again every second while the pass waits for it. |
 | `.embedding(IndexProgress, photosPerSecond:)` | Embedding photos. `IndexProgress` has `total`, `embedded`, `failed`, `located`, `remaining` and `isComplete`. |
-| `.ready(IndexProgress)` | The embedding is done. It is not the end of the pass: photos go into their auto albums after it, and `index()` returns after that. `readText` ends with it too. |
+| `.ready(IndexProgress)` | The embedding is done. It is not the end of the pass: photos go into their auto albums after it, then, with `config.faces`, the pass reads faces (`.readingFaces`) and reports `.ready` again, or `.paused` when the power setting holds it. `index()` returns after that. `readText` ends with it too. |
 | `.readingText(read:withText:)` | `readText` is reading: the photos read so far in this call, and how many of them have text. |
-| `.readingFaces(read:faces:)` | `readFaces` is reading: the photos read so far in this call, and the faces found in them. See [People](doc:People). |
+| `.readingFaces(read:faces:)` | Reading faces, in `readFaces()` or in a pass with `config.faces` once it has embedded: the photos read so far in this run, and the faces found in them. See [People](doc:People#Read-faces). |
 | `.paused(IndexPause, IndexProgress)` | The power setting holds indexing back: `.lowPower` (only a pass PoolKit started itself), `.heat`, `.notCharging` or `.byApp`. See [Power](doc:Indexing#Power). |
 | `.idle` | Nothing is running. |
 
@@ -170,7 +170,7 @@ let summary = try await photos.readText(in: screenshots)   // readText() reads e
 - It returns a `TextSummary`: `read`, `withText`, `unreadable` and `duration`.
 - The background passes of `setKeepsCurrent(_:)` never start reading text. A wake only goes on with a `readText` call that was cut short, and reads only photos on the device. Call `readText` while your app runs.
 
-Faces are read by `readFaces()` once you set `config.faces`; it lists the library itself, so it needs no pass first (see [People](doc:People)). `PhotoIndex` does not run the other opt-in jobs: the app that made a photo, and descriptions.
+Once you set `config.faces`, a pass reads faces after it embeds, and `readFaces()` reads them without a pass, listing the library itself (see [Read faces](doc:People#Read-faces)). `PhotoIndex` does not run the other opt-in jobs: the app that made a photo, and descriptions.
 
 ## What a pass returns
 

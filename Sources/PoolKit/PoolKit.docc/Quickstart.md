@@ -126,7 +126,7 @@ WindowGroup { ContentView() }
 
 An app that leaves this out loses nothing: the next `prepare()` takes the finished files. [Models and downloads](doc:Models#When-the-person-leaves-the-app) has the app delegate version.
 
-On iOS and visionOS, PoolKit also keeps the index current [in the background](doc:Indexing#In-the-background) once your app opts in. To find people too, set a face model and call `readFaces()`; see [People](doc:People).
+On iOS and visionOS, PoolKit also keeps the index current [in the background](doc:Indexing#In-the-background) once your app opts in. To find people too, set a face model: `index()` then reads faces as well. See [People](doc:People).
 
 ## What newer systems add
 

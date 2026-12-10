@@ -31,12 +31,18 @@ let summary = try await photos.readFaces()
 An app that only needs people sets `config.faces` and calls `readFaces()`: no `prepare()` and no `index()`, so the search model is never downloaded or loaded. People and search by person work without it.
 
 - It reads the library's stills, newest first, each once for each model. It lists the library first, as `index()` does but without embedding, so `readFaces(progress:)` has no count until the list is done. Screenshots are left out unless the query's `kinds` ask for them. `readFaces(in:)` takes a `PhotoQuery` whose filters narrow which photos are read.
-- `status` reports the listing's steps first (`.readingLibrary`, `.listingLibrary`, `.savingLibrary`), then `.readingFaces(read:faces:)`, then `.ready`.
-- `photos.faces` follows the run on its own: `.listingLibrary`, then `.reading(read:of:faces:)`, the photos read of those unread when it began and the faces found, then `.grouping`, then `.done(summary)`. A run that fails or is stopped reads `.failed(error)` with the error the call threw; a stop reads `indexing.cancelled`. It is the directory's, so a run from any `PhotoIndex` of it shows, and `photos.setup` reads it beside the other stages (see [Every stage at once](doc:Indexing#Every-stage-at-once)). A later PoolKit can add a case, so a `switch` over it ends in `default`.
+- `status` reports the listing's steps first (`.readingLibrary`, `.listingLibrary`, `.savingLibrary`), then `.readingFaces(read:faces:)` while photos are unread, then `.ready`.
+- `photos.faces` follows the run on its own: `.listingLibrary`, then `.reading(read:of:faces:)`, the photos read of those unread when it began and the faces found, then `.grouping`, then `.done(summary)`. A run the power setting holds reads `.paused(reason, read:of:)`; a `readFaces()` your app calls is never held, only a pass or a run PoolKit goes on with by itself. A run that fails or is stopped reads `.failed(error)` with the error the call threw; a stop reads `indexing.cancelled`. It is the directory's, so a run from any `PhotoIndex` of it shows, and `photos.setup` reads it beside the other stages (see [Every stage at once](doc:Indexing#Every-stage-at-once)). A later PoolKit can add a case, so a `switch` over it ends in `default`.
 - Cancel the task to stop. The faces saved so far stay, and the next call reads the rest.
 - Grouping comes last. A call stopped before it leaves the grouping owed, and the next call groups even when no photo is left to read.
 - A photo that cannot be loaded or read now counts as `unreadable` and waits for the next call.
-- A background wake never reads faces. Call `readFaces()` while the app is open.
+- A background wake never reads faces. Call `readFaces()` or `index()` while the app is open.
+
+An app that searches and finds people calls `index()` alone. With `config.faces` set, a pass reads faces once its photos are embedded: in the same run, it reads the faces of every still but screenshots, newest first, and groups them into people, and `faces` follows it from `.reading(read:of:faces:)`: a pass sets no `.listingLibrary`.
+
+- The power setting pauses the faces as it pauses the embedding. The pass returns with `paused` set, the faces read so far stay, and grouping waits for the run that reads the rest.
+- While the face model is not installed (`FaceSetup.isInstalled` returns false) or cannot load, the pass leaves the faces out and ends well. They stay owed in `unfinished`, and a later pass reads them. A model that cannot load sets `faces` to `.failed` with the reason. Any other face failure fails the call, with every photo it embedded saved.
+- A setup of your own says whether its model is there through `isInstalled`, asked without loading it. Without one, PoolKit takes the model as installed, so a missing model fails each pass's face reading and the faces wait for the next.
 
 ## List, name and correct people
 
