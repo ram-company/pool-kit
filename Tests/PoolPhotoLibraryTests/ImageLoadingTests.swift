@@ -280,17 +280,29 @@ struct ImageLoadingTests {
     @Test func assetCacheBoundsAndExpiresPrefetchedHandles() {
         let cache = AssetCache<Int>(maxCount: 2, ttl: .seconds(10))
         let start = ContinuousClock.now
-        cache.insert(["a": 1, "b": 2], now: start)
-        #expect(cache.get("a", now: start.advanced(by: .seconds(5))) == 1)
-        #expect(cache.get("b", now: start.advanced(by: .seconds(5))) == 2)
+        cache.insert(["a": 1, "b": 2], revision: 1, now: start)
+        #expect(cache.get("a", revision: 1, now: start.advanced(by: .seconds(5))) == 1)
+        #expect(cache.get("b", revision: 1, now: start.advanced(by: .seconds(5))) == 2)
         // Inserting past maxCount evicts the previous page so memory stays bounded.
-        cache.insert(["c": 3], now: start.advanced(by: .seconds(5)))
-        #expect(cache.get("a", now: start.advanced(by: .seconds(5))) == nil)
-        #expect(cache.get("c", now: start.advanced(by: .seconds(5))) == 3)
+        cache.insert(["c": 3], revision: 1, now: start.advanced(by: .seconds(5)))
+        #expect(cache.get("a", revision: 1, now: start.advanced(by: .seconds(5))) == nil)
+        #expect(cache.get("c", revision: 1, now: start.advanced(by: .seconds(5))) == 3)
         // Expired entries are dropped on read.
-        #expect(cache.get("c", now: start.advanced(by: .seconds(20))) == nil)
-        cache.insert(["d": 4], now: start.advanced(by: .seconds(20)))
+        #expect(cache.get("c", revision: 1, now: start.advanced(by: .seconds(20))) == nil)
+        cache.insert(["d": 4], revision: 1, now: start.advanced(by: .seconds(20)))
         cache.clear()
-        #expect(cache.get("d", now: start.advanced(by: .seconds(20))) == nil)
+        #expect(cache.get("d", revision: 1, now: start.advanced(by: .seconds(20))) == nil)
+    }
+
+    /// A handle is a snapshot of the photo: after any change to the library it is fetched again.
+    @Test func aLibraryChangeDropsPrefetchedHandles() {
+        let cache = AssetCache<Int>()
+        cache.insert(["a": 1], revision: 1)
+        #expect(cache.get("a", revision: 2) == nil)
+        #expect(cache.get("a", revision: 1) == nil)
+        // Fetched across a change: kept under the revision before it, so the current revision never reads it.
+        cache.insert(["b": 2], revision: 2)
+        cache.insert(["c": 3], revision: 2)
+        #expect(cache.get("b", revision: 3) == nil && cache.get("c", revision: 3) == nil)
     }
 }

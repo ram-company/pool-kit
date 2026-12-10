@@ -291,11 +291,14 @@ public struct PhotoLibrarySource: AssetSource {
             case .notHeld, nil: break
             }
             if let photoKit = loader as? PhotoKitImageLoader {
+                // The lookup and the full request share one 5 s wait, as they did before the lookup was its own step.
+                let deadline = ContinuousClock.now + .seconds(5)
                 guard let resolved = try await resolvedAsset(asset.id, timeout: .seconds(5)) else { return nil }
                 let sized = PhotoKitImageLoader.sized(asset, by: resolved)
                 let size = AssetSources.indexingTargetSize(width: sized.pixelWidth, height: sized.pixelHeight, side: side)
                 guard size.width > 0 else { return nil }
-                if let image = try? await indexingImage(for: resolved, size: size, stage: .localFull, timeout: .seconds(5), photoKit: photoKit) {
+                let left = deadline - .now
+                if left > .zero, let image = try? await indexingImage(for: resolved, size: size, stage: .localFull, timeout: left, photoKit: photoKit) {
                     return image
                 }
                 guard !Task.isCancelled else { return nil }
@@ -525,12 +528,12 @@ public struct PhotoLibrarySource: AssetSource {
     }
 
     func resolvedAsset(_ id: String) async -> PHAsset? {
-        if let cached = assetCache.get(id) { return cached }
+        if let cached = assetCache.get(id, revision: changeRevision) { return cached }
         return await Self.fetched(id)
     }
 
     func resolvedAsset(_ id: String, timeout: Duration) async throws(LoadTimedOut) -> PHAsset? {
-        if let cached = assetCache.get(id) { return cached }
+        if let cached = assetCache.get(id, revision: changeRevision) { return cached }
         switch try await Self.within(timeout, { () async throws(ImageFailure) in
             guard let asset = await Self.fetched(id) else { throw .missing }
             return asset
@@ -803,7 +806,9 @@ extension PhotoLibrarySource: BatchAssetLookup {
     package func prefetchAssets(ids: [String], for kind: PrefetchKind) async {
         guard images is PhotoKitImageLoader, !ids.isEmpty else { return }
         if kind == .indexing, readsCopiesFromDisk { return }
-        let missing = ids.filter { assetCache.get($0) == nil }
+        // Read before the fetch: handles fetched across a change are kept under the revision before it, so never used.
+        let revision = changeRevision
+        let missing = ids.filter { assetCache.get($0, revision: revision) == nil }
         guard !missing.isEmpty else { return }
         for start in stride(from: 0, to: missing.count, by: 256) {
             if Task.isCancelled { break }
@@ -811,7 +816,7 @@ extension PhotoLibrarySource: BatchAssetLookup {
             guard case .success(let batch)? = try? await Self.within(.seconds(5), { () async throws(ImageFailure) in
                 await Self.lookUp { Self.fetchBatch(chunk) } ?? [:]
             }) else { break }
-            assetCache.insert(batch)
+            assetCache.insert(batch, revision: revision)
         }
     }
 
@@ -822,10 +827,13 @@ extension PhotoLibrarySource: BatchAssetLookup {
 
 /// Bounded per-source cache of `PHAsset` handles prefetched for the current indexing or job page.
 /// Avoids repeating single-ID `PHAsset.fetchAssets` XPC round-trips through the 4-slot lookup queue.
+/// A handle is a snapshot: any change to the library (an edit, a deletion, a new selection) raises the
+/// revision, and handles of another revision are never returned.
 final class AssetCache<Handle: Sendable>: Sendable {
     private struct State {
         var handles: [String: Handle] = [:]
         var updatedAt: ContinuousClock.Instant = .now
+        var revision = Int.min
     }
 
     private let state = Mutex(State())
@@ -837,9 +845,9 @@ final class AssetCache<Handle: Sendable>: Sendable {
         self.ttl = ttl
     }
 
-    func get(_ id: String, now: ContinuousClock.Instant = .now) -> Handle? {
+    func get(_ id: String, revision: Int, now: ContinuousClock.Instant = .now) -> Handle? {
         state.withLock { state in
-            guard now - state.updatedAt < ttl else {
+            guard state.revision == revision, now - state.updatedAt < ttl else {
                 state.handles.removeAll(keepingCapacity: false)
                 return nil
             }
@@ -847,12 +855,13 @@ final class AssetCache<Handle: Sendable>: Sendable {
         }
     }
 
-    func insert(_ batch: [String: Handle], now: ContinuousClock.Instant = .now) {
+    func insert(_ batch: [String: Handle], revision: Int, now: ContinuousClock.Instant = .now) {
         guard !batch.isEmpty else { return }
         state.withLock { state in
-            if now - state.updatedAt >= ttl || state.handles.count + batch.count > maxCount {
+            if state.revision != revision || now - state.updatedAt >= ttl || state.handles.count + batch.count > maxCount {
                 state.handles.removeAll(keepingCapacity: true)
             }
+            state.revision = revision
             state.updatedAt = now
             for (id, handle) in batch {
                 if state.handles.count >= maxCount { break }
