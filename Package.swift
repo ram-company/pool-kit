@@ -145,7 +145,11 @@ let package = Package(
         .target(name: "PoolFaces", swiftSettings: strict),
         .target(name: "PoolFacesVision", dependencies: ["PoolFaces"], swiftSettings: strict),
         .target(name: "PoolFacesCoreML", dependencies: ["PoolFaces", "IndexingPipelineKit"], swiftSettings: strict),
-        .target(name: "PoolFaceGrouping", dependencies: ["PoolFaces", "PoolPeople", "PoolIndex", "PoolSearch", "PoolSources"], swiftSettings: strict),
+        .target(
+            name: "PoolFaceGrouping",
+            dependencies: ["PoolFaces", "PoolPeople", "PoolIndex", "PoolSearch", "PoolSources"],
+            cSettings: [.define("ACCELERATE_NEW_LAPACK")],
+            swiftSettings: strict),
         .target(name: "PoolFacesTesting", dependencies: ["PoolFaces"], swiftSettings: strict),
         .target(name: "PoolPeople", dependencies: ["PoolFaces"], swiftSettings: strict),
         .target(name: "PoolPeopleFile", dependencies: ["PoolPeople"], swiftSettings: strict),
