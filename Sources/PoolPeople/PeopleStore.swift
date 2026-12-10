@@ -53,6 +53,9 @@ public import Foundation
     public var id: Int
     public var date: Date
     public var kind: Kind
+    /// Set on a `different` whose first faces were taken out of a group the second stay in: they no longer
+    /// count as on a side with those faces in an earlier decision. Nil in records written before it.
+    public var leaves: Bool?
 }
 
 /// A person a source already names, for checking a new name against and for joining.
@@ -90,6 +93,9 @@ public import Foundation
     case reject(faces: [FaceAnchor], from: PersonReference)
     case rejectPhoto(photo: String, from: PersonReference)
     case different(SubjectReference, SubjectReference)
+    /// `faces` are not the person the rest of their group is, `others` the group's faces that stay: recorded as
+    /// different people, and `faces` leave whatever side they shared with `others` in an earlier decision.
+    case leaveGroup(faces: [FaceAnchor], others: [FaceAnchor])
     case ignore(faces: [FaceAnchor])
     /// Takes back the decision with this id, or the latest one that still holds.
     case undo(Int?)
@@ -253,7 +259,7 @@ public enum PeopleError: Error, Sendable, Hashable {
         func requireFaces(_ faces: [FaceAnchor]) throws(PeopleError) {
             guard !faces.isEmpty else { throw .invalid("There are no faces to act on.") }
         }
-        var person: Person?, undone: PeopleDecision?, removed = [Person]()
+        var person: Person?, undone: PeopleDecision?, removed = [Person](), leaves: Bool?
         let kind: PeopleDecision.Kind
         switch change {
         case .name(let faces, let name, let merge):
@@ -305,6 +311,12 @@ public enum PeopleError: Error, Sendable, Hashable {
             }
             guard sides[0] != sides[1] else { throw .invalid("Both sides are the same person.") }
             kind = .different(sides[0], sides[1])
+        case .leaveGroup(let faces, let others):
+            try requireFaces(faces)
+            try requireFaces(others)
+            guard Set(faces).isDisjoint(with: others) else { throw .invalid("A face cannot leave a group it stays in.") }
+            kind = .different(.faces(faces), .faces(others))
+            leaves = true
         case .ignore(let faces):
             try requireFaces(faces)
             kind = .ignore(faces: faces)
@@ -343,7 +355,7 @@ public enum PeopleError: Error, Sendable, Hashable {
                 }
             }
         }
-        let decision = PeopleDecision(id: nextDecision, date: now, kind: kind)
+        let decision = PeopleDecision(id: nextDecision, date: now, kind: kind, leaves: leaves)
         nextDecision += 1
         decisions.append(decision)
         return Applied(decision: decision, person: person, undone: undone, removed: removed)

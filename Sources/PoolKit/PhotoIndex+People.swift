@@ -293,21 +293,32 @@ extension PhotoIndex {
     }
 
     /// "This is not them": `face` leaves `person` and never joins them again. For someone named, the face
-    /// stops counting as theirs at once. For a group nobody named, the face and the group's other faces are
-    /// recorded as different people, and faces are grouped again before this returns, through the same writer
-    /// as `readFaces()`: it waits for a pass of this directory in this process, and while another process
-    /// indexes the directory it throws `index.indexer_running`. A group of one face cannot lose it.
+    /// stops counting as theirs at once. For a group nobody named, the face is recorded apart from the group's
+    /// other faces and faces are grouped again before this returns, through the same writer as `readFaces()`: it
+    /// waits for a pass of this directory in this process, and while another process indexes the directory it
+    /// throws `index.indexer_running` and records nothing. A group of one face cannot lose it.
     @concurrent public func reject(_ face: PersonFace, from person: PersonSummary) async throws(PhotoIndexError) {
         guard let named = person.seen.person else {
-            try await edit(person) { people throws(PhotoIndexError) in
-                let group = try Self.group(person, in: people)
-                let found = People.Anchors(Array(people.faces.values), resolving: [face.anchor]).face(at: face.anchor)
-                guard let found, group.faces.contains(found) else { throw .people(.changed) }
-                let others = people.exemplars(of: group.faces.filter { $0 != found })
-                guard !others.isEmpty else { throw .people(.invalid("A group of one face cannot lose it: ignore the face instead.")) }
-                return [.different(.faces([face.anchor]), .faces(others))]
+            guard let setup = config.faces else { throw .notSupported("People need a face model: set config.faces and call readFaces().") }
+            // The edit and the grouping it calls for go together: the writer first, then the people file, as `readFaces()` takes them.
+            try await writer.pass(for: nil, open: opener(.writing), progress: { _ in }) { [self] store, _ in
+                do throws(PhotoIndexError) {
+                    try await edit(person, writing: store) { people throws(PhotoIndexError) in
+                        let group = try Self.group(person, in: people)
+                        let found = People.Anchors(Array(people.faces.values), resolving: [face.anchor]).face(at: face.anchor)
+                        guard let found, group.faces.contains(found) else { throw .people(.changed) }
+                        // Every face that stays, not only exemplars: a grouper that seeds people from what the person said
+                        // (Desert Ant's) would otherwise let the unnamed rest gather around the face that left.
+                        let others = group.faces.filter { $0 != found }.compactMap { people.faces[$0]?.anchor }
+                        guard !others.isEmpty else { throw .people(.invalid("A group of one face cannot lose it: ignore the face instead.")) }
+                        return [.leaveGroup(faces: [face.anchor], others: others)]
+                    }
+                    try Self.regroup(store, setup: setup, people: config.people)
+                    return .success(())
+                } catch {
+                    return .failure(Task.isCancelled ? .indexing(.cancelled) : error)
+                }
             }
-            try await regroup()
             return
         }
         try await edit(person) { people throws(PhotoIndexError) in
@@ -318,22 +329,18 @@ extension PhotoIndex {
         }
     }
 
-    /// Groups the index's faces again under what the record says now, through the writer, as `readFaces()` ends.
-    private func regroup() async throws(PhotoIndexError) {
-        guard let setup = config.faces else { throw .notSupported("People need a face model: set config.faces and call readFaces().") }
-        try await writer.exclusively(open: opener(.writing)) { [self] store throws(PhotoIndexError) in
-            let index = try Self.peopleIndex(store)
-            let record = try Self.record(config.people)
-            do throws(GroupingError<IndexError>) {
-                _ = try People.regroup(index: index, record: record, sources: [setup.source], grouper: { source, _ in setup.makeGrouper(source) })
-            } catch {
-                switch error {
-                case .index(let error): throw .index(error)
-                case .grouper(let error): throw .faces(error)
-                }
+    /// Groups the index's faces again under what the record says now, as `readFaces()` ends.
+    private static func regroup(_ store: OpenedIndex, setup: FaceSetup, people: any PeopleStore) throws(PhotoIndexError) {
+        let index = try peopleIndex(store)
+        let record = try record(people)
+        do throws(GroupingError<IndexError>) {
+            _ = try People.regroup(index: index, record: record, sources: [setup.source], grouper: { source, _ in setup.makeGrouper(source) })
+        } catch {
+            switch error {
+            case .index(let error): throw .index(error)
+            case .grouper(let error): throw .faces(error)
             }
         }
-        writer.noteChange()
     }
 
     /// "These are one person": `person`, someone named or a group nobody named, becomes `other`, who must be named.
@@ -346,8 +353,10 @@ extension PhotoIndex {
     }
 
     /// One save of `changes`, worked out on the people as they are now, refused when any of `seen` has changed.
-    private func edit(_ seen: PersonSummary..., changes: (People) throws(PhotoIndexError) -> [PeopleChange]) async throws(PhotoIndexError) {
-        let (people, record) = try await current()
+    private func edit(
+        _ seen: PersonSummary..., writing: OpenedIndex? = nil, changes: (People) throws(PhotoIndexError) -> [PeopleChange],
+    ) async throws(PhotoIndexError) {
+        let (people, record) = try await current(writing: writing)
         guard seen.allSatisfy({ $0.seen.revision == record.revision }) else { throw .people(.changed) }
         // Someone only a source named must still be named there: an edit would otherwise bring them back.
         for summary in seen {
@@ -361,11 +370,12 @@ extension PhotoIndex {
 
     /// The people as the index and the record give them now, and that record. As for a search, photos the
     /// person no longer shares leave the index first, and it reads again when more leave meanwhile.
-    private func current() async throws(PhotoIndexError) -> (People, PeopleRecord) {
+    /// Inside a writer run, `writing` is its store: photos the person stopped sharing leave through it.
+    private func current(writing: OpenedIndex? = nil) async throws(PhotoIndexError) -> (People, PeopleRecord) {
         guard let setup = config.faces else { throw .notSupported("People need a face model: set config.faces and call readFaces().") }
         let store = try await readable()
         for _ in 0..<2 {
-            if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
+            if case .withheld(let reason) = try await keepReadable(reading: store, writing: writing) { throw .source(reason) }
             guard let source = config.photoLibrary else { return try Self.current(store, setup: setup, store: config.people) }
             let before: Set<String>
             do throws(IndexError) { before = try store.photoIDs(source: source.id) } catch { throw .index(error) }

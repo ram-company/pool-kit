@@ -62,10 +62,13 @@ public struct FaceLabels: Sendable, Hashable {
     public var people: Set<String>
     /// Pairs of labels the person said are different people, each pair sorted.
     public var different: Set<[String]>
+    /// Labels of faces taken out of a group: not a person of their own, only apart from the faces that stay.
+    public var leaving: Set<String>
 
-    public init(labels: [Int64: Set<String>] = [:], people: Set<String> = [], different: Set<[String]> = []) {
+    public init(labels: [Int64: Set<String>] = [:], people: Set<String> = [], different: Set<[String]> = [], leaving: Set<String> = []) {
         self.labels = labels
         self.people = people
         self.different = different
+        self.leaving = leaving
     }
 }

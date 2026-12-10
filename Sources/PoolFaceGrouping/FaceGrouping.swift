@@ -59,6 +59,8 @@ public enum FaceGrouping: Sendable {
         public var people: Set<String> = []
         /// Pairs of labels the person said are different people, each pair sorted.
         public var different: Set<[String]> = []
+        /// Labels of faces taken out of a group: not a person of their own, only apart from the faces that stay.
+        public var leaving: Set<String> = []
 
         public init() { }
 
@@ -85,7 +87,9 @@ public enum FaceGrouping: Sendable {
             let faces = labels.filter { !$0.value.isEmpty }.sorted { $0.key < $1.key }
                 .map { "\($0.key)=\($0.value.sorted().map(escaped).joined(separator: ","))" }
             let pairs = different.map { $0.map(escaped).joined(separator: "|") }.sorted()
-            return [faces.joined(separator: ";"), people.sorted().map(escaped).joined(separator: ","), pairs.joined(separator: ";")].joined(separator: "#")
+            let parts = [faces.joined(separator: ";"), people.sorted().map(escaped).joined(separator: ","), pairs.joined(separator: ";")]
+            // Only when there are any, so the signature of constraints without them reads as before.
+            return (leaving.isEmpty ? parts : parts + [leaving.sorted().map(escaped).joined(separator: ",")]).joined(separator: "#")
         }
     }
 

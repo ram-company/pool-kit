@@ -84,6 +84,31 @@ import Testing
         #expect(named.people.map(\.name) == ["Anna"])
         #expect(named.people.first?.photoRows.count == 8)
     }
+
+    /// Face a is said apart from the group, then face b, while b was still on the group's side of the first.
+    @Test func onlyAFaceTakenOutOfAGroupLeavesTheSideItSharedAndUndoingItBringsItBack() throws {
+        let faces = try twoPeople().faces(source: nil, revision: nil)
+        let anchors = faces.map(\.anchor)
+        let (a, b, rest) = (anchors[0], anchors[1], Array(anchors[2..<8]))
+        func labels(_ record: PeopleRecord, _ anchor: FaceAnchor) -> Set<String> {
+            let id = try! #require(faces.first { $0.anchor == anchor }?.id)
+            return People.constraints(record: record, faces: faces).labels[id] ?? []
+        }
+        var record = PeopleRecord()
+        try record.apply(.leaveGroup(faces: [a], others: [b] + rest))
+        let taken = try record.apply(.leaveGroup(faces: [b], others: rest))
+        #expect(labels(record, b) == ["different 2.0"])
+        #expect(labels(record, rest[0]) == ["different 1.1", "different 2.1"])
+        try record.apply(.undo(taken.decision.id))
+        #expect(labels(record, b) == ["different 1.1"])
+
+        // A plain "different" of two sides of one face each takes nothing back, whichever is named first.
+        var plain = PeopleRecord()
+        try plain.apply(.different(.faces([a, b]), .faces([rest[0]])))
+        try plain.apply(.different(.faces([a]), .faces([b])))
+        #expect(labels(plain, a) == ["different 1.0", "different 2.0"])
+        #expect(labels(plain, b) == ["different 1.0", "different 2.1"])
+    }
 }
 
 /// `pool index --people` puts a grouping summary in its JSON document: its duration stays a number of seconds.

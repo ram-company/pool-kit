@@ -18,7 +18,8 @@
 
     /// The options and the gate joined as a stored grouping's digest has always joined them, so no
     /// grouping stored before this type existed is made again.
-    public var signature: String { "\(options)\u{1F}\(gate)" }
+    /// The split by conflicts between labels (PoolKit 0.5.1) groups differently from the split by a face's first label: groups made before it are made again.
+    public var signature: String { "\(options)\u{1F}\(gate)\u{1F}split 2" }
 
     public func groups(of faces: FacesToGroup, respecting said: FaceLabels) -> [[Int64]] {
         var strong = (ids: [Int64](), values: [Float]()), weak = (ids: [Int64](), values: [Float]())
@@ -44,8 +45,9 @@ extension FaceGrouping.Constraints {
         labels = said.labels
         people = said.people
         different = said.different
+        leaving = said.leaving
     }
 
     /// The same constraints as a grouper takes them.
-    public var said: FaceLabels { FaceLabels(labels: labels, people: people, different: different) }
+    public var said: FaceLabels { FaceLabels(labels: labels, people: people, different: different, leaving: leaving) }
 }

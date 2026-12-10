@@ -248,7 +248,7 @@ import Testing
         let smaller = try #require(after.first { $0.photoCount == 7 })
         #expect(!(try await index.faces(of: smaller)).contains(face))
         // The summary read before the reject no longer matches what the group is.
-        await #expect(throws: PhotoIndexError.self) { try await index.reject(face, from: group) }
+        await #expect { try await index.reject(face, from: group) } throws: { ($0 as? PhotoIndexError)?.code == "people.changed" }
 
         // Grouping again, as the next read does, keeps the face out.
         try await index.readFaces()
