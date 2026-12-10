@@ -307,9 +307,10 @@ extension PhotoIndex {
                         let group = try Self.group(person, in: people)
                         let found = People.Anchors(Array(people.faces.values), resolving: [face.anchor]).face(at: face.anchor)
                         guard let found, group.faces.contains(found) else { throw .people(.changed) }
-                        // Every face that stays, not only exemplars: a grouper that seeds people from what the person said
-                        // (Desert Ant's) would otherwise let the unnamed rest gather around the face that left.
-                        let others = group.faces.filter { $0 != found }.compactMap { people.faces[$0]?.anchor }
+                        // Up to 1,000 faces that stay, the best first, not 24 exemplars: a grouper that seeds people from what
+                        // the person said (Desert Ant's) lets the unnamed rest gather around the face that left. The cap keeps
+                        // the people file, read whole on every people call, from growing by a large group per reject.
+                        let others = people.bestShots(of: group.faces.filter { $0 != found }, limit: 1_000).map(\.anchor)
                         guard !others.isEmpty else { throw .people(.invalid("A group of one face cannot lose it: ignore the face instead.")) }
                         return [.leaveGroup(faces: [face.anchor], others: others)]
                     }

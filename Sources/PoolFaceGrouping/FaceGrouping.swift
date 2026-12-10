@@ -262,7 +262,11 @@ public enum FaceGrouping: Sendable {
     private static func split(_ group: [Int], in faces: Faces, constraints: Constraints) -> [[Int]] {
         let labelled = group.filter { !(constraints.labels[faces.ids[$0]] ?? []).isEmpty }.sorted { faces.ids[$0] < faces.ids[$1] }
         let sets = labelled.map { constraints.labels[faces.ids[$0]] ?? [] }
-        guard sets.indices.contains(where: { a in sets.indices.contains { b in a < b && constraints.conflict(sets[a], sets[b]) } }) else { return [group] }
+        // The faces a decision names share one set of labels: comparing the sets, not the faces, keeps this small.
+        let distinct = Array(Set(sets))
+        guard distinct.indices.contains(where: { a in distinct.indices.contains { b in a < b && constraints.conflict(distinct[a], distinct[b]) } }) else {
+            return [group]
+        }
         var parts = [(members: [Int], labels: Set<String>)]()
         for (member, labels) in zip(labelled, sets) {
             let row = faces.row(member)
