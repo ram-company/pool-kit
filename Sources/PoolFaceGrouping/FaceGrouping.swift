@@ -201,8 +201,13 @@ public enum FaceGrouping: Sendable {
     /// A group may be re-grouped this many times, each 5% stricter, before it is kept as it is.
     static let maximumRounds = 6
 
-    /// Cap on undirected edges cached during the single-pass similarity sweep (~128 MB); denser graphs fall back to streaming passes.
+    /// Undirected edges kept from the one similarity sweep, 8 bytes each and held twice while the workers' shares are
+    /// joined: a denser graph streams its tiles again instead. Smaller where a pass shares the phone's memory with the app.
+    #if os(macOS)
     private static let maxCachedEdges = 16_000_000
+    #else
+    private static let maxCachedEdges = 2_000_000
+    #endif
 
     private static func cluster(_ members: [Int], in faces: Faces, link: Float, options: Options, round: Int) -> [[Int]] {
         let count = members.count
