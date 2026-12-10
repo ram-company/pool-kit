@@ -129,4 +129,32 @@ A Thing's `/v1/go` link, or a card action's `url`, opens the thing's own page wh
 
 ## Errors
 
-Errors are JSON with an `error` message: `400` for a bad request, `401` for a missing, unknown or revoked key, `404` for an unknown id or action, `429` over a limit, `502` when reading the screenshot failed.
+Every answer carries a `Pool-Request-Id` header. An error from `/v1/things` and the routes under it is JSON with one `error` object:
+
+```json
+{
+  "error": {
+    "code": "invalid_request",
+    "message": "image: Invalid input: expected string, received undefined",
+    "retryable": false,
+    "param": "image",
+    "request_id": "req_9f2c…"
+  }
+}
+```
+
+Branch on `code`, show `message` to a developer, and quote `request_id` when you ask us about a request. `retryable` says whether the same request can succeed later; `param` names the request field that failed.
+
+| Code | Status | |
+| --- | --- | --- |
+| `invalid_request` | 400 | The request failed the schema. |
+| `unauthorized` | 401 | A missing, malformed, unknown or revoked key. |
+| `forbidden` | 403 | The key may not do this. |
+| `not_found` | 404 | An unknown id, action or route. |
+| `rate_limited` | 429 | Over the key's rate. Retry after `Retry-After` seconds. |
+| `quota_exceeded` | 429 | A daily limit is used up: your team's cards or links, or the API's own budget. `Retry-After` counts down to midnight UTC. |
+| `upstream_failed` | 502 | Reading the screenshot failed. Try again. |
+| `unavailable` | 503 | Something the API needs is not answering. Try again. |
+| `internal_error` | 500 | A fault on our side. |
+
+New codes may appear, so treat an unknown one by its status. `POST /v1/card` answers the earlier form, `{ "error": "message" }`, with the same statuses.
