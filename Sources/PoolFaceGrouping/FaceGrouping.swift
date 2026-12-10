@@ -1,6 +1,7 @@
 internal import Accelerate
 import Foundation
 internal import PoolFaces
+import Synchronization
 
 /// Groups face vectors into people. The result depends only on which faces go in, never on their
 /// order: faces are sorted by id first, every comparison is exact (no sampling, no index), and ties
@@ -110,10 +111,24 @@ public enum FaceGrouping: Sendable {
         /// The same faces by ascending id, each vector at unit length.
         public func canonical() -> Faces {
             let order = ids.indices.sorted { ids[$0] < ids[$1] }
+            let dimension = dimension
             var sorted = [Float](repeating: 0, count: values.count)
-            for (row, from) in order.enumerated() {
-                let vector = FaceVector.normalized(Array(values[from * dimension..<(from + 1) * dimension]))
-                sorted.replaceSubrange(row * dimension..<(row + 1) * dimension, with: vector)
+            values.withUnsafeBufferPointer { src in
+                sorted.withUnsafeMutableBufferPointer { dst in
+                    guard let srcBase = src.baseAddress, let dstBase = dst.baseAddress else { return }
+                    for (row, from) in order.enumerated() {
+                        let s = srcBase + from * dimension
+                        let d = dstBase + row * dimension
+                        var sumSq: Float = 0
+                        vDSP_svesq(s, 1, &sumSq, vDSP_Length(dimension))
+                        var norm = sqrt(sumSq)
+                        if norm > 0 {
+                            vDSP_vsdiv(s, 1, &norm, d, 1, vDSP_Length(dimension))
+                        } else {
+                            d.update(from: s, count: dimension)
+                        }
+                    }
+                }
             }
             return Faces(ids: order.map { ids[$0] }, dimension: dimension, values: sorted)
         }
@@ -132,25 +147,51 @@ public enum FaceGrouping: Sendable {
         groups = merged(groups, in: faces, options: options, constraints: constraints)
         var result = groups.map { $0.map { faces.ids[$0] } }
         if let weak = weak?.canonical(), weak.dimension == faces.dimension, !groups.isEmpty {
-            let centres = groups.map { centre(of: $0, in: faces) }
+            let dimension = faces.dimension
+            let groupCount = groups.count
+            var centres = [Float]()
+            centres.reserveCapacity(groupCount * dimension)
+            for group in groups { centres += centre(of: group, in: faces) }
             // What each group's faces were said to be, kept up as faces join: a face named for one
             // person never joins another person's group, however alike the two look.
             var labels = groups.map { group in group.reduce(into: Set<String>()) { $0.formUnion(constraints.labels[faces.ids[$1]] ?? []) } }
-            for row in weak.ids.indices {
-                let own = constraints.labels[weak.ids[row]] ?? []
-                var best = (similarity: -Float.infinity, group: 0), second = -Float.infinity
-                for (group, centre) in centres.enumerated() where own.isEmpty || !constraints.conflict(own, labels[group]) {
-                    let similarity = vDSP.dot(weak.row(row), centre)
-                    if similarity > best.similarity {
-                        second = best.similarity
-                        best = (similarity, group)
-                    } else if similarity > second {
-                        second = similarity
+            let weakCount = weak.ids.count
+            let block = max(1, min(512, 4_000_000 / max(1, groupCount)))
+            var similarities = [Float](repeating: 0, count: block * groupCount)
+            weak.values.withUnsafeBufferPointer { weakBuf in
+                centres.withUnsafeBufferPointer { centreBuf in
+                    similarities.withUnsafeMutableBufferPointer { simBuf in
+                        guard let weakBase = weakBuf.baseAddress, let centreBase = centreBuf.baseAddress, let simBase = simBuf.baseAddress else { return }
+                        for first in stride(from: 0, to: weakCount, by: block) {
+                            let height = min(block, weakCount - first)
+                            cblas_sgemm(
+                                CblasRowMajor, CblasNoTrans, CblasTrans,
+                                Int32(height), Int32(groupCount), Int32(dimension),
+                                1.0, weakBase + first * dimension, Int32(dimension),
+                                centreBase, Int32(dimension),
+                                0.0, simBase, Int32(groupCount),
+                            )
+                            for offset in 0..<height {
+                                let row = first + offset
+                                let own = constraints.labels[weak.ids[row]] ?? []
+                                var best = (similarity: -Float.infinity, group: 0), second = -Float.infinity
+                                let simRow = simBase + offset * groupCount
+                                for group in 0..<groupCount where own.isEmpty || !constraints.conflict(own, labels[group]) {
+                                    let similarity = simRow[group]
+                                    if similarity > best.similarity {
+                                        second = best.similarity
+                                        best = (similarity, group)
+                                    } else if similarity > second {
+                                        second = similarity
+                                    }
+                                }
+                                if best.similarity >= options.attach, best.similarity - second >= options.attachMargin {
+                                    result[best.group].append(weak.ids[row])
+                                    labels[best.group].formUnion(own)
+                                }
+                            }
+                        }
                     }
-                }
-                if best.similarity >= options.attach, best.similarity - second >= options.attachMargin {
-                    result[best.group].append(weak.ids[row])
-                    labels[best.group].formUnion(own)
                 }
             }
         }
@@ -160,44 +201,191 @@ public enum FaceGrouping: Sendable {
     /// A group may be re-grouped this many times, each 5% stricter, before it is kept as it is.
     static let maximumRounds = 6
 
+    /// Cap on undirected edges cached during the single-pass similarity sweep (~128 MB); denser graphs fall back to streaming passes.
+    private static let maxCachedEdges = 16_000_000
+
     private static func cluster(_ members: [Int], in faces: Faces, link: Float, options: Options, round: Int) -> [[Int]] {
         let count = members.count
         guard count > options.minimumNeighbours else { return [] }
         let dimension = faces.dimension
-        var rows = [Float](repeating: 0, count: count * dimension)
-        for (row, member) in members.enumerated() { rows.replaceSubrange(row * dimension..<(row + 1) * dimension, with: faces.row(member)) }
-        var columns = [Float](repeating: 0, count: count * dimension)
-        vDSP_mtrans(rows, 1, &columns, 1, vDSP_Length(dimension), vDSP_Length(count))
-
-        // Similarities of a block of faces with every face, a block at a time so memory stays small.
-        let block = max(1, min(512, 4_000_000 / count))
-        var similarity = [Float](repeating: 0, count: block * count)
-        func eachBlock(_ visit: (_ first: Int, _ height: Int, _ similarity: [Float]) -> Void) {
-            for first in stride(from: 0, to: count, by: block) {
-                let height = min(block, count - first)
-                rows.withUnsafeBufferPointer { rows in
-                    vDSP_mmul(rows.baseAddress! + first * dimension, 1, columns, 1, &similarity, 1, vDSP_Length(height), vDSP_Length(count), vDSP_Length(dimension))
+        let contiguous = round == 0 && count == faces.ids.count
+        let copiedRows: [Float]
+        if contiguous {
+            copiedRows = []
+        } else {
+            var packed = [Float](repeating: 0, count: count * dimension)
+            faces.values.withUnsafeBufferPointer { src in
+                packed.withUnsafeMutableBufferPointer { dst in
+                    guard let srcBase = src.baseAddress, let dstBase = dst.baseAddress else { return }
+                    for (row, member) in members.enumerated() {
+                        (dstBase + row * dimension).update(from: srcBase + member * dimension, count: dimension)
+                    }
                 }
-                visit(first, height, similarity)
+            }
+            copiedRows = packed
+        }
+        let source = contiguous ? faces.values : copiedRows
+
+        // Upper-triangle tiles of `source * source^T` via BLAS GEMM: half the FLOPs and no transpose copy.
+        let block = min(count, 512)
+        var tile = [Float](repeating: 0, count: block * block)
+        func eachUpperTile(_ visit: (_ firstA: Int, _ hA: Int, _ firstB: Int, _ hB: Int, _ sim: UnsafePointer<Float>) -> Void) {
+            source.withUnsafeBufferPointer { rows in
+                tile.withUnsafeMutableBufferPointer { sim in
+                    guard let rowsBase = rows.baseAddress, let simBase = sim.baseAddress else { return }
+                    for firstA in stride(from: 0, to: count, by: block) {
+                        let hA = min(block, count - firstA)
+                        for firstB in stride(from: firstA, to: count, by: block) {
+                            let hB = min(block, count - firstB)
+                            cblas_sgemm(
+                                CblasRowMajor, CblasNoTrans, CblasTrans,
+                                Int32(hA), Int32(hB), Int32(dimension),
+                                1.0, rowsBase + firstA * dimension, Int32(dimension),
+                                rowsBase + firstB * dimension, Int32(dimension),
+                                0.0, simBase, Int32(hB),
+                            )
+                            visit(firstA, hA, firstB, hB, UnsafePointer(simBase))
+                        }
+                    }
+                }
             }
         }
 
         var neighbours = [Int](repeating: 0, count: count)
-        eachBlock { first, height, similarity in
-            for row in 0..<height {
-                var found = -1
-                for column in 0..<count where similarity[row * count + column] >= link { found += 1 }
-                neighbours[first + row] = found
+        var edgeA = [Int32]()
+        var edgeB = [Int32]()
+        var overflow = false
+
+        let tileCoords: [(firstA: Int, firstB: Int)] = {
+            var coords = [(Int, Int)]()
+            for firstA in stride(from: 0, to: count, by: block) {
+                for firstB in stride(from: firstA, to: count, by: block) { coords.append((firstA, firstB)) }
+            }
+            return coords
+        }()
+        let workers = count >= 1024 ? min(ProcessInfo.processInfo.activeProcessorCount, max(1, tileCoords.count / 4)) : 1
+        if workers > 1 {
+            struct Shard: Sendable {
+                var neighbours: [Int]
+                var edgeA: [Int32]
+                var edgeB: [Int32]
+                var overflow: Bool
+            }
+            let perWorkerCap = maxCachedEdges / workers
+            let collected = Mutex<[Shard]>([])
+            let countLocal = count, dimensionLocal = dimension, blockLocal = block, linkLocal = link
+            source.withUnsafeBufferPointer { rows in
+                guard let rowsBase = rows.baseAddress else { return }
+                let rowsAddr = UInt(bitPattern: rowsBase)
+                DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                    guard let base = UnsafePointer<Float>(bitPattern: rowsAddr) else { return }
+                    var localTile = [Float](repeating: 0, count: blockLocal * blockLocal)
+                    var localNeighbours = [Int](repeating: 0, count: countLocal)
+                    var localA = [Int32]()
+                    var localB = [Int32]()
+                    var localOverflow = false
+                    localTile.withUnsafeMutableBufferPointer { sim in
+                        guard let simBase = sim.baseAddress else { return }
+                        for index in stride(from: worker, to: tileCoords.count, by: workers) {
+                            let (firstA, firstB) = tileCoords[index]
+                            let hA = min(blockLocal, countLocal - firstA)
+                            let hB = min(blockLocal, countLocal - firstB)
+                            cblas_sgemm(
+                                CblasRowMajor, CblasNoTrans, CblasTrans,
+                                Int32(hA), Int32(hB), Int32(dimensionLocal),
+                                1.0, base + firstA * dimensionLocal, Int32(dimensionLocal),
+                                base + firstB * dimensionLocal, Int32(dimensionLocal),
+                                0.0, simBase, Int32(hB),
+                            )
+                            let diagonal = firstA == firstB
+                            for r in 0..<hA {
+                                let a = firstA + r
+                                let rowBase = simBase + r * hB
+                                let cStart = diagonal ? (r + 1) : 0
+                                for c in cStart..<hB where rowBase[c] >= linkLocal {
+                                    let b = firstB + c
+                                    localNeighbours[a] += 1
+                                    localNeighbours[b] += 1
+                                    if !localOverflow {
+                                        if localA.count < perWorkerCap {
+                                            localA.append(Int32(a))
+                                            localB.append(Int32(b))
+                                        } else {
+                                            localOverflow = true
+                                            localA.removeAll(keepingCapacity: false)
+                                            localB.removeAll(keepingCapacity: false)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    collected.withLock { $0.append(Shard(neighbours: localNeighbours, edgeA: localA, edgeB: localB, overflow: localOverflow)) }
+                }
+            }
+            let shards = collected.withLock { $0 }
+            overflow = shards.contains(where: \.overflow)
+            let totalEdges = overflow ? 0 : shards.reduce(0) { $0 + $1.edgeA.count }
+            if !overflow {
+                edgeA.reserveCapacity(totalEdges)
+                edgeB.reserveCapacity(totalEdges)
+            }
+            for shard in shards {
+                for i in 0..<count { neighbours[i] += shard.neighbours[i] }
+                if !overflow {
+                    edgeA.append(contentsOf: shard.edgeA)
+                    edgeB.append(contentsOf: shard.edgeB)
+                }
+            }
+        } else {
+            eachUpperTile { firstA, hA, firstB, hB, sim in
+                let diagonal = firstA == firstB
+                for r in 0..<hA {
+                    let a = firstA + r
+                    let rowBase = sim + r * hB
+                    let cStart = diagonal ? (r + 1) : 0
+                    for c in cStart..<hB where rowBase[c] >= link {
+                        let b = firstB + c
+                        neighbours[a] += 1
+                        neighbours[b] += 1
+                        if !overflow {
+                            if edgeA.count < maxCachedEdges {
+                                edgeA.append(Int32(a))
+                                edgeB.append(Int32(b))
+                            } else {
+                                overflow = true
+                                edgeA.removeAll(keepingCapacity: false)
+                                edgeB.removeAll(keepingCapacity: false)
+                            }
+                        }
+                    }
+                }
             }
         }
+
         var isCore = neighbours.map { $0 >= options.minimumNeighbours }
         if options.density > 0 {
-            var densest = [Int](repeating: 0, count: count)
-            eachBlock { first, height, similarity in
-                for row in 0..<height {
-                    var most = 0
-                    for column in 0..<count where similarity[row * count + column] >= link { most = max(most, neighbours[column]) }
-                    densest[first + row] = most
+            // Self-similarity is 1.0 >= link (for any valid cosine threshold <= 1), so each face starts with its own count.
+            var densest = link <= 1 ? neighbours : [Int](repeating: 0, count: count)
+            if !overflow {
+                for index in edgeA.indices {
+                    let a = Int(edgeA[index]), b = Int(edgeB[index])
+                    if neighbours[b] > densest[a] { densest[a] = neighbours[b] }
+                    if neighbours[a] > densest[b] { densest[b] = neighbours[a] }
+                }
+            } else {
+                eachUpperTile { firstA, hA, firstB, hB, sim in
+                    let diagonal = firstA == firstB
+                    for r in 0..<hA {
+                        let a = firstA + r
+                        let rowBase = sim + r * hB
+                        let cStart = diagonal ? (r + 1) : 0
+                        for c in cStart..<hB where rowBase[c] >= link {
+                            let b = firstB + c
+                            if neighbours[b] > densest[a] { densest[a] = neighbours[b] }
+                            if neighbours[a] > densest[b] { densest[b] = neighbours[a] }
+                        }
+                    }
                 }
             }
             for face in 0..<count where Float(neighbours[face]) < options.density * Float(densest[face]) { isCore[face] = false }
@@ -213,16 +401,38 @@ public enum FaceGrouping: Sendable {
             return index
         }
         var nearCores = [Int: [Int]]()
-        eachBlock { first, height, similarity in
-            for row in 0..<height {
-                let face = first + row
-                if isCore[face] {
-                    for column in (face + 1)..<count where isCore[column] && similarity[row * count + column] >= link {
-                        let a = root(face), b = root(column)
-                        if a != b { parent[max(a, b)] = min(a, b) }
+        if !overflow {
+            for index in edgeA.indices {
+                let a = Int(edgeA[index]), b = Int(edgeB[index])
+                let coreA = isCore[a], coreB = isCore[b]
+                if coreA && coreB {
+                    let ra = root(a), rb = root(b)
+                    if ra != rb { parent[max(ra, rb)] = min(ra, rb) }
+                } else if coreA {
+                    nearCores[b, default: []].append(a)
+                } else if coreB {
+                    nearCores[a, default: []].append(b)
+                }
+            }
+        } else {
+            eachUpperTile { firstA, hA, firstB, hB, sim in
+                let diagonal = firstA == firstB
+                for r in 0..<hA {
+                    let a = firstA + r
+                    let rowBase = sim + r * hB
+                    let cStart = diagonal ? (r + 1) : 0
+                    for c in cStart..<hB where rowBase[c] >= link {
+                        let b = firstB + c
+                        let coreA = isCore[a], coreB = isCore[b]
+                        if coreA && coreB {
+                            let ra = root(a), rb = root(b)
+                            if ra != rb { parent[max(ra, rb)] = min(ra, rb) }
+                        } else if coreA {
+                            nearCores[b, default: []].append(a)
+                        } else if coreB {
+                            nearCores[a, default: []].append(b)
+                        }
                     }
-                } else if neighbours[face] > 0 {
-                    nearCores[face] = (0..<count).filter { isCore[$0] && similarity[row * count + $0] >= link }
                 }
             }
         }
@@ -298,10 +508,19 @@ public enum FaceGrouping: Sendable {
             centres.reserveCapacity(count * dimension)
             for group in groups { centres += centre(of: group, in: faces) }
             var labels = groups.map { group in group.reduce(into: Set<String>()) { $0.formUnion(constraints.labels[faces.ids[$1]] ?? []) } }
-            var transposed = [Float](repeating: 0, count: centres.count)
-            vDSP_mtrans(centres, 1, &transposed, 1, vDSP_Length(dimension), vDSP_Length(count))
             var similarity = [Float](repeating: 0, count: count * count)
-            vDSP_mmul(centres, 1, transposed, 1, &similarity, 1, vDSP_Length(count), vDSP_Length(count), vDSP_Length(dimension))
+            centres.withUnsafeBufferPointer { centreBuf in
+                similarity.withUnsafeMutableBufferPointer { simBuf in
+                    guard let centreBase = centreBuf.baseAddress, let simBase = simBuf.baseAddress else { return }
+                    cblas_sgemm(
+                        CblasRowMajor, CblasNoTrans, CblasTrans,
+                        Int32(count), Int32(count), Int32(dimension),
+                        1.0, centreBase, Int32(dimension),
+                        centreBase, Int32(dimension),
+                        0.0, simBase, Int32(count),
+                    )
+                }
+            }
             var pairs = [(similarity: Float, a: Int, b: Int)]()
             for a in 0..<count {
                 for b in (a + 1)..<count where similarity[a * count + b] >= options.merge { pairs.append((similarity[a * count + b], a, b)) }
