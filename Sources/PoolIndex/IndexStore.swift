@@ -159,7 +159,21 @@ public import PoolSources
     func pendingFaces(
         _ query: PhotoQuery, source: String, revision: String, after cursor: PendingCursor?, limit: Int,
     ) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]
+    func pendingFaceCount(_ query: PhotoQuery, source: String, revision: String) throws(Failure) -> Int
     func saveFaces(_ results: [(rowID: Int64, faces: [FoundFace])], source: String, revision: String) throws(Failure)
+}
+
+@_spi(PoolCLI) extension FaceIndex {
+    public func pendingFaceCount(_ query: PhotoQuery, source: String, revision: String) throws(Failure) -> Int {
+        var count = 0
+        var cursor: PendingCursor?
+        while true {
+            let rows = try pendingFaces(query, source: source, revision: revision, after: cursor, limit: 1024)
+            guard let last = rows.last else { return count }
+            count += rows.count { query.containsRegion($0.record) }
+            cursor = last.cursor
+        }
+    }
 }
 
 /// What a describer wrote about each still.

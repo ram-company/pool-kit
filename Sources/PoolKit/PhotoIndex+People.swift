@@ -343,21 +343,13 @@ extension PhotoIndex {
         }
     }
 
-    /// The stills `scope` leaves in that the model has not read, counted as the face job pages them.
+    /// The stills `scope` leaves in that the model has not read.
     private static func unreadFaces(
         in scope: PhotoQuery, of source: any AssetSource, model: (source: String, revision: String), _ store: OpenedIndex,
     ) throws(IndexError) -> Int {
         guard var scoped = Indexer<PhotoIndexError>.scope(scope, to: source) else { return 0 }
         if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
-        var unread = 0
-        var cursor: PendingCursor?
-        while true {
-            if Task.isCancelled { throw .cancelled }
-            let rows = try store.pendingFaces(scoped, source: model.source, revision: model.revision, after: cursor, limit: 1024)
-            guard let last = rows.last else { return unread }
-            unread += rows.count { scoped.containsRegion($0.record) }
-            cursor = last.cursor
-        }
+        return try store.pendingFaceCount(scoped, source: model.source, revision: model.revision)
     }
 
     /// Everyone in the photos: the people the app named, most photos first, then the groups nobody has

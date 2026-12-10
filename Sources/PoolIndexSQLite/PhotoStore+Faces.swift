@@ -13,22 +13,41 @@ extension PhotoStore {
     public func pendingFaces(
         _ query: PhotoQuery, source: String, revision: String, after cursor: PendingCursor?, limit: Int,
     ) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
-        let start = cursor ?? PendingCursor(creationDate: .greatestFiniteMagnitude, rowID: .max)
-        var (clauses, arguments) = Self.filters(for: query)
+        var (clauses, arguments) = Self.filters(for: query, preferDateOrder: true)
         clauses += [
-            "photo.kind != 'video'", "(COALESCE(photo.creationDate, -1), photo.rowid) < (?, ?)",
+            "photo.kind != 'video'",
             "NOT EXISTS (SELECT 1 FROM face_pass WHERE face_pass.photoID = photo.rowid AND face_pass.source = ? AND face_pass.revision = ?)",
         ]
-        _ = arguments.append(contentsOf: [start.creationDate, start.rowID, source, revision, limit])
-        let sql = "SELECT photo.*, COALESCE(photo.creationDate, -1) AS sortKey FROM photo WHERE \(clauses.joined(separator: " AND ")) "
-            + "ORDER BY COALESCE(photo.creationDate, -1) DESC, photo.rowid DESC LIMIT ?"
+        _ = arguments.append(contentsOf: [source, revision])
         let statementArguments = arguments
         return try read { db in
-            // The raw stored key: a round trip through Date is not exact and could revisit the row.
-            try Row.fetchAll(db, sql: sql, arguments: statementArguments).map { row in
-                (row["rowid"], Self.record(row), PendingCursor(creationDate: row["sortKey"], rowID: row["rowid"]))
+            try Self.newestFirst(in: db, clauses: clauses, arguments: statementArguments, after: cursor, limit: limit)
+        }
+    }
+
+    /// How many stills matching `query` have no face pass of `source` at `revision`. Uses SQL `COUNT(*)`
+    /// when `query` needs no Swift region check, avoiding hydrating every pending `PhotoRecord`.
+    public func pendingFaceCount(_ query: PhotoQuery, source: String, revision: String) throws(IndexError) -> Int {
+        guard query.areas.isEmpty else {
+            var count = 0
+            var cursor: PendingCursor?
+            while true {
+                if Task.isCancelled { throw .cancelled }
+                let rows = try pendingFaces(query, source: source, revision: revision, after: cursor, limit: 1024)
+                guard let last = rows.last else { return count }
+                count += rows.count { query.containsRegion($0.record) }
+                cursor = last.cursor
             }
         }
+        var (clauses, arguments) = Self.filters(for: query)
+        clauses += [
+            "photo.kind != 'video'",
+            "NOT EXISTS (SELECT 1 FROM face_pass WHERE face_pass.photoID = photo.rowid AND face_pass.source = ? AND face_pass.revision = ?)",
+        ]
+        _ = arguments.append(contentsOf: [source, revision])
+        let sql = "SELECT COUNT(*) FROM photo WHERE \(clauses.joined(separator: " AND "))"
+        let statementArguments = arguments
+        return try read { db in try Int.fetchOne(db, sql: sql, arguments: statementArguments) ?? 0 }
     }
 
     /// Stores what one read of each photo found. A face already known by its box keeps its row, so
