@@ -54,38 +54,46 @@ extension PhotoStore {
     /// a second model adds its vector beside the first's; a face no read finds again is left alone.
     public func saveFaces(_ results: [(rowID: Int64, faces: [FoundFace])], source: String, revision: String) throws(IndexError) {
         try write { db in
+            let photoExists = try db.cachedStatement(sql: "SELECT EXISTS(SELECT 1 FROM photo WHERE rowid = ?)")
+            let knownFaces = try db.cachedStatement(sql: "SELECT rowid, x, y, width, height FROM face WHERE photoID = ?")
+            let updateFace = try db.cachedStatement(sql: """
+                UPDATE face SET x = ?, y = ?, width = ?, height = ?, pixels = ?, quality = ?, roll = ?, yaw = ?, pitch = ?,
+                                sharpness = ?, eyeOpenness = ? WHERE rowid = ?
+                """)
+            let insertFace = try db.cachedStatement(sql: """
+                INSERT INTO face (photoID, x, y, width, height, pixels, quality, roll, yaw, pitch, sharpness, eyeOpenness)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """)
+            let saveVector = try db.cachedStatement(sql: """
+                INSERT OR REPLACE INTO face_vector (faceID, source, revision, confidence, vector) VALUES (?, ?, ?, ?, ?)
+                """)
+            let savePass = try db.cachedStatement(sql: "INSERT OR REPLACE INTO face_pass (photoID, source, revision) VALUES (?, ?, ?)")
             for (photoID, faces) in results {
                 // A photo removed while it was read gets no faces: its row id can go to another photo.
-                guard try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM photo WHERE rowid = ?)", arguments: [photoID]) == true else { continue }
-                var known = try Row.fetchAll(db, sql: "SELECT rowid, x, y, width, height FROM face WHERE photoID = ?", arguments: [photoID]).map { row in
-                    (id: row["rowid"] as Int64, box: FaceBox(x: row["x"], y: row["y"], width: row["width"], height: row["height"]))
-                }
-                for face in faces {
-                    let nearest = known.indices.max { known[$0].box.overlap(face.box) < known[$1].box.overlap(face.box) }
-                    let faceID: Int64
-                    let measures: StatementArguments = [
-                        face.box.x, face.box.y, face.box.width, face.box.height, face.pixels,
-                        face.quality, face.roll, face.yaw, face.pitch, face.sharpness, face.eyeOpenness,
-                    ]
-                    if let nearest, known[nearest].box.overlap(face.box) >= FaceAnchor.minimumOverlap {
-                        faceID = known.remove(at: nearest).id
-                        try db.execute(sql: """
-                            UPDATE face SET x = ?, y = ?, width = ?, height = ?, pixels = ?, quality = ?, roll = ?, yaw = ?, pitch = ?,
-                                            sharpness = ?, eyeOpenness = ? WHERE rowid = ?
-                            """, arguments: measures + [faceID])
-                    } else {
-                        try db.execute(sql: """
-                            INSERT INTO face (photoID, x, y, width, height, pixels, quality, roll, yaw, pitch, sharpness, eyeOpenness)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """, arguments: [photoID] + measures)
-                        faceID = db.lastInsertedRowID
+                guard try Bool.fetchOne(photoExists, arguments: [photoID]) == true else { continue }
+                if !faces.isEmpty {
+                    var known = try Row.fetchAll(knownFaces, arguments: [photoID]).map { row in
+                        (id: row[0] as Int64, box: FaceBox(x: row[1], y: row[2], width: row[3], height: row[4]))
                     }
-                    guard let vector = face.vector else { continue }
-                    try db.execute(sql: """
-                        INSERT OR REPLACE INTO face_vector (faceID, source, revision, confidence, vector) VALUES (?, ?, ?, ?, ?)
-                        """, arguments: [faceID, vector.source, vector.revision, vector.confidence, VectorCoding.encode(vector.values)])
+                    for face in faces {
+                        let nearest = known.indices.max { known[$0].box.overlap(face.box) < known[$1].box.overlap(face.box) }
+                        let faceID: Int64
+                        let measures: StatementArguments = [
+                            face.box.x, face.box.y, face.box.width, face.box.height, face.pixels,
+                            face.quality, face.roll, face.yaw, face.pitch, face.sharpness, face.eyeOpenness,
+                        ]
+                        if let nearest, known[nearest].box.overlap(face.box) >= FaceAnchor.minimumOverlap {
+                            faceID = known.remove(at: nearest).id
+                            try updateFace.execute(arguments: measures + [faceID])
+                        } else {
+                            try insertFace.execute(arguments: [photoID] + measures)
+                            faceID = db.lastInsertedRowID
+                        }
+                        guard let vector = face.vector else { continue }
+                        try saveVector.execute(arguments: [faceID, vector.source, vector.revision, vector.confidence, VectorCoding.encode(vector.values)])
+                    }
                 }
-                try db.execute(sql: "INSERT OR REPLACE INTO face_pass (photoID, source, revision) VALUES (?, ?, ?)", arguments: [photoID, source, revision])
+                try savePass.execute(arguments: [photoID, source, revision])
             }
         }
     }
@@ -204,11 +212,15 @@ extension PhotoStore {
     public func saveFaceGroups(_ groups: [Int64: Int], state: [String: String]) throws(IndexError) {
         try write { db in
             try db.execute(sql: "DELETE FROM face_group")
+            let insertGroup = try db.cachedStatement(sql: """
+                INSERT OR IGNORE INTO face_group (faceID, groupID) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM face WHERE rowid = ?)
+                """)
             for (face, group) in groups {
-                try db.execute(sql: "INSERT OR IGNORE INTO face_group (faceID, groupID) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM face WHERE rowid = ?)", arguments: [face, group, face])
+                try insertGroup.execute(arguments: [face, group, face])
             }
+            let saveState = try db.cachedStatement(sql: "INSERT OR REPLACE INTO people_state (key, value) VALUES (?, ?)")
             for (key, value) in state {
-                try db.execute(sql: "INSERT OR REPLACE INTO people_state (key, value) VALUES (?, ?)", arguments: [key, value])
+                try saveState.execute(arguments: [key, value])
             }
         }
     }
@@ -225,11 +237,12 @@ extension PhotoStore {
     public func syncNamedFaces(_ faces: [NamedFace], source: String) throws(IndexError) {
         try write { db in
             try db.execute(sql: "DELETE FROM named_face WHERE photoID IN (SELECT rowid FROM photo WHERE source = ?)", arguments: [source])
+            let insertNamed = try db.cachedStatement(sql: """
+                INSERT INTO named_face (photoID, person, name, isOwner, x, y)
+                SELECT rowid, ?, ?, ?, ?, ? FROM photo WHERE localIdentifier = ? AND source = ?
+                """)
             for face in faces {
-                try db.execute(sql: """
-                    INSERT INTO named_face (photoID, person, name, isOwner, x, y)
-                    SELECT rowid, ?, ?, ?, ?, ? FROM photo WHERE localIdentifier = ? AND source = ?
-                    """, arguments: [face.person, face.name, face.isOwner, face.x, face.y, face.photo, source])
+                try insertNamed.execute(arguments: [face.person, face.name, face.isOwner, face.x, face.y, face.photo, source])
             }
         }
     }
