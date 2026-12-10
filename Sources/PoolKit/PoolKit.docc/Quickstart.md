@@ -88,7 +88,7 @@ struct SetupProgress: View {
 
     var body: some View {
         let setup = photos.setup
-        if setup.running.contains(.download) {
+        if case .downloading = setup.download {
             ProgressView(value: setup.download.fractionCompleted) { Text("Downloading the model") }
         } else if case .waitingForNetwork = setup.download {
             ProgressView(value: setup.download.fractionCompleted) { Text("Waiting for Wi-Fi") }

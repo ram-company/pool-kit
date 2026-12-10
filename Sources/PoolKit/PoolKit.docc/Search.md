@@ -192,8 +192,8 @@ for group in try await photos.similarGroups() {
 
 - A photo joins a group when it is at least `minimumSimilarity` alike to one of the group's photos, on the scale of `Match.score`, and was taken within `window` of the group's first photo, so a slow drift never chains into one long group. The defaults are 0.95 and 90 seconds.
 - Each group lists its photos oldest first; groups come in the order they start, and a single photo is never a group.
-- `bestShot(in:)` suggests the photo to keep: a favourite when the group has one, else the one Vision rates the best picture, the newer on a tie. Which one to keep stays your app's choice; each record also carries `isFavorite`, its size and its dates.
-- `byteSizes(of:)` says how many bytes each photo takes, which is what deleting it frees. Photos counts all of a photo's files, a Live Photo's video and an edit's too, from iOS, macOS and visionOS 27, and says nothing earlier. A folder gives each file's size. A photo the person no longer shares is left out.
+- `bestShot(in:)` suggests the photo to keep: the one Vision rates the best picture, among the group's favourites when it has any, the newer on a tie. It loads each photo's picture to rate it, passes over one that cannot load or is no longer shared, and throws `picture.missing` when none is left. Which one to keep stays your app's choice; each record also carries `isFavorite`, its size and its dates.
+- `byteSizes(of:)` says how many bytes each photo takes in the library, for showing what a clean-up saves. Photos counts all of a photo's files, a Live Photo's video and an edit's too, from iOS, macOS and visionOS 27, and says nothing earlier. A folder gives each file's size. A photo the source cannot size, or the person no longer shares, is left out.
 - A `PhotoQuery` chooses the photos: every one by default, and without `kinds` neither videos nor screen recordings. Its texts, similar photo, score floor, order and paging are not read. Photos without a date or an embedding are left out.
 - No model runs: the index's embeddings are read once, oldest first.
 

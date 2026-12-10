@@ -48,7 +48,7 @@ The first time the search model loads after your app is installed or updated, Co
 
 - A compile that fails does not fail `prepare()`: `modelLoad` reads `.failed`, and the first pass loads the model as before.
 - Cancel `prepare()` during the compile and Core ML goes on compiling while the app runs; the next call finds it done if it finished.
-- `modelLoad` follows every load of the search model in the process: `prepare()`'s, a pass's and the [embeddings](doc:Search#Embeddings) calls'. When they overlap, it settles once the last one ends.
+- `modelLoad` follows every load of the image model in the process: `prepare()`'s, a pass's and the [embeddings](doc:Search#Embeddings) calls'. When they overlap, it settles once the last one ends. A search loads only the text model, which it does not follow.
 - `ProgressView(timerInterval: expected, countsDown: false)` shows a compile as a bar that fills over the time it usually takes.
 
 ## Share the model between your apps
