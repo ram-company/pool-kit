@@ -34,14 +34,27 @@ extension PhotoLibrarySource {
     /// and its own resize of a long page capture is too narrow to read.
     @concurrent
     public func jobImage(for asset: PhotoRecord, side: CGFloat, network: Bool) async -> CGImage? {
+        if let photoKit = loader as? PhotoKitImageLoader {
+            guard let resolved = try? await resolvedAsset(asset.id, timeout: .seconds(5)) else { return nil }
+            let sized = PhotoKitImageLoader.sized(asset, by: resolved)
+            func large(_ fetched: Fetched?) -> CGImage? {
+                guard let image = fetched?.image, AssetSources.isJobSized(image, width: sized.pixelWidth, height: sized.pixelHeight, side: side) else { return nil }
+                return image
+            }
+            if let image = large(await fetch(sized, asset: resolved, photoKit: photoKit, shortSide: side, strategy: .image, network: false, timeout: .seconds(5))) {
+                return image
+            }
+            guard network, fetchesFromICloud, !Task.isCancelled else { return nil }
+            return large(await fetch(sized, asset: resolved, photoKit: photoKit, shortSide: side, strategy: .derivative, network: true, timeout: .seconds(60)))
+        }
         guard case .success(let asset)? = try? await Self.within(.seconds(5), { [self] in await sized(asset) }) else { return nil }
         func large(_ fetched: Fetched?) -> CGImage? {
             guard let image = fetched?.image, AssetSources.isJobSized(image, width: asset.pixelWidth, height: asset.pixelHeight, side: side) else { return nil }
             return image
         }
-        if let image = large(await fetch(asset, shortSide: side, strategy: .image, network: false, timeout: .seconds(5))) { return image }
+        if let image = large(await fetch(sized: asset, shortSide: side, strategy: .image, network: false, timeout: .seconds(5))) { return image }
         guard network, fetchesFromICloud, !Task.isCancelled else { return nil }
-        return large(await fetch(asset, shortSide: side, strategy: .derivative, network: true, timeout: .seconds(60)))
+        return large(await fetch(sized: asset, shortSide: side, strategy: .derivative, network: true, timeout: .seconds(60)))
     }
 
     /// One photo at `shortSide` through `strategy`, or nil when it is not there, the fetch failed
@@ -49,7 +62,46 @@ extension PhotoLibrarySource {
     /// only on PhotoKit's.
     @concurrent
     public func fetch(_ asset: PhotoRecord, shortSide: CGFloat, strategy: FetchStrategy, network: Bool, timeout: Duration) async -> Fetched? {
+        if let photoKit = loader as? PhotoKitImageLoader {
+            guard let resolved = try? await resolvedAsset(asset.id, timeout: timeout) else { return nil }
+            let sized = PhotoKitImageLoader.sized(asset, by: resolved)
+            return await fetch(sized, asset: resolved, photoKit: photoKit, shortSide: shortSide, strategy: strategy, network: network, timeout: timeout)
+        }
         guard case .success(let asset)? = try? await Self.within(timeout, { [self] in await sized(asset) }) else { return nil }
+        return await fetch(sized: asset, shortSide: shortSide, strategy: strategy, network: network, timeout: timeout)
+    }
+
+    private func fetch(
+        _ asset: PhotoRecord, asset resolved: PHAsset, photoKit: PhotoKitImageLoader,
+        shortSide: CGFloat, strategy: FetchStrategy, network: Bool, timeout: Duration,
+    ) async -> Fetched? {
+        let size = AssetSources.jobTargetSize(width: asset.pixelWidth, height: asset.pixelHeight, side: shortSide)
+        guard size.width > 0 else { return nil }
+        switch strategy {
+        case .image, .imageFast:
+            let request = ImageRequest(size: size, resizesExactly: strategy == .image, allowsNetwork: network)
+            guard case .success(let image)? = try? await Self.within(timeout, { () async throws(ImageFailure) in
+                try await photoKit.image(for: resolved, request: request)
+            }) else { return nil }
+            return Fetched(image: image, bytes: nil)
+        case .imageData, .resource, .derivative:
+            let load: @Sendable () async throws(ImageFailure) -> Data = switch strategy {
+            case .imageData: { () async throws(ImageFailure) in try await photoKit.imageData(for: resolved, allowsNetwork: network) }
+            case .resource: { () async throws(ImageFailure) in try await photoKit.resourceData(for: resolved, shortSide: nil, allowsNetwork: network) }
+            case .derivative:
+                { () async throws(ImageFailure) in
+                    try await photoKit.resourceData(for: resolved, shortSide: min(size.width, size.height), allowsNetwork: network)
+                }
+            default: { () async throws(ImageFailure) in try await photoKit.imageData(for: resolved, allowsNetwork: network) }
+            }
+            guard case .success(let data)? = try? await Self.within(timeout, load) else { return nil }
+            return Self.downsampled(data, longSide: max(size.width, size.height)).map { Fetched(image: $0, bytes: data.count) }
+        }
+    }
+
+    private func fetch(
+        sized asset: PhotoRecord, shortSide: CGFloat, strategy: FetchStrategy, network: Bool, timeout: Duration,
+    ) async -> Fetched? {
         let size = AssetSources.jobTargetSize(width: asset.pixelWidth, height: asset.pixelHeight, side: shortSide)
         guard size.width > 0 else { return nil }
         let loader = loader
@@ -61,11 +113,8 @@ extension PhotoLibrarySource {
             }) else { return nil }
             return Fetched(image: image, bytes: nil)
         case .imageData, .resource, .derivative:
-            let photoKit = loader as? PhotoKitImageLoader
-            let load: @Sendable () async throws(ImageFailure) -> Data = switch (strategy, photoKit) {
-            case (.imageData, let photoKit?): { () async throws(ImageFailure) in try await photoKit.imageData(for: asset, allowsNetwork: network) }
-            case (.resource, let photoKit?): { () async throws(ImageFailure) in try await photoKit.resourceData(for: asset, shortSide: nil, allowsNetwork: network) }
-            case (.derivative, _):
+            let load: @Sendable () async throws(ImageFailure) -> Data = switch strategy {
+            case .derivative:
                 { () async throws(ImageFailure) in
                     try await loader.data(for: asset, request: ImageDataRequest(copy: .smallest(shortSide: min(size.width, size.height)), allowsNetwork: network))
                 }

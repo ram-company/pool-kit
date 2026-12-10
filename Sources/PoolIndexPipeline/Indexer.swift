@@ -394,6 +394,7 @@ import Synchronization
         }
         let embedStart = ContinuousClock.now
         state.send(.embedding(base, photosPerSecond: 0))
+        defer { for source in byID.values { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() } }
 
         let records = AsyncChannel<(rowID: Int64, record: PhotoRecord)>()
         // Unbounded: a local miss must never wait for a busy remote lane. Records are a few hundred bytes.
@@ -463,6 +464,13 @@ import Synchronization
                                 let wanted: [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] = switch job {
                                 case .stills: page
                                 case .videoFrames(let query): page.filter { query.containsRegion($0.record) }
+                                }
+                                var idsBySource = [String: [String]]()
+                                for item in wanted { idsBySource[item.record.source, default: []].append(item.record.id) }
+                                for (sourceID, ids) in idsBySource {
+                                    if let batch = byID[sourceID] as? any BatchAssetLookup {
+                                        await batch.prefetchAssets(ids: ids, for: .indexing)
+                                    }
                                 }
                                 counters.withLock { $0.scheduled += wanted.count }
                                 for item in wanted {
@@ -659,10 +667,12 @@ extension Indexer {
         let depth = network ? 2 : 1
         var checked = 0, found = 0
         guard let scoped = Self.scope(query, to: source) else { return CreatorSummary(checked: 0, found: 0, unreadable: 0, duration: .zero) }
+        defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
         let unreadable = try await runJob(
             width: network ? 32 : 16, batch: 32,
-            page: { cursor throws(IndexError) in
-                let rows = try store.pendingCreators(scoped, depth: depth, after: cursor, limit: 256)
+            preparePage: { ids in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: ids, for: .job) },
+            page: { (cursor: Int64?) throws(IndexError) in
+                let rows = try store.pendingCreators(scoped, depth: depth, after: cursor ?? 0, limit: 256)
                 return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record.id) }, rows.last?.rowID)
             },
             work: { (id: String) -> Result<String?, Failure>? in
@@ -705,6 +715,17 @@ extension Indexer {
         work: @escaping @Sendable (Item) async -> Result<Output, Failure>?,
         save: ([(rowID: Int64, output: Output)]) throws(IndexError) -> Void,
     ) async throws(IndexingError<Failure>) -> Int {
+        try await runJob(width: width, batch: batch, shouldStop: shouldStop, preparePage: nil, page: page, work: work, save: save)
+    }
+
+    func runJob<Item: Sendable, Output: Sendable, Cursor>(
+        width: Int, batch: Int,
+        shouldStop: (() -> Bool)? = nil,
+        preparePage: ((_ items: [Item]) async -> Void)?,
+        page: (_ after: Cursor?) throws(IndexError) -> (items: [(rowID: Int64, item: Item)], last: Cursor?),
+        work: @escaping @Sendable (Item) async -> Result<Output, Failure>?,
+        save: ([(rowID: Int64, output: Output)]) throws(IndexError) -> Void,
+    ) async throws(IndexingError<Failure>) -> Int {
         var unreadable = 0
         var cursor: Cursor?
         while !Task.isCancelled {
@@ -713,6 +734,7 @@ extension Indexer {
             let (items, last) = (next.items, next.last)
             guard let last else { break }
             cursor = last
+            if let preparePage, !items.isEmpty { await preparePage(items.map(\.item)) }
             var failure: IndexingError<Failure>?
             var stopped = false
             await withTaskGroup(of: (rowID: Int64, answer: Result<Output, Failure>?).self) { group in
@@ -799,6 +821,7 @@ extension Indexer {
         let start = ContinuousClock.now
         var read = 0, withText = 0
         guard let scoped = Self.scope(query, to: source) else { return TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero) }
+        defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
         let reader = text
         // A reader such as Vision works on the caller's thread and waits on its own locks there, so with
         // every thread of the shared pool reading, nothing else on the pool (downloads handing over,
@@ -809,8 +832,9 @@ extension Indexer {
         let unreadable = try await runJob(
             // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
             width: max(1, width), batch: 32,
-            page: { cursor throws(IndexError) in
-                let rows = try store.pendingText(scoped, after: cursor, limit: 256)
+            preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
+            page: { (cursor: Int64?) throws(IndexError) in
+                let rows = try store.pendingText(scoped, after: cursor ?? 0, limit: 256)
                 return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, rows.last?.rowID)
             },
             work: { (record: PhotoRecord) -> Result<String, Failure>? in

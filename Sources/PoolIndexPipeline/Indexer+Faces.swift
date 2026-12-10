@@ -31,6 +31,7 @@ extension Indexer {
         guard var scoped = Self.scope(query, to: source) else { return FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil) }
         if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
         let scope = scoped
+        defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
         var scheduled = 0
         let unreadable = try await runJob(
             // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
@@ -48,6 +49,7 @@ extension Indexer {
                     return false
                 }
             },
+            preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
             page: { cursor throws(IndexError) in
                 scheduled = 0
                 let rows = try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256)

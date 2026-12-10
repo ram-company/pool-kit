@@ -343,6 +343,41 @@ struct IndexerTests {
         #expect(Indexer<ModelError>.photoHeadLabel(isScreenshot: false, label("Screenshot", inPool: false))?.category == "Screenshot")
         #expect(Indexer<ModelError>.photoHeadLabel(isScreenshot: false, label("Food", inPool: true))?.category == "Food")
     }
+
+    @Test func passesPrefetchPagesAndClearWhenDone() async throws {
+        final class PrefetchingSource: BatchAssetLookup {
+            let backing: InMemoryAssetSource
+            let prefetched = Mutex<[(kind: PrefetchKind, ids: [String])]>([])
+            let cleared = Mutex(0)
+
+            init(_ backing: InMemoryAssetSource) { self.backing = backing }
+            var id: String { backing.id }
+            func requireAccess() throws(SourceError) { try backing.requireAccess() }
+            func assets() async throws(SourceError) -> [PhotoRecord] { try await backing.assets() }
+            func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage {
+                try await backing.image(for: asset, longSide: longSide)
+            }
+            func prefetchAssets(ids: [String], for kind: PrefetchKind) async {
+                prefetched.withLock { $0.append((kind, ids)) }
+            }
+            func clearPrefetchedAssets() {
+                cleared.withLock { $0 += 1 }
+            }
+        }
+
+        let wrapped = PrefetchingSource(source)
+
+        _ = try await indexer().update(sources: [wrapped])
+        _ = try await indexer().readText(source: wrapped, query: PhotoQuery())
+
+        let batches = wrapped.prefetched.withLock { $0 }
+        #expect(batches.count == 2)
+        #expect(batches[0].kind == PrefetchKind.indexing)
+        #expect(Set(batches[0].ids) == ["red", "green", "located"])
+        #expect(batches[1].kind == PrefetchKind.job)
+        #expect(Set(batches[1].ids) == ["red", "green", "located"])
+        #expect(wrapped.cleared.withLock { $0 } == 2)
+    }
 }
 
 /// A backend whose model never loads.

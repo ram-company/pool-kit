@@ -4,6 +4,7 @@ import ImageIO
 @testable import PoolPhotoLibrary
 import PoolSources
 import PoolSourcesTesting
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 
@@ -242,5 +243,54 @@ struct ImageLoadingTests {
             .startPreheating(["b"], ImageRequest(size: CGSize(width: 150, height: 200))),
         ])
         #expect(Array(loader.calls.dropFirst(2)) == [.stopPreheating(["b"], ImageRequest(size: CGSize(width: 150, height: 200))), .stopAllPreheating])
+    }
+
+    final class CountingCurrentLoader: ImageLoading, CurrentPhotos {
+        let backing: FixedImageLoader
+        let currentCalls = Mutex(0)
+
+        init(data: [String: Data]) { backing = FixedImageLoader(data: data) }
+
+        func current(_ photo: PhotoRecord) async -> PhotoRecord {
+            currentCalls.withLock { $0 += 1 }
+            return photo
+        }
+
+        func image(for photo: PhotoRecord, request: ImageRequest) async throws(ImageFailure) -> CGImage {
+            try await backing.image(for: photo, request: request)
+        }
+
+        func data(for photo: PhotoRecord, request: ImageDataRequest) async throws(ImageFailure) -> Data {
+            try await backing.data(for: photo, request: request)
+        }
+
+        func videoFile(for photo: PhotoRecord, allowsNetwork: Bool) async throws(ImageFailure) -> URL {
+            try await backing.videoFile(for: photo, allowsNetwork: allowsNetwork)
+        }
+    }
+
+    @Test func aJobResolvesCurrentSizeOnceAcrossFallbacks() async throws {
+        let loader = CountingCurrentLoader(data: ["a": try Self.png(width: 400, height: 300)])
+        let source = PhotoLibrarySource(images: loader)
+        let image = try #require(await source.jobImage(for: Self.record("a"), side: 300, network: true))
+        #expect((image.width, image.height) == (400, 300))
+        #expect(loader.currentCalls.withLock { $0 } == 1)
+    }
+
+    @Test func assetCacheBoundsAndExpiresPrefetchedHandles() {
+        let cache = AssetCache<Int>(maxCount: 2, ttl: .seconds(10))
+        let start = ContinuousClock.now
+        cache.insert(["a": 1, "b": 2], now: start)
+        #expect(cache.get("a", now: start.advanced(by: .seconds(5))) == 1)
+        #expect(cache.get("b", now: start.advanced(by: .seconds(5))) == 2)
+        // Inserting past maxCount evicts the previous page so memory stays bounded.
+        cache.insert(["c": 3], now: start.advanced(by: .seconds(5)))
+        #expect(cache.get("a", now: start.advanced(by: .seconds(5))) == nil)
+        #expect(cache.get("c", now: start.advanced(by: .seconds(5))) == 3)
+        // Expired entries are dropped on read.
+        #expect(cache.get("c", now: start.advanced(by: .seconds(20))) == nil)
+        cache.insert(["d": 4], now: start.advanced(by: .seconds(20)))
+        cache.clear()
+        #expect(cache.get("d", now: start.advanced(by: .seconds(20))) == nil)
     }
 }
