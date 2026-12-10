@@ -39,10 +39,19 @@ public import CoreGraphics
     func imageEncoders(count: Int) async throws(Failure) -> [any ImageEncoding<Failure>]
     func imageEncoder(_ units: ComputeUnits) async throws(Failure) -> any ImageEncoding<Failure>
     func embed(text: String) async throws(Failure) -> [Float]
+    /// Whether loading the first encoder would compile it first: a load once per install that takes far longer than the next.
+    func needsImageEncoderCompile() async -> Bool
+    /// Compiles what loading the first encoder needs and lets it go, so the first pass does not wait for it. Returns at
+    /// once when there is nothing to compile, the model's files missing included.
+    func compileImageEncoder() async throws(Failure)
 }
 
 @_spi(PoolCLI) extension EmbeddingBackend {
     public var encoderOrder: [ComputeUnits] { [.neuralEngine, .gpu] }
+
+    /// Nothing to compile ahead: a backend that compiles on first load says so itself.
+    public func needsImageEncoderCompile() async -> Bool { false }
+    public func compileImageEncoder() async throws(Failure) { }
 
     public func imageEncoders(count: Int) async throws(Failure) -> [any ImageEncoding<Failure>] {
         // A third encoder on the CPU adds about a third on an M4 Pro (347 to 451 photos/s in `pool bench`).

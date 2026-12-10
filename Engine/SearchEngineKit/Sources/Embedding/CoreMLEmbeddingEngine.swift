@@ -343,6 +343,12 @@ final class CoreMLEmbeddingEngine {
         releaseImageModel()
     }
 
+    /// Whether this install has compiled the image model for `mode`'s Neural Engine load, so loading it again is quick.
+    func isImageModelCompiled(mode: IndexingComputeMode) -> Bool {
+        let fasterCompile = CoreMLModelConfiguration.appliesFasterCompile(to: mode.mlComputeUnits)
+        return compileMarker.isCompiled(model: descriptor.imageBatchModelName, mode: mode, fasterCompile: fasterCompile)
+    }
+
     func unloadTextModel() {
         textPreparationGeneration &+= 1
         textModel = nil

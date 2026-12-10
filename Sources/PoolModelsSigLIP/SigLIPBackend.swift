@@ -54,19 +54,41 @@ final class SigLIPImageEncoder: ImageEncoding {
 
     public func imageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> {
         try Models.activate(in: data)
-        let mode: IndexingComputeMode = switch (units, usesGPU) {
-        case (.all, true): .foreground
-        case (.neuralEngine, true): .foregroundNoGPU
-        case (.gpu, true): .cpuAndGPU
-        case (.all, false), (.neuralEngine, false): .background
-        case (.gpu, false), (.cpu, _): .cpuOnly
-        }
+        let mode = mode(for: units)
         do {
             let embedder = Embedder.siglip2Base()
             let batchSize = try await embedder.prepareForImageIndexing(mode: mode)
             return SigLIPImageEncoder(embedder: embedder, batchSize: batchSize)
         } catch {
             throw .loadFailed(error.localizedDescription)
+        }
+    }
+
+    /// The first encoder's load, once per install: on iOS a Neural Engine compile the pass would otherwise wait for,
+    /// on a Mac the compile behind the GPU stand-in. The same load as the pass's, so Core ML compiles it once.
+    public func compileImageEncoder() async throws(ModelError) {
+        guard await needsImageEncoderCompile() else { return }
+        let encoder = try await imageEncoder(encoderOrder.first ?? .neuralEngine)
+        await encoder.settle()
+        await encoder.unload()
+        // Behind a Mac's GPU stand-in the compile runs apart, and a failed one only logs: the engine marks the ones that end well.
+        if await needsImageEncoderCompile() { throw .loadFailed("The model's Neural Engine compile did not finish.") }
+    }
+
+    /// Only a Neural Engine load compiles, and only the first after an install: the engine marks each one it finishes.
+    public func needsImageEncoderCompile() async -> Bool {
+        let units = encoderOrder.first ?? .neuralEngine
+        guard units == .neuralEngine || units == .all, Models.isInstalled(in: data) else { return false }
+        return await !text.isImageModelCompiled(mode: mode(for: units))
+    }
+
+    private func mode(for units: ComputeUnits) -> IndexingComputeMode {
+        switch (units, usesGPU) {
+        case (.all, true): .foreground
+        case (.neuralEngine, true): .foregroundNoGPU
+        case (.gpu, true): .cpuAndGPU
+        case (.all, false), (.neuralEngine, false): .background
+        case (.gpu, false), (.cpu, _): .cpuOnly
         }
     }
 

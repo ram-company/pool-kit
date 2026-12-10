@@ -105,6 +105,8 @@ final class ModelInstallation: Sendable, Observable {
 
     private let changes = MainThreadChanges(\ModelInstallation.download)
     private let state = Mutex(State())
+    private let loadChanges = MainThreadChanges(\ModelInstallation.load)
+    private let loadState = Mutex(ModelLoads())
 
     private struct State {
         var download = ModelDownload.notStarted
@@ -159,6 +161,21 @@ final class ModelInstallation: Sendable, Observable {
     var download: ModelDownload {
         changes.access(self)
         return state.withLock { $0.download }
+    }
+
+    /// The model's load in this process, whichever call or pass made it.
+    var load: ModelLoad {
+        loadChanges.access(self)
+        return loadState.withLock { $0.now }
+    }
+
+    func loadDid(_ event: ModelLoad.Event) {
+        let changed = loadState.withLock { loads in
+            let before = loads.now
+            loads.apply(event)
+            return loads.now != before
+        }
+        if changed { loadChanges.changed(self) }
     }
 
     /// Runs `install` once every earlier call in this process has ended, and hands `report` each state it

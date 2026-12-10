@@ -92,6 +92,10 @@ public final class PhotoIndex: Sendable, Observable {
     /// `PhotoIndex` ran it.
     public var modelDownload: ModelDownload { installation.download }
 
+    /// Where loading the search model in this process stands: `prepare()` compiles it once per install, and a pass
+    /// loads it when it has photos to embed. Each stage has a value of its own; this one is the model's.
+    public var modelLoad: ModelLoad { installation.load }
+
     /// Where finding faces and grouping them into people stands for the config's directory: the last face run in this
     /// process, from any `PhotoIndex` of the directory. Each stage has a value of its own; this one is the faces'.
     public var faces: FaceStatus { writer.faces }
@@ -104,6 +108,10 @@ public final class PhotoIndex: Sendable, Observable {
     /// directory run one at a time in a process. Across processes (two apps, or an app and its extension) the
     /// standard install holds a lock file there only to finish, after its downloads, since a suspended app must
     /// hold none: two that start the same missing install at once may each fetch a file, and each places it whole.
+    /// Once the files are there, it compiles the search model for the device, once per install of the app: about 30 s on an
+    /// iPhone 17 Pro Max, which the first pass or search would otherwise wait for. `modelLoad` follows it; a compile that
+    /// fails leaves `modelLoad` at `.failed` without failing the call, and the pass then loads the model as before.
+    /// `prepare(progress:)` counts only the bytes.
     /// One cancelled while it waits, for an earlier call or another process,
     /// throws `model.cancelled` and leaves the install incomplete. It runs off the caller's actor, as `index`,
     /// `readText`, `search` and `interpret` do; `registerBackgroundTasks()` and `setKeepsCurrent(_:)` run on the caller's.
@@ -136,9 +144,34 @@ public final class PhotoIndex: Sendable, Observable {
         // Also when a later file fails: what was installed before it stays out of backups.
         defer { Set([config.directory, config.modelDirectory]).forEach(StorageProtection.excludeFromBackup(ownedBy:)) }
         #endif
-        guard let installMissing = config.installMissing else { return try await installation.install(report: report, nil) }
-        try await installation.install(report: report, network: { [downloader = config.downloader] in downloader.waitingForNetwork() }) { [config] progress throws(PhotoIndexError) in
-            try await installMissing(config.model, config.downloader, progress)
+        if let installMissing = config.installMissing {
+            try await installation.install(report: report, network: { [downloader = config.downloader] in downloader.waitingForNetwork() }) { [config] progress throws(PhotoIndexError) in
+                try await installMissing(config.model, config.downloader, progress)
+            }
+        } else {
+            try await installation.install(report: report, nil)
+        }
+        try await compileModel()
+    }
+
+    /// The model's first load after an install, which compiles it: done here, so the first pass or search does not wait for it.
+    /// A cold compile runs on in Core ML when the call is cancelled; the engine marks it when it ends, so the next call finds it done.
+    private func compileModel() async throws(PhotoIndexError) {
+        // A model the config cannot run is the error of the pass or search that needs it, as before.
+        guard let backend = try? model(), await backend.needsImageEncoderCompile() else { return }
+        installation.loadDid(.started(compiles: true, at: .now))
+        let compiled = await Indexer<PhotoIndexError>.unlessCancelled { () async -> Result<Void, PhotoIndexError> in
+            do throws(ModelError) { return .success(try await backend.base.compileImageEncoder()) } catch { return .failure(.lifted(error, installs: backend.installs)) }
+        }
+        switch compiled {
+        case nil:
+            installation.loadDid(.cancelled)
+            throw .model(.cancelled)
+        case .failure(let error)?:
+            // Best effort: `modelLoad` says it failed, and the pass loads the model as before, on a GPU stand-in where there is one.
+            installation.loadDid(.failed(error))
+        case .success?:
+            installation.loadDid(.finished)
         }
     }
 
@@ -596,7 +629,7 @@ public final class PhotoIndex: Sendable, Observable {
         try backend.withLock { backend throws(PhotoIndexError) in
             if let backend { return backend }
             do throws(ModelError) {
-                let made = ModelBackend(base: try config.makeEmbedding(config.model), installs: installs)
+                let made = ModelBackend(base: try config.makeEmbedding(config.model), installs: installs, loads: installation)
                 backend = made
                 return made
             } catch {
@@ -613,24 +646,42 @@ struct ModelBackend: EmbeddingBackend {
     let base: any EmbeddingBackend<ModelError>
     /// Whether the config has an installer, which decides what missing files mean.
     let installs: Bool
+    /// Told of every image-encoder load, a pass's, an embeddings call's or `prepare()`'s compile, as it starts and ends.
+    var loads: ModelInstallation?
 
     var imageSide: CGFloat { base.imageSide }
     var encoderOrder: [ComputeUnits] { base.encoderOrder }
 
     func imageEncoders(count: Int) async throws(PhotoIndexError) -> [any ImageEncoding<PhotoIndexError>] {
-        do throws(ModelError) {
-            return try await base.imageEncoders(count: count).map { Encoder(base: $0, installs: installs) }
-        } catch {
-            throw .lifted(error, installs: installs)
-        }
+        try await reported { () throws(ModelError) in try await base.imageEncoders(count: count).map { Encoder(base: $0, installs: installs) } }
     }
 
     func imageEncoder(_ units: ComputeUnits) async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError> {
-        do throws(ModelError) { return Encoder(base: try await base.imageEncoder(units), installs: installs) } catch { throw .lifted(error, installs: installs) }
+        try await reported { () throws(ModelError) in Encoder(base: try await base.imageEncoder(units), installs: installs) }
+    }
+
+    /// A load, told to `loads` as it starts and ends: whether it compiles is asked first, since a load that did is marked.
+    private func reported<T>(_ load: () async throws(ModelError) -> T) async throws(PhotoIndexError) -> T {
+        loads?.loadDid(.started(compiles: loads == nil ? false : await base.needsImageEncoderCompile(), at: .now))
+        do throws(ModelError) {
+            let loaded = try await load()
+            loads?.loadDid(.finished)
+            return loaded
+        } catch {
+            let lifted = PhotoIndexError.lifted(error, installs: installs)
+            loads?.loadDid(Task.isCancelled || error == .cancelled ? .cancelled : .failed(lifted))
+            throw lifted
+        }
     }
 
     func embed(text: String) async throws(PhotoIndexError) -> [Float] {
         do throws(ModelError) { return try await base.embed(text: text) } catch { throw .lifted(error, installs: installs) }
+    }
+
+    func needsImageEncoderCompile() async -> Bool { await base.needsImageEncoderCompile() }
+
+    func compileImageEncoder() async throws(PhotoIndexError) {
+        do throws(ModelError) { try await base.compileImageEncoder() } catch { throw .lifted(error, installs: installs) }
     }
 
     struct Encoder: ImageEncoding {

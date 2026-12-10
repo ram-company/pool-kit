@@ -217,6 +217,12 @@ public final class Embedder {
         engine.unloadImageModel()
     }
 
+    /// Whether this install has compiled the image model for `mode`'s Neural Engine load: the first load after an
+    /// install compiles it, about 30 s on an iPhone 17 Pro Max, and later ones take well under a second.
+    package func isImageModelCompiled(mode: IndexingComputeMode) -> Bool {
+        engine.isImageModelCompiled(mode: mode)
+    }
+
     public func unloadTextModel() {
         engine.unloadTextModel()
     }
