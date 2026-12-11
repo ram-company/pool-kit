@@ -1,7 +1,7 @@
 internal import Foundation
 public import PoolProfile
 
-/// How each trait of the catalog is answered from the evidence: which signals it reads, over how long, and
+/// How each trait of the catalog is read from the evidence: which signals it reads, over how long, and
 /// whether a library that shows nothing is a "no" or an unknown.
 enum ProfileRecipe {
     /// Weeks a trait about the present reads: two years.
@@ -10,11 +10,21 @@ enum ProfileRecipe {
     static let minimumDays = 30
     /// Weeks with photos the last half year must hold before a pet can be called new.
     static let minimumRecentWeeks = 8
-    /// Days whose country must be known before `travel.abroad` is answered.
+    /// Days whose country must be known before `travel.abroad` is given.
     static let minimumLocatedDays = 20
 
     /// Traits for which a library that never shows the thing is evidence that it does not hold.
     static let absenceCounts: Set<String> = ["pets.dog", "pets.cat", "food.coffee", "fitness.hiking"]
+
+    /// The weeks a trait reads: three years for the countries, the last half year and the year before it for a
+    /// new pet, two years for everything else.
+    static func window(of trait: ProfileTrait) -> Range<Int> {
+        switch trait.id {
+        case "travel.abroad": 0..<ProfileEvidence.window
+        case "pets.new": 0..<78
+        default: recent
+        }
+    }
 
     /// Every signal the catalog's traits read.
     static func signals(of catalog: ProfileCatalog) -> [String] {
@@ -28,15 +38,20 @@ enum ProfileRecipe {
 }
 
 extension ProfileEvidence {
-    /// What the evidence says about each of `traits`, in their order.
-    public func answers(to traits: [ProfileTrait]) -> [ProfileDraft.Entry] {
+    /// What the evidence says about each of `traits`, in their order, each with how much of its own window
+    /// `coverage` says is indexed. Too few days, or too few with a country, is `stillIndexing` while that window is not covered.
+    public func entries(for traits: [ProfileTrait], coverage: IndexCoverage) -> [PhotoProfile.Entry] {
         traits.map { trait in
-            let (answer, examples) = answer(to: trait)
-            return ProfileDraft.Entry(trait: trait, answer: answer, examples: examples)
+            let share = coverage.share(within: ProfileRecipe.window(of: trait))
+            var (value, examples) = value(of: trait)
+            if share < 1, value == .unknown(.tooFewPhotos) || value == .unknown(.needsLocation) { value = .unknown(.stillIndexing) }
+            // One country so far says nothing about the years not read yet; a second country already does.
+            if share < 1, trait == .travelsAbroad, case .probability(let abroad) = value, abroad < 0.5 { value = .unknown(.stillIndexing) }
+            return PhotoProfile.Entry(trait: trait, value: value, coverage: share, examples: examples)
         }
     }
 
-    private func answer(to trait: ProfileTrait) -> (ProfileAnswer, [String]) {
+    private func value(of trait: ProfileTrait) -> (ProfileValue, [String]) {
         let recent = ProfileRecipe.recent
         if trait.id == "travel.abroad" { return (abroad(), []) }
         guard activeDays(within: recent).count >= ProfileRecipe.minimumDays else { return (.unknown(.tooFewPhotos), []) }
@@ -68,7 +83,7 @@ extension ProfileEvidence {
             let total = reads.reduce(0) { $0 + $1.1.weeks }
             guard total > 0, let clearest = reads.map(\.1.probability).max() else { return (.unknown(.noEvidence), []) }
             var choice = Dictionary(uniqueKeysWithValues: reads.map { ($0.0, clearest * Double($0.1.weeks) / Double(total)) })
-            choice[ProfileAnswer.noneKey] = 1 - clearest
+            choice[ProfileValue.noneKey] = 1 - clearest
             return (.choice(choice), reads.sorted { $0.1.weeks > $1.1.weeks }.flatMap { $0.1.examples.prefix(2) })
         case .level(let levels):
             guard let signal = head.index(of: trait.id), levels.count == 4 else { return (.unknown(.noEvidence), []) }
@@ -110,7 +125,7 @@ extension ProfileEvidence {
 
     /// A dog or a cat that shows in the last half year and did not in the year before it. A pet that was already
     /// there does not hide another that is new.
-    private func newPet() -> (ProfileAnswer, [String]) {
+    private func newPet() -> (ProfileValue, [String]) {
         let (lately, before) = (0..<26, 26..<78)
         func weeks(_ range: Range<Int>) -> Int { Set(activeDays(within: range).map { $0 / 7 }).count }
         guard weeks(lately) >= ProfileRecipe.minimumRecentWeeks, weeks(before) >= 12 else { return (.unknown(.tooFewPhotos), []) }
@@ -122,7 +137,7 @@ extension ProfileEvidence {
 
     /// Whether the last three years' photos come from more than one country: two or more weeks away from the
     /// country most of them were taken in. Only the count of countries is read; none is named.
-    private func abroad() -> ProfileAnswer {
+    private func abroad() -> ProfileValue {
         var weeksByCountry = [String: Set<Int>]()
         var located = 0
         for (daysAgo, day) in days where !day.countries.isEmpty {

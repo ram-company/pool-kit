@@ -1,11 +1,14 @@
-/// The app's items held against the person's photos, before the person has seen it: use it on the device, to
-/// order a catalog or to tick a quiz's options in advance. Like a `ProfileDraft` it cannot be encoded; to send any
-/// of it, show it to the person as a `FitReview` and send the `SharedFit` they approve.
-public struct FitDraft: Sendable, Hashable {
+/// The app's own items held against the person's photos: read it on the device, at once, to order a catalog or
+/// to fill in the app's own form in advance. Nobody is asked anything to make it. Like a `PhotoProfile` it cannot
+/// be encoded; only when any of it is to leave the phone does it go through a `FitReview`, where the person
+/// approves a `SharedFit`.
+public struct PhotoFit: Sendable, Hashable {
     /// One entry per item, best fit first; items of equal fit keep the order they were given in.
     public let entries: [Entry]
     /// Why nothing could be said, when nothing could: every entry is then `unsure`, in the order given.
     public let unknown: ProfileUnknown?
+    /// How much of the last two years is indexed, 0 to 1: under 1, indexing goes on and the fits may still move.
+    public let coverage: Double
 
     /// One item's fit.
     public struct Entry: Sendable, Hashable, Identifiable {
@@ -24,26 +27,27 @@ public struct FitDraft: Sendable, Hashable {
         }
     }
 
-    /// A draft for a preview or a test: `PhotoIndex.fit(of:)` makes the one read from the person's photos.
+    /// Fits for a preview or a test: `PhotoIndex.fit(of:)` makes the ones read from the person's photos.
     /// An item given twice keeps its first entry.
-    public init(entries: [Entry], unknown: ProfileUnknown? = nil) {
+    public init(entries: [Entry], unknown: ProfileUnknown? = nil, coverage: Double = 1) {
         var seen = Set<String>()
         let unique = entries.filter { seen.insert($0.id).inserted }
         self.unknown = unknown
+        self.coverage = coverage.isFinite ? min(max(coverage, 0), 1) : 0
         self.entries = unknown == nil
             ? unique.enumerated().sorted { ($1.element.fit, $0.offset) < ($0.element.fit, $1.offset) }.map(\.element)
             : unique.map { Entry(id: $0.id, fit: 0.5) }
     }
 
-    /// The ids of the items that fit, best first: the options of a quiz to tick in advance.
+    /// The ids of the items that fit, best first: the options of the app's own form to select in advance.
     public var likely: [String] {
         entries.filter { $0.level == .likely }.map(\.id)
     }
 }
 
-/// A fit draft while the person looks at it: each item theirs to leave out.
+/// Fits on their way off the phone: each item shown to the person, theirs to leave out.
 public struct FitReview: Sendable, Hashable {
-    /// One item per entry of the draft, in its order.
+    /// One item per entry of the fits, in their order.
     public private(set) var items: [Item]
 
     /// One item as the person sees it.
@@ -56,9 +60,9 @@ public struct FitReview: Sendable, Hashable {
         public fileprivate(set) var isShared = true
     }
 
-    /// A review of everything in `draft`, each item shared.
-    public init(_ draft: FitDraft) {
-        items = draft.entries.map { Item(id: $0.id, fit: $0.fit) }
+    /// A review of everything in `fit`, each item shared.
+    public init(_ fit: PhotoFit) {
+        items = fit.entries.map { Item(id: $0.id, fit: $0.fit) }
     }
 
     /// Leaves the item out of what is shared, or puts it back. False when the review has no such item.

@@ -3,7 +3,7 @@ import PoolProfile
 import Testing
 
 struct ProfileEvidenceTests {
-    private func probability(_ answer: ProfileAnswer) -> Double? {
+    private func probability(_ answer: ProfileValue) -> Double? {
         if case .probability(let value) = answer { value } else { nil }
     }
 
@@ -76,7 +76,7 @@ struct ProfileEvidenceTests {
         #expect(abs(choice.values.reduce(0, +) - 1) < 1e-9)
         #expect(try #require(choice["mountains"]) > 0.6)
         #expect(abs(try #require(choice["mountains"]) / (try #require(choice["beach"])) - 3) < 1e-6)
-        #expect(try #require(choice[ProfileAnswer.noneKey]) < 0.1)
+        #expect(try #require(choice[ProfileValue.noneKey]) < 0.1)
     }
 
     @Test(arguments: [(10, "rare"), (40, "some"), (100, "often"), (150, "mostly")])
@@ -123,7 +123,37 @@ struct ProfileEvidenceTests {
             library.add(["pets.dog"], daysAgo: week * 14, id: "weak-\(week)", strength: 0.6)
             library.add(["pets.dog"], daysAgo: week * 14, id: "strong-\(week)", strength: Float16(1 + Float(week) / 10))
         }
-        let examples = library.answers(to: [.dog])[0].examples
+        let examples = library.entries(for: [.dog], coverage: .whole)[0].examples
         #expect(examples == ["strong-9", "strong-8", "strong-7", "strong-6", "strong-5", "strong-4"])
+    }
+
+    @Test func coverageIsTheShareOfAWindowsListedPhotosThatHaveAVector() {
+        let half = IndexCoverage.partial(364)
+        #expect(half.share(within: 0..<52) == 1)
+        #expect(half.share(within: 0..<104) == 0.5)
+        #expect(abs(half.share(within: 0..<156) - 1.0 / 3) < 1e-9)
+        #expect(half.share(within: 52..<104) == 0)
+        #expect(IndexCoverage().share(within: 0..<104) == 1)
+        #expect(IndexCoverage.whole.share(within: 0..<104) == 1)
+    }
+
+    @Test func aProfileReadWhileIndexingSaysHowMuchOfEachWindowItSaw() throws {
+        var early = ProfileEvidence(head: Fixture.head)
+        for day in 0..<20 { early.add(["pets.dog"], daysAgo: day, country: "Georgia") }
+        let few = early.entries(for: [.dog, .newPet, .travelsAbroad], coverage: .partial(20))
+        #expect(few.map(\.value) == [.unknown(.stillIndexing), .unknown(.stillIndexing), .unknown(.stillIndexing)])
+        #expect(abs(few[0].coverage - 20.0 / 728) < 1e-9)
+        #expect(abs(few[2].coverage - 20.0 / 1092) < 1e-9)
+        #expect(early.answer(.dog) == .unknown(.tooFewPhotos))
+
+        for day in 20..<90 { early.add(["pets.dog"], daysAgo: day) }
+        let rough = early.entries(for: [.dog, .houseplants], coverage: .partial(90))
+        #expect(try #require(probability(rough[0].value)) > 0.95)
+        #expect(rough[1].value == .unknown(.noEvidence))
+        #expect(abs(rough[0].coverage - 90.0 / 728) < 1e-9)
+        #expect(early.photos == 90 && early.dayCount == 90)
+        early.add(daysAgo: 60, country: "Japan")
+        early.add(daysAgo: 80, country: "Japan")
+        #expect(early.answer(.travelsAbroad, coverage: .partial(90)) == .probability(0.95))
     }
 }

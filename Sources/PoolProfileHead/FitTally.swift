@@ -4,7 +4,7 @@ internal import Accelerate
 /// photo of each day is, and from those the mean over its best days. A day counts once, so a burst does not, and an
 /// interest shows as many days that hold something like the item.
 @_spi(PoolCLI) public struct FitTally: Sendable {
-    /// The furthest back it reads: two years.
+    /// The furthest back it reads, in weeks: two years.
     public static let window = 104
     /// The days an item's score is the mean of.
     static let bestDays = 20

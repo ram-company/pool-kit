@@ -32,6 +32,10 @@
         margins = [Float](repeating: 0, count: head.signals.count)
     }
 
+    /// Photos with a vector counted so far, and the days they were taken on.
+    public private(set) var photos = 0
+    public var dayCount: Int { days.count }
+
     /// Whether a photo taken `daysAgo` is read at all: `add` ignores the others.
     public static func reads(daysAgo: Int) -> Bool {
         (0..<window * 7).contains(daysAgo)
@@ -41,6 +45,7 @@
     /// in when it has a place, and its stored vector. A vector of another model's size counts for the day only.
     public mutating func add(id: String, daysAgo: Int, country: String?, vector: UnsafeBufferPointer<Float16>) {
         guard Self.reads(daysAgo: daysAgo) else { return }
+        photos += 1
         if let country { days[daysAgo, default: Day()].countries.insert(country) } else if days[daysAgo] == nil { days[daysAgo] = Day() }
         guard head.score(vector, into: &margins) else { return }
         for (signal, margin) in margins.enumerated() where margin >= 0 {
