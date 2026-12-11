@@ -75,6 +75,7 @@ let package = Package(
         .library(name: "PoolCategoriesTesting", targets: ["PoolCategoriesTesting"]),
         // Profile: the catalog of traits, their answers, and the draft, review and shared profile an answer passes through.
         .library(name: "PoolProfile", targets: ["PoolProfile"]),
+        .library(name: "PoolProfileHead", targets: ["PoolProfileHead"]),
         // Places: what a place is and how names compare, the offline GeoNames places and outlines, and a fixed lookup for tests.
         .library(name: "PoolPlaces", targets: ["PoolPlaces"]),
         .library(name: "PoolPlacesGeoNames", targets: ["PoolPlacesGeoNames"]),
@@ -172,6 +173,7 @@ let package = Package(
         .target(name: "PoolCategoriesHead", dependencies: ["PoolCategories", "PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolCategoriesTesting", dependencies: ["PoolCategories"], swiftSettings: strict),
         .target(name: "PoolProfile", swiftSettings: strict),
+        .target(name: "PoolProfileHead", dependencies: ["PoolProfile"], swiftSettings: strict),
         .target(name: "PoolPlaces", dependencies: ["PoolSources", "PoolSearch", "PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolPlacesGeoNames", dependencies: ["PoolPlaces", "PoolSources", "PoolSearch", "PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolPlacesTesting", dependencies: ["PoolPlaces", "PoolSources"], swiftSettings: strict),
@@ -209,7 +211,7 @@ let package = Package(
                 "PoolSources", "PoolFaces", "PoolPeople", "PoolSearch", "PoolDownloads", "PoolModels", "PoolCategories", "PoolPlaces", "PoolIndex",
                 "PoolPhotoLibrary", "PoolFolderSource", "PoolPeopleFile", "PoolThumbnailsFile", "PoolFacesCoreML", "PoolModelsSigLIP", "PoolIndexSQLite",
                 "PoolDownloadsURLSession", "PoolPlacesGeoNames", "PoolTextVision", "PoolCategoriesHead", "PoolIndexPipeline", "PoolSearchScan",
-                "PoolSearchGrammar", "PoolFacesVision", "PoolFaceGrouping",
+                "PoolSearchGrammar", "PoolFacesVision", "PoolFaceGrouping", "PoolProfile", "PoolProfileHead",
                 "PoolScheduling", .target(name: "PoolSchedulingBackgroundTasks", condition: .when(platforms: [.iOS, .visionOS])),
                 "PoolLicensing", "PoolLicensingURLSession", "IndexingPipelineKit",
             ],
@@ -244,6 +246,7 @@ let package = Package(
         .testTarget(name: "PoolModelsCoreMLTests", dependencies: ["PoolModelsCoreML", "PoolModels", "PoolDownloads"], swiftSettings: strict),
         .testTarget(name: "PoolCategoriesHeadTests", dependencies: ["PoolCategoriesHead", "PoolCategories", "PoolDownloads", "PoolDownloadsTesting"], swiftSettings: strict),
         .testTarget(name: "PoolProfileTests", dependencies: ["PoolProfile"], swiftSettings: strict),
+        .testTarget(name: "PoolProfileHeadTests", dependencies: ["PoolProfileHead", "PoolProfile"], swiftSettings: strict),
         .testTarget(name: "PoolPlacesTests", dependencies: ["PoolPlaces", "PoolPlacesTesting", "PoolSources"], swiftSettings: strict),
         .testTarget(
             name: "PoolIndexPipelineTests",
@@ -275,7 +278,7 @@ let package = Package(
                 "PoolKit", "IndexingPipelineKit", "PoolPeopleFile", "PoolPeopleTesting", "PoolSourcesTesting", "PoolFolderSource", "PoolThumbnailsFile",
                 "PoolIndexSQLite", "PoolIndexTesting", "PoolCategoriesTesting", "PoolDownloadsTesting", "PoolPlacesTesting", "PoolSearchGrammar",
                 "PoolScheduling", "PoolSchedulingTesting", "PoolModelsSigLIP", "PoolCategoriesHead",
-                "PoolLicensing", "PoolLicensingURLSession", "PoolFacesTesting", "PoolFaceGrouping",
+                "PoolLicensing", "PoolLicensingURLSession", "PoolFacesTesting", "PoolFaceGrouping", "PoolProfile", "PoolProfileHead",
             ],
             swiftSettings: strict),
         .binaryTarget(

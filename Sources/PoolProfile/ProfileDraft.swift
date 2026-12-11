@@ -21,16 +21,18 @@ public struct ProfileDraft: Sendable, Hashable {
         /// The trait's id.
         public var id: String { trait.id }
 
-        package init(trait: ProfileTrait, answer: ProfileAnswer, examples: [String]) {
+        /// An entry for a preview or a test; `answer` is brought into a shape `trait` can hold.
+        public init(trait: ProfileTrait, answer: ProfileAnswer, examples: [String] = []) {
             self.trait = trait
             self.answer = answer.fitted(to: trait)
             self.examples = examples
         }
     }
 
+    /// A draft for a preview or a test: `PhotoIndex.profile(_:)` makes the one read from the person's photos.
     /// A trait given twice keeps its first entry.
-    package init(catalogVersion: String, entries: [Entry]) {
-        self.catalogVersion = catalogVersion
+    public init(entries: [Entry]) {
+        catalogVersion = ProfileCatalog.current.version
         var seen = Set<String>()
         self.entries = entries.filter { seen.insert($0.trait.id).inserted }
     }
