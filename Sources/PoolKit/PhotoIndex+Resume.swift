@@ -224,7 +224,8 @@ enum Resumption {
             case .failure: return await left()
             }
         }
-        if !maintained { await index.resumeUnfinished(time: .wrapUp) }
+        // Paused for power or heat: the loop waits for the pause to lift, as after a paused pass.
+        if !maintained, await index.resumeUnfinished(time: .wrapUp) == .paused { return owned() > 0 ? .paused : .done }
         return await left()
     }
 }

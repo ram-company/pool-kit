@@ -76,8 +76,8 @@ extension PhotoIndex {
     /// process, and while another process indexes the directory it throws `IndexError.indexerRunning`.
     /// Cancel the task to leave: the faces saved so far stay, and the next call reads the rest. Grouping
     /// comes last, and a call that was stopped before it leaves it owed: the next call groups even when
-    /// no photo is left to read. A background wake never reads faces. When the device is seriously hot (`config.power`)
-    /// it returns with `paused` set and the grouping left for later.
+    /// no photo is left to read. A background wake never reads faces. When `config.power` pauses it (by default only when
+    /// the device is seriously hot) it returns with `paused` set and the grouping left for later.
     /// Until it ends well, `unfinished` holds a `.faces` entry with `query`, so a pass cut short can be read again.
     @discardableResult
     @concurrent public func readFaces(in query: PhotoQuery = PhotoQuery()) async throws(PhotoIndexError) -> FaceSummary {

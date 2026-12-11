@@ -185,14 +185,15 @@ import Testing
         let facesStarted = Mutex(false)
         config.faces?.isInstalled = { facesStarted.withLock { $0 = true }; return true }
         config.power = .custom { _ in facesStarted.withLock { $0 } ? .pause : .run }
-        config.resumesUnfinishedWork = false
+        // No scheduler: nothing goes on by itself, and resumeUnfinished is called below.
+        config.resumesUnfinishedWork = true
         let index = PhotoIndex(config: config)
         let summary = try await index.index()
         #expect(summary.embedded == 16 && summary.paused == .byApp)
         guard case .paused(.byApp, read: 0, of: 16) = index.faces else { Issue.record("faces \(index.faces)"); return }
         #expect(index.unfinished.contains { $0.kind == .faces })
         // Going on with the work left follows the power setting too.
-        #expect(await index.resumeUnfinished(time: .wrapUp))
+        #expect(await index.resumeUnfinished(time: .wrapUp) == .paused)
         guard case .paused = index.faces else { Issue.record("faces \(index.faces)"); return }
         #expect(index.unfinished.contains { $0.kind == .faces })
     }

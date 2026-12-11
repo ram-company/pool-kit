@@ -24,7 +24,7 @@ extension PhotoIndex {
                         return .failure(error)
                     }
                 },
-                resume: { [self] time in await resumeUnfinished(time: time) },
+                resume: { [self] time in await resumeUnfinished(time: time) != .stopped },
                 progress: { [self] in await storedProgress() })
         } catch {
             throw .scheduling(error)
@@ -62,35 +62,44 @@ extension PhotoIndex {
         return Maintenance.stored(in: config.directory)
     }
 
+    /// How going on with unfinished calls ended.
+    enum ResumeOutcome: Equatable {
+        case went
+        /// The power setting paused a call: the rest waits for the pause to lift.
+        case paused
+        /// A call was stopped, and none started after it.
+        case stopped
+    }
+
     /// Goes on with the text and face reading calls left unfinished, over the photos each named. A wake
     /// reads text only from what is on the device, never fetching from iCloud, and never reads faces;
     /// without `config.faces` nothing can read them, so their entry is dropped. Faces wait for their model, and the power
-    /// setting holds them as it holds a pass. Returns false when a call
-    /// was stopped, and then starts none after it.
+    /// setting holds both as it holds a pass: a paused call starts none after it.
     @discardableResult
-    func resumeUnfinished(time: BackgroundTime) async -> Bool {
-        guard config.resumesUnfinishedWork else { return true }
+    func resumeUnfinished(time: BackgroundTime) async -> ResumeOutcome {
+        guard config.resumesUnfinishedWork else { return .went }
         let work = unfinished
         if let text = work.first(where: { $0.kind == .text }) {
             do throws(PhotoIndexError) {
-                _ = try await readText(in: text.scope ?? PhotoQuery(), counts: nil, time: time, origin: time.isWake ? .backgroundWake : .poolKit)
+                let origin: PowerConditions.Origin = time.isWake ? .backgroundWake : .poolKit
+                if try await readTextJob(in: text.scope ?? PhotoQuery(), counts: nil, time: time, origin: origin).paused != nil { return .paused }
             } catch {
-                if error.stopped { return false }
+                if error.stopped { return .stopped }
             }
         }
-        guard !time.isWake, let faces = work.first(where: { $0.kind == .faces }) else { return true }
+        guard !time.isWake, let faces = work.first(where: { $0.kind == .faces }) else { return .went }
         guard config.faces != nil else {
             WorkIntents(directory: config.directory).end(faces)
-            return true
+            return .went
         }
         // Not before the model is there; PoolKit's run follows the power setting as a pass does.
-        guard config.faces?.isInstalled() == true else { return true }
+        guard config.faces?.isInstalled() == true else { return .went }
         do throws(PhotoIndexError) {
-            _ = try await readFaces(in: faces.scope ?? PhotoQuery(), counts: nil, origin: .poolKit)
+            if try await readFaces(in: faces.scope ?? PhotoQuery(), counts: nil, origin: .poolKit).paused != nil { return .paused }
         } catch {
-            return !error.stopped
+            return error.stopped ? .stopped : .went
         }
-        return true
+        return .went
     }
 
     func maintenance() throws(PhotoIndexError) -> Maintenance {

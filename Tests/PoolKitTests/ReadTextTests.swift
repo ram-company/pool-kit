@@ -125,6 +125,21 @@ private struct OneCity: PlaceLookupLoading {
         #expect(!index.unfinished.contains { $0.kind == .text })
     }
 
+    /// Under the default setting, Low Power Mode leaves the app's own text job running and holds PoolKit's resumption.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func lowPowerHoldsOnlyTheTextPoolKitStarts() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        config.device = { DeviceConditions(isLowPowerModeEnabled: true, thermalState: .nominal, isCharging: false) }
+        // No scheduler: nothing goes on by itself, and resumeUnfinished is called here.
+        config.resumesUnfinishedWork = true
+        let index = PhotoIndex(config: config)
+        try await index.index(options: config.indexOptions, origin: .app)
+        WorkIntents(directory: config.directory).begin(UnfinishedWork(kind: .text, scope: PhotoQuery(), started: .now))
+        #expect(await index.resumeUnfinished(time: .wrapUp) == .paused)
+        #expect(index.unfinished.contains { $0.kind == .text })
+        #expect(try await index.readText().read == 3)
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aQueryNarrowsTheJobAndCoverageCountsWhatIsLeft() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let index = PhotoIndex(config: try config())

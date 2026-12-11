@@ -339,8 +339,8 @@ public final class PhotoIndex: Sendable, Observable {
     /// directory it throws `IndexError.indexerRunning`. Cancel the task to leave: the call throws
     /// `.indexing(.cancelled)`, the text saved so far stays, and the next call reads the rest. As before a
     /// pass, photos the person no longer shares leave the index first. A filter by person is refused.
-    /// When the device is seriously hot (`config.power`), the call returns with the text read so far, `status` says
-    /// `.paused`, and the job stays in `unfinished` for later.
+    /// When `config.power` pauses it (by default only when the device is seriously hot), the call returns with the text
+    /// read so far, `status` says `.paused`, and the job stays in `unfinished` for later.
     @discardableResult
     @concurrent public func readText(in query: PhotoQuery = PhotoQuery()) async throws(PhotoIndexError) -> TextSummary {
         try await readText(in: query, counts: nil)
@@ -373,6 +373,13 @@ public final class PhotoIndex: Sendable, Observable {
         in query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, time: BackgroundTime = .wrapUp,
         origin: PowerConditions.Origin = .app,
     ) async throws(PhotoIndexError) -> TextSummary {
+        try await readTextJob(in: query, counts: counts, time: time, origin: origin).summary
+    }
+
+    /// `readText(in:counts:time:origin:)`, saying why the power setting stopped it, if it did.
+    func readTextJob(
+        in query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, time: BackgroundTime, origin: PowerConditions.Origin,
+    ) async throws(PhotoIndexError) -> (summary: TextSummary, paused: IndexPause?) {
         license.noteUse()
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
         let network = !time.isWake
@@ -387,7 +394,7 @@ public final class PhotoIndex: Sendable, Observable {
                 let (summary, paused) = try await readText(store, query: query, counts: counts, network: network, pause: pause, publish: publish)
                 // Without the network, photos only in iCloud are left unread: the job stays for an opening that may fetch them.
                 if paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
-                return .success(summary)
+                return .success((summary, paused))
             } catch PhotoIndexError.index(.cancelled) {
                 return .failure(.indexing(.cancelled))
             } catch {
@@ -434,7 +441,8 @@ public final class PhotoIndex: Sendable, Observable {
         do throws(IndexError) {
             let progress = try store.progress()
             if let paused {
-                IndexingSignposts.paused(paused, left: max(0, unread - summary.read))
+                let left = (try? Self.unreadText(in: scope, of: source, store)) ?? 0
+                IndexingSignposts.paused(paused, left: left)
                 publish(.paused(paused, progress))
             } else {
                 publish(.ready(progress))
