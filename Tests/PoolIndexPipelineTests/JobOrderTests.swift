@@ -78,4 +78,41 @@ struct JobOrderTests {
         #expect((summary.read, summary.unreadable) == (500, 1_000))
         #expect(source.read.withLock { $0 } == records.filter { local.contains($0.id) }.map(\.id))
     }
+
+    /// 2,200 dated stills and 300 without a date, which come last; every third one is on the device.
+    private func mixedLibrary() throws -> (source: PartlyLocalSource, store: InMemoryIndexStore, indexer: Indexer<ModelError>) {
+        let records = (0..<2_500).map { n in
+            var photo = record("p\(n)", date: Double(100_000 - n))
+            if n >= 2_200 { photo.creationDate = nil }
+            return photo
+        }
+        let local = Set(records.enumerated().filter { $0.offset.isMultiple(of: 3) }.map(\.element.id))
+        let source = PartlyLocalSource(records: records, local: local, image: try image(red: 1, green: 0, blue: 0))
+        let store = InMemoryIndexStore()
+        _ = try store.sync(records, source: source.id)
+        let indexer = Indexer(store: store, embedding: ColorBackend(), text: FixedTextReader(text: "text"), places: FixedPlaceNames(places: []))
+        return (source, store, indexer)
+    }
+
+    @Test(arguments: [1_000, 1_500, 2_000, 2_300, 2_500]) func aJobCutAtItsNewestStillsReadsExactlyThoseAcrossItsRuns(newest: Int) async throws {
+        let (source, store, indexer) = try mixedLibrary()
+        let expected = try store.stillsNewestFirst(PhotoQuery(), after: nil, limit: newest).map(\.record.id)
+        let oldest = try Indexer<ModelError>.oldest(ofNewest: newest, in: PhotoQuery(), store)
+        let (summary, _) = try await indexer.readText(source: source, query: PhotoQuery(), width: 1, network: true, pause: nil, through: oldest)
+        let order = source.read.withLock { $0 }
+        #expect(summary.read == newest)
+        #expect(order.count == newest)
+        #expect(Set(order) == Set(expected))
+        // Run by run: the first thousand read are the newest thousand, whatever the cut.
+        #expect(Set(order.prefix(1_000)) == Set(expected.prefix(1_000)))
+    }
+
+    @Test func aJobThatGoesOnLaterReadsOnlyWhatIsUnread() async throws {
+        let (source, store, indexer) = try mixedLibrary()
+        let unread: Set<String> = ["p7", "p1205", "p2499"]
+        try store.saveText(store.photos.filter { !unread.contains($0.record.id) }.map { ($0.rowID, "read before") })
+        let summary = try await indexer.readText(source: source, query: PhotoQuery(), width: 1)
+        #expect(summary.read == 3)
+        #expect(Set(source.read.withLock { $0 }) == unread)
+    }
 }

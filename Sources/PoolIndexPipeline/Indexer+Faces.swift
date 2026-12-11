@@ -31,7 +31,7 @@ extension Indexer {
         ).faces
     }
 
-    /// The face job. With `network`, the stills are read a run of `jobRun` at a time, newest run first; in each, photos on
+    /// The face job. With `network`, the stills are read a run of `jobRun` unread ones at a time, newest run first; in each, photos on
     /// the device are read first and the ones only in iCloud after, so a library whose newest photos are on the device has
     /// their faces before the first download, and its old photos on the device wait for the recent ones in iCloud. With `alsoText`, each photo whose
     /// text is unread has it read from the same picture, so a photo only in iCloud is downloaded once for both. With
@@ -50,7 +50,10 @@ extension Indexer {
         let turns = WorkQueue<Void>()
         for _ in 0..<Self.textReaders(cores: ProcessInfo.processInfo.activeProcessorCount, availableMemory: Self.availableMemory) { turns.push(()) }
         defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
-        try await runs(of: scope, through: oldest, downloading: network) { (run: Run) async throws(IndexingError<Failure>) in
+        let unread = { [store] (cursor: PendingCursor?) throws(IndexError) in
+            try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256)
+        }
+        try await runs(of: scope, through: oldest, downloading: network, pending: unread) { (run: Run) async throws(IndexingError<Failure>) in
             func pending(after cursor: PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?) {
                 let (rows, last) = Self.through(
                     run.through, try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor ?? run.after, limit: 256))

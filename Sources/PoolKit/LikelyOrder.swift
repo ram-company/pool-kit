@@ -31,8 +31,10 @@ extension PhotoIndex {
         var scope = scope
         let dates = candidates.compactMap(\.creationDate)
         if dates.count == candidates.count, let oldest = dates.min(), let newest = dates.max() {
-            scope.from = max(scope.from ?? oldest, oldest)
-            scope.to = min(scope.to ?? .distantFuture, newest.addingTimeInterval(1))
+            // A second each way: a date read back from the index may differ from the stored one in its last digit.
+            let (first, last) = (oldest.addingTimeInterval(-1), newest.addingTimeInterval(1))
+            scope.from = max(scope.from ?? first, first)
+            scope.to = min(scope.to ?? last, last)
         }
         do throws(IndexError) {
             try store.scanVectors(scope) { id, _, vector in
