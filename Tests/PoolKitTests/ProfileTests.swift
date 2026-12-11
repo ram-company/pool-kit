@@ -137,5 +137,6 @@ import Testing
         let longAgo = try await photos.fit(of: [FitItem(id: "g", text: "green")], now: now.addingTimeInterval(86_400 * 700), calendar: calendar)
         #expect(longAgo.unknown == .tooFewPhotos)
         #expect(longAgo.entries.map(\.level) == [.unsure])
+        #expect(try await photos.fit(of: [], now: now, calendar: calendar) == FitDraft(entries: []))
     }
 }

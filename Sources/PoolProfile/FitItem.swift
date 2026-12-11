@@ -5,8 +5,10 @@ public import CoreGraphics
 public struct FitItem: Sendable, Identifiable {
     /// The app's own id for it, which comes back with its fit.
     public let id: String
+    /// What the app brings it as.
     public let content: Content
 
+    /// A text or a picture.
     public enum Content: Sendable {
         /// A few words naming the thing, as a person would search for it: "hiking boots", "espresso machine".
         case text(String)
@@ -14,11 +16,13 @@ public struct FitItem: Sendable, Identifiable {
         case image(CGImage)
     }
 
+    /// An item named by a few words.
     public init(id: String, text: String) {
         self.id = id
         content = .text(text)
     }
 
+    /// An item shown by a picture.
     public init(id: String, image: CGImage) {
         self.id = id
         content = .image(image)
@@ -34,6 +38,7 @@ public struct FitItem: Sendable, Identifiable {
     /// The person's photos show it or things like it on many days: a fit of 0.75 or more.
     case likely
 
+    /// The word for a fit, by the bounds each case names.
     public init(fit: Double) {
         self = fit >= 0.75 ? .likely : fit <= 0.25 ? .unlikely : .unsure
     }
