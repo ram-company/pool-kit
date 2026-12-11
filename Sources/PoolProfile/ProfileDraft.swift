@@ -10,23 +10,28 @@ public struct ProfileDraft: Sendable, Hashable {
 
     /// One trait's answer with the photos a review screen may show beside it.
     public struct Entry: Sendable, Hashable, Identifiable {
+        /// The trait answered.
         public let trait: ProfileTrait
+        /// What the photos say, in a shape the trait can hold.
         public let answer: ProfileAnswer
         /// Ids of a few of the person's photos behind the answer, from different days, best first: for thumbnails
         /// on the review screen. Empty for an unknown.
         public let examples: [String]
 
+        /// The trait's id.
         public var id: String { trait.id }
 
         package init(trait: ProfileTrait, answer: ProfileAnswer, examples: [String]) {
             self.trait = trait
-            self.answer = answer
+            self.answer = answer.fitted(to: trait)
             self.examples = examples
         }
     }
 
+    /// A trait given twice keeps its first entry.
     package init(catalogVersion: String, entries: [Entry]) {
         self.catalogVersion = catalogVersion
-        self.entries = entries
+        var seen = Set<String>()
+        self.entries = entries.filter { seen.insert($0.trait.id).inserted }
     }
 }
