@@ -163,11 +163,12 @@ let summary = try await photos.readText(in: screenshots)   // readText() reads e
 - The query's filters say which photos to read. Its texts, order and paging are not used. Videos are not read.
 - It reads the config's photo library. A query whose `sources` leave that library out throws `not_supported`.
 - It reads only photos whose text is unread, so call it after each `index()`: it reads what is new. An edit clears a photo's text, and the next call reads the photo again.
-- It reads each photo at 1,024 pixels on its short side, or at its own size when it is smaller. A photo only in iCloud is downloaded through Photos. A photo that cannot be loaded now counts in `unreadable` and waits for the next call.
+- It reads each photo at 1,024 pixels on its short side, or at its own size when it is smaller. It reads the photos on the device first and the photos only in iCloud after. For a photo only in iCloud it asks Photos for a copy at that size, and downloads the photo's own file only when that copy comes back too small or Photos cannot draw one. A copy that fails on the network or runs out of time leaves the photo for the next call. A photo that cannot be loaded now counts in `unreadable` and waits for the next call.
+- The power setting holds it as it holds a pass your app starts: by default only when the device is seriously hot, since Low Power Mode leaves your app's own calls running (see [Power](doc:Indexing#Power)). A held call returns with the text read so far and `TextSummary.paused` set to the reason, `status` reads `.paused(reason, progress)`, and the rest stays in `unfinished`, which PoolKit goes on with while the app is active once the power setting lets its own work run: by default, once the device has cooled and Low Power Mode is off.
 - `status` reports `.readingText(read:withText:)`, then `.ready`. On iOS 27, macOS 27 and visionOS 27, `readText(in:progress:)` takes a `Subprogress`: its counts are the photos read of those that were unread when the call began.
 - It writes through the same writer as `index()`. Called while a pass or another `readText` runs in your app, it waits for its turn. While another process indexes the directory, it throws `index.indexer_running`.
 - Cancel the task to stop. The call throws `indexing.cancelled`, the text saved so far stays, and the next call reads the rest.
-- It returns a `TextSummary`: `read`, `withText`, `unreadable` and `duration`.
+- It returns a `TextSummary`: `read`, `withText`, `unreadable`, `duration` and `paused`.
 - The background passes of `setKeepsCurrent(_:)` never start reading text. A wake only goes on with a `readText` call that was cut short, and reads only photos on the device. Call `readText` while your app runs.
 
 Once you set `config.faces`, a pass reads faces after it embeds, and `readFaces()` reads them without a pass, listing the library itself (see [Read faces](doc:People#Read-faces)). `PhotoIndex` does not run the other opt-in jobs: the app that made a photo, and descriptions.
@@ -198,7 +199,7 @@ config.indexOptions.limit = 500   // embed at most 500 photos in this pass
 
 ## Power
 
-`config.power` decides when indexing may use the device. Every pass asks it before it starts, once the library is listed and before each photo it loads, background wakes included:
+`config.power` decides when indexing may use the device. Every pass, `readText(in:)` and `readFaces()` ask it before they start, once the library is listed and before each photo they load, background wakes included:
 
 ```swift
 config.power = .pauseOnLowPower     // the default
@@ -209,7 +210,7 @@ config.power = .custom { conditions in
 }
 ```
 
-- `.pauseOnLowPower` pauses every pass when the device is seriously or critically hot, on the charger too: at `ProcessInfo.ThermalState.serious` Apple asks apps to stop or defer work. In Low Power Mode it pauses only the passes PoolKit starts itself (resumed work, the pass on activation and background wakes): a pass your app starts, with `index()` or `indexContinuingInBackground`, runs.
+- `.pauseOnLowPower` pauses every pass when the device is seriously or critically hot, on the charger too: at `ProcessInfo.ThermalState.serious` Apple asks apps to stop or defer work. In Low Power Mode it pauses only the passes PoolKit starts itself (resumed work, the pass on activation and background wakes): a pass your app starts, with `index()` or `indexContinuingInBackground`, runs, and so do your own `readText(in:)` and `readFaces()`.
 - `.onlyWhileCharging` runs only on external power, and pauses there as the default does.
 - `.unrestricted` never pauses; the system still slows a hot device.
 - `.custom` gets `PowerConditions`: `isLowPowerModeEnabled`, `thermalState`, `isCharging`, `remaining` and `origin`, who started the pass (`.app`, `.poolKit` or `.backgroundWake`; `isBackgroundWake` reads it). It runs often and on any thread, so keep it quick.
