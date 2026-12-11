@@ -26,7 +26,7 @@ import os
     public let store: any IndexStore<IndexError>
     let state = StateStream(IndexStatus.idle)
     private let embedding: any EmbeddingBackend<Failure>
-    private let text: any TextReading
+    let text: any TextReading
     private let places: any PlaceLookupLoading<Failure>
     private static var page: Int { 1024 }
 
@@ -851,44 +851,49 @@ extension Indexer {
     ) async throws(IndexingError<Failure>) -> (summary: TextSummary, paused: IndexPause?) {
         let start = ContinuousClock.now
         var paused: IndexPause?
-        var scheduled = 0, paged = 0
         var read = 0, withText = 0
         guard let scoped = Self.scope(query, to: source) else { return (TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero), nil) }
         defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
         let reader = text
         let turns = WorkQueue<Void>()
         for _ in 0..<Self.textReaders(cores: ProcessInfo.processInfo.activeProcessorCount, availableMemory: Self.availableMemory) { turns.push(()) }
-        let unreadable = try await runJob(
-            // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
-            width: max(1, width), batch: 32,
-            preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
-            shouldStop: pause.map { pause in
-                {
-                    if paused != nil { return true }
-                    defer { scheduled += 1 }
-                    paused = pause(max(1, paged - scheduled))
-                    return paused != nil
-                }
-            },
-            page: { (cursor: Int64?) throws(IndexError) in
-                let rows = try store.pendingText(scoped, after: cursor ?? 0, limit: 256)
-                let items = rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }
-                (scheduled, paged) = (0, items.count)
-                return (items, rows.last?.rowID)
-            },
-            work: { (record: PhotoRecord) -> Result<String, Failure>? in
-                guard let image = await source.jobImage(for: record, side: reader.shortSide, network: network) else { return nil }
-                guard await turns.next() != nil else { return nil }
-                defer { turns.push(()) }
-                return await reader.text(in: image).map { .success($0) }
-            },
-            save: { answers throws(IndexError) in
-                try store.saveText(answers.map { ($0.rowID, $0.output) })
-                read += answers.count
-                withText += answers.count { !$0.output.isEmpty }
-                state.send(.readingText(read: read, withText: withText))
-            },
-        )
+        var unreadable = 0
+        // Photos on the device first; with the network, the ones only in iCloud after.
+        for downloads in network ? [false, true] : [false] {
+            var scheduled = 0, paged = 0
+            unreadable = try await runJob(
+                // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
+                width: max(1, width), batch: 32,
+                preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
+                shouldStop: pause.map { pause in
+                    {
+                        if paused != nil { return true }
+                        defer { scheduled += 1 }
+                        paused = pause(max(1, paged - scheduled))
+                        return paused != nil
+                    }
+                },
+                page: { (cursor: Int64?) throws(IndexError) in
+                    let rows = try store.pendingText(scoped, after: cursor ?? 0, limit: 256)
+                    let items = rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }
+                    (scheduled, paged) = (0, items.count)
+                    return (items, rows.last?.rowID)
+                },
+                work: { (record: PhotoRecord) -> Result<String, Failure>? in
+                    guard let image = await source.jobImage(for: record, side: reader.shortSide, network: downloads) else { return nil }
+                    guard await turns.next() != nil else { return nil }
+                    defer { turns.push(()) }
+                    return await reader.text(in: image).map { .success($0) }
+                },
+                save: { answers throws(IndexError) in
+                    try store.saveText(answers.map { ($0.rowID, $0.output) })
+                    read += answers.count
+                    withText += answers.count { !$0.output.isEmpty }
+                    state.send(.readingText(read: read, withText: withText))
+                },
+            )
+            if paused != nil { break }
+        }
         return (TextSummary(read: read, withText: withText, unreadable: unreadable, duration: ContinuousClock.now - start, paused: paused), paused)
     }
 }

@@ -2,6 +2,8 @@ import CoreGraphics
 import Foundation
 @_spi(PoolCLI) import PoolCategories
 @_spi(PoolCLI) import PoolCategoriesTesting
+@_spi(PoolCLI) import PoolFaces
+import PoolFacesTesting
 @_spi(PoolCLI) import PoolIndex
 @_spi(PoolCLI) @testable import PoolIndexPipeline
 @_spi(PoolCLI) import PoolIndexTesting
@@ -301,6 +303,57 @@ struct IndexerTests {
         #expect(store.photo(id: "red")?.text == .some("menu"))
         // Read, with no text in it.
         #expect(store.photo(id: "green")?.text == .some(nil))
+    }
+
+    /// A source whose `remote` photos load only with the network, as photos only in iCloud do; it records each load.
+    final class CloudSource: AssetSource {
+        let backing: InMemoryAssetSource
+        let remote: Set<String>
+        let loads = Mutex<[String]>([])
+
+        init(backing: InMemoryAssetSource, remote: Set<String>) {
+            self.backing = backing
+            self.remote = remote
+        }
+
+        var id: String { backing.id }
+        func requireAccess() throws(SourceError) { try backing.requireAccess() }
+        func assets() async throws(SourceError) -> [PhotoRecord] { try await backing.assets() }
+        func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage {
+            try await backing.image(for: asset, longSide: longSide)
+        }
+        func jobImage(for asset: PhotoRecord, side: CGFloat, network: Bool) async -> CGImage? {
+            guard network || !remote.contains(asset.id) else { return nil }
+            loads.withLock { $0.append(asset.id) }
+            return await backing.jobImage(for: asset, side: side, network: network)
+        }
+    }
+
+    /// A job reads the photos on the device before it downloads one, whatever their order in the index.
+    @Test func jobsReadThePhotosOnTheDeviceFirst() async throws {
+        let cloud = CloudSource(backing: source, remote: ["red"])
+        _ = try await indexer().update(sources: [cloud])
+        let summary = try await indexer(text: FixedTextReader(text: "x")).readText(source: cloud, query: PhotoQuery())
+        #expect(summary.read == 3 && summary.unreadable == 0)
+        #expect(cloud.loads.withLock { $0 }.last == "red")
+        let offline = CloudSource(backing: source, remote: ["green"])
+        let local = try await indexer().readFaces(
+            source: offline, query: PhotoQuery(), reader: FixedFaceReader { _ in [] }, width: 4, side: 64, network: false, pause: nil, heard: nil)
+        #expect(local.read == 2 && local.unreadable == 1)
+    }
+
+    /// Once text is wanted, the face job reads it from the picture it loaded: each photo is loaded once for both.
+    @Test func theFaceJobReadsUnreadTextFromTheSamePicture() async throws {
+        let cloud = CloudSource(backing: source, remote: [])
+        let indexer = indexer(text: FixedTextReader(text: "menu"))
+        _ = try await indexer.update(sources: [cloud])
+        try store.saveText([(try #require(store.photo(id: "green")?.rowID), "")])
+        let (faces, textRead) = try await indexer.readFaces(
+            source: cloud, query: PhotoQuery(), reader: FixedFaceReader { _ in [] }, width: 4, side: 64, network: true, pause: nil, heard: nil, alsoText: true)
+        #expect(faces.read == 3 && textRead == 2)
+        #expect(cloud.loads.withLock { $0 }.count == 3)
+        #expect(try store.pendingText(PhotoQuery(), after: 0, limit: 10).isEmpty)
+        #expect(store.photo(id: "red")?.text == .some("menu"))
     }
 
     @Test func aMixedBatchKeepsEachPhotosOwnLabel() async throws {

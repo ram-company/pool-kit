@@ -25,45 +25,75 @@ extension Indexer {
         source: any AssetSource, query: PhotoQuery, reader: any FaceReading, width: Int = 32, side: CGFloat = 1200,
         network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?, heard: (@Sendable () -> Void)?,
     ) async throws(IndexingError<Failure>) -> FaceSummary {
+        try await readFaces(source: source, query: query, reader: reader, width: width, side: side, network: network, pause: pause, heard: heard, alsoText: false).faces
+    }
+
+    /// The face job. Photos on the device are read first and, with `network`, the ones only in iCloud after, so a library
+    /// whose newest photos are on the device has their faces before the first download. With `alsoText`, each photo whose
+    /// text is unread has it read from the same picture, so a photo only in iCloud is downloaded once for both.
+    package func readFaces(
+        source: any AssetSource, query: PhotoQuery, reader: any FaceReading, width: Int, side: CGFloat,
+        network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?, heard: (@Sendable () -> Void)?, alsoText: Bool,
+    ) async throws(IndexingError<Failure>) -> (faces: FaceSummary, textRead: Int) {
         let start = ContinuousClock.now
-        var read = 0, faces = 0
+        var read = 0, faces = 0, textRead = 0, unreadable = 0
         var paused: IndexPause?
-        guard var scoped = Self.scope(query, to: source) else { return FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil) }
+        guard var scoped = Self.scope(query, to: source) else { return (FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil), 0) }
         if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
         let scope = scoped
-        var scheduled = 0, paged = 0
+        let textReader = text
+        let turns = WorkQueue<Void>()
+        for _ in 0..<Self.textReaders(cores: ProcessInfo.processInfo.activeProcessorCount, availableMemory: Self.availableMemory) { turns.push(()) }
         defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
-        let unreadable = try await runJob(
-            // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
-            width: max(1, width), batch: 32,
-            preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
-            // Asked before each photo starts, so a pause stops within the photos in flight; the check samples the device itself.
-            shouldStop: pause.map { pause in
-                {
-                    if paused != nil { return true }
-                    defer { scheduled += 1 }
-                    paused = pause(max(1, paged - scheduled))
-                    return paused != nil
-                }
-            },
-            page: { cursor throws(IndexError) in
-                let rows = try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256)
-                let items = rows.filter { scope.containsRegion($0.record) }.map { ($0.rowID, $0.record) }
-                (scheduled, paged) = (0, items.count)
-                return (items, rows.last?.cursor)
-            },
-            work: { (record: PhotoRecord) -> Result<[FoundFace], Failure>? in
-                defer { heard?() }
-                guard let image = await source.jobImage(for: record, side: side, network: network) else { return nil }
-                return (try? await reader.faces(in: image)).map { .success($0) }
-            },
-            save: { answers throws(IndexError) in
-                try store.saveFaces(answers.map { ($0.rowID, $0.output) }, source: reader.source, revision: reader.revision)
-                read += answers.count
-                faces += answers.reduce(0) { $0 + $1.output.count }
-                state.send(.readingFaces(read: read, faces: faces))
-            },
-        )
-        return FaceSummary(read: read, faces: faces, unreadable: unreadable, duration: ContinuousClock.now - start, source: reader.source, groups: nil, paused: paused)
+        for downloads in network ? [false, true] : [false] {
+            var scheduled = 0, paged = 0
+            unreadable = try await runJob(
+                // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
+                width: max(1, width), batch: 32,
+                preparePage: { items in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: items.map(\.record.id), for: .job) },
+                // Asked before each photo starts, so a pause stops within the photos in flight; the check samples the device itself.
+                shouldStop: pause.map { pause in
+                    {
+                        if paused != nil { return true }
+                        defer { scheduled += 1 }
+                        paused = pause(max(1, paged - scheduled))
+                        return paused != nil
+                    }
+                },
+                page: { cursor throws(IndexError) in
+                    let rows = try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256)
+                    let kept = rows.filter { scope.containsRegion($0.record) }
+                    let unreadText = alsoText ? try store.unreadText(among: kept.map(\.rowID)) : []
+                    (scheduled, paged) = (0, kept.count)
+                    return (kept.map { ($0.rowID, FaceJobItem(record: $0.record, readsText: unreadText.contains($0.rowID))) }, rows.last?.cursor)
+                },
+                work: { (item: FaceJobItem) -> Result<(faces: [FoundFace], text: String?), Failure>? in
+                    defer { heard?() }
+                    guard let image = await source.jobImage(for: item.record, side: side, network: downloads) else { return nil }
+                    guard let found = try? await reader.faces(in: image) else { return nil }
+                    guard item.readsText, await turns.next() != nil else { return .success((found, nil)) }
+                    defer { turns.push(()) }
+                    return .success((found, await textReader.text(in: image)))
+                },
+                save: { answers throws(IndexError) in
+                    try store.saveFaces(answers.map { ($0.rowID, $0.output.faces) }, source: reader.source, revision: reader.revision)
+                    let texts = answers.compactMap { answer in answer.output.text.map { (answer.rowID, $0) } }
+                    if !texts.isEmpty { try store.saveText(texts) }
+                    read += answers.count
+                    faces += answers.reduce(0) { $0 + $1.output.faces.count }
+                    textRead += texts.count
+                    state.send(.readingFaces(read: read, faces: faces))
+                },
+            )
+            if paused != nil { break }
+        }
+        let summary = FaceSummary(read: read, faces: faces, unreadable: unreadable, duration: ContinuousClock.now - start, source: reader.source, groups: nil, paused: paused)
+        return (summary, textRead)
     }
+}
+
+/// A photo the face job reads, and whether its text is read from the same picture.
+struct FaceJobItem: Sendable {
+    let record: PhotoRecord
+    let readsText: Bool
 }

@@ -468,6 +468,21 @@ extension PhotoStore {
         }
     }
 
+    public func unreadText(among rows: [Int64]) throws(IndexError) -> Set<Int64> {
+        guard !rows.isEmpty else { return [] }
+        return try read { db in
+            var unread = Set<Int64>()
+            // SQLite allows 32,766 variables to a statement; a page is 256.
+            for start in stride(from: 0, to: rows.count, by: 512) {
+                let chunk = Array(rows[start..<min(start + 512, rows.count)])
+                let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                let sql = "SELECT rowid FROM photo WHERE textRead = 0 AND kind != 'video' AND rowid IN (\(marks))"
+                unread.formUnion(try Int64.fetchAll(db, sql: sql, arguments: StatementArguments(chunk)))
+            }
+            return unread
+        }
+    }
+
     public func saveText(_ results: [(rowID: Int64, text: String)]) throws(IndexError) {
         try write { db in
             for (rowID, text) in results {

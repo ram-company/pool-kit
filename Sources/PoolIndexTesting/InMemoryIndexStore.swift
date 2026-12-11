@@ -321,6 +321,10 @@ import Synchronization
         try access { state in for (row, text) in results { state.photos[row]?.text = .some(text.isEmpty ? nil : text) } }
     }
 
+    public func unreadText(among rows: [Int64]) throws(IndexError) -> Set<Int64> {
+        try access { state in Set(rows.filter { state.photos[$0].map { $0.record.kind != .video && $0.text == nil } ?? false }) }
+    }
+
     // MARK: CreatorIndex
 
     public func pendingCreators(_ query: PhotoQuery, depth: Int, after rowID: Int64, limit: Int) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord)] {

@@ -70,7 +70,9 @@ extension PhotoIndex {
     /// next call. It reads the stills `query`'s filters leave in (every one by default; its texts, order
     /// and paging are not used), newest first, screenshots only when its `kinds` ask for them, and each
     /// photo once for each model. A photo that cannot be loaded or read now counts as `unreadable` and
-    /// waits for the next call.
+    /// waits for the next call. Photos on the device are read first and photos only in iCloud after. Once the app reads
+    /// text (`readText(in:)` has read some), each photo's unread text is read from the same picture, so a photo only in
+    /// iCloud is downloaded once for both.
     ///
     /// It goes through the same writer as `index()`: it waits for a pass of this directory in this
     /// process, and while another process indexes the directory it throws `IndexError.indexerRunning`.
@@ -219,9 +221,12 @@ extension PhotoIndex {
                 } catch {
                     throw .index(error)
                 }
+                // Once the app reads text, the face job reads the text of each photo it loads too: a photo only in iCloud is
+                // downloaded once for both (on a phone, 93% of an optimized library's photos are).
+                let alsoText = (try? store.holdsReadText()) == true || WorkIntents(directory: config.directory).all.contains { $0.kind == .text }
                 summary = try await readFaces(
                     unread: unread, of: source, in: scope, indexer: indexer, reader: reader, counts: counts, network: network, pause: pause,
-                    publish: publish)
+                    alsoText: alsoText, publish: publish)
             }
             // Grouping waits for the run that reads the rest: it uses the device as reading does.
             if let reason = summary.paused {
@@ -264,7 +269,7 @@ extension PhotoIndex {
     private func readFaces(
         unread: Int, of source: any AssetSource, in scope: PhotoQuery, indexer: Indexer<PhotoIndexError>, reader: any FaceReading,
         counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?,
-        publish: @escaping IndexWriter.Publish,
+        alsoText: Bool, publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> FaceSummary {
         writer.facesAre(.reading(read: 0, of: unread, faces: 0))
         publish(.readingFaces(read: 0, faces: 0))
@@ -284,7 +289,8 @@ extension PhotoIndex {
         let result = await following(indexer, publish: report) { [writer] () async -> Result<FaceSummary, PhotoIndexError> in
             do throws(IndexingError<PhotoIndexError>) {
                 return .success(try await indexer.readFaces(
-                    source: source, query: scope, reader: reader, width: width, network: network, pause: left, heard: { writer.heardWork() }))
+                    source: source, query: scope, reader: reader, width: width, side: 1200, network: network, pause: left,
+                    heard: { writer.heardWork() }, alsoText: alsoText).faces)
             } catch {
                 return .failure(PhotoIndexError(error))
             }

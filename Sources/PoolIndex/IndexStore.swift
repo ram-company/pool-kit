@@ -132,6 +132,13 @@ public import PoolSources
     func pendingText(_ query: PhotoQuery, after rowID: Int64, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord)]
     /// Empty text means the still has none.
     func saveText(_ results: [(rowID: Int64, text: String)]) throws(Failure)
+    /// Of `rows`, the stills whose text has not been read, so another job that loads them can read it too.
+    func unreadText(among rows: [Int64]) throws(Failure) -> Set<Int64>
+}
+
+@_spi(PoolCLI) extension TextIndex {
+    /// A store that cannot say has no text read alongside another job.
+    public func unreadText(among rows: [Int64]) throws(Failure) -> Set<Int64> { [] }
 }
 
 /// The app that made each still.

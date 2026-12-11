@@ -244,7 +244,7 @@ let package = Package(
         .testTarget(
             name: "PoolIndexPipelineTests",
             dependencies: [
-                "PoolIndexPipeline", "PoolIndex", "PoolIndexTesting", "PoolModels", "PoolCategories", "PoolCategoriesTesting",
+                "PoolIndexPipeline", "PoolIndex", "PoolIndexTesting", "PoolModels", "PoolCategories", "PoolCategoriesTesting", "PoolFaces", "PoolFacesTesting",
                 "PoolPlaces", "PoolPlacesTesting", "PoolSearch", "PoolSources", "PoolSourcesTesting",
             ],
             swiftSettings: strict),
