@@ -8,11 +8,13 @@ enum ProfileRecipe {
     static let recent = 0..<104
     /// Days with photos a window must hold before anything is said.
     static let minimumDays = 30
-    /// Photos the country of which must be known before `travel.abroad` is answered.
+    /// Weeks with photos the last half year must hold before a pet can be called new.
+    static let minimumRecentWeeks = 8
+    /// Days whose country must be known before `travel.abroad` is answered.
     static let minimumLocatedDays = 20
 
     /// Traits for which a library that never shows the thing is evidence that it does not hold.
-    static let absenceCounts: Set<String> = ["pets.dog", "pets.cat", "pets.new", "food.coffee", "fitness.hiking"]
+    static let absenceCounts: Set<String> = ["pets.dog", "pets.cat", "food.coffee", "fitness.hiking"]
 
     /// Every signal the catalog's traits read.
     static func signals(of catalog: ProfileCatalog) -> [String] {
@@ -53,7 +55,8 @@ extension ProfileEvidence {
                 let read = reading(signal, within: recent)
                 if read.probability >= 0.5 { likely.append((option.id, read)) }
             }
-            likely.sort { $0.read.probability > $1.read.probability }
+            guard !likely.isEmpty || countsAbsence else { return (.unknown(.noEvidence), []) }
+            likely.sort { ($0.read.odds, $0.read.weeks, $1.id) > ($1.read.odds, $1.read.weeks, $0.id) }
             // One dish alone can stand in for where someone is from: at least two, and the three clearest.
             if trait == .cuisines {
                 guard likely.count >= 2 else { return (.unknown(.noEvidence), []) }
@@ -77,9 +80,10 @@ extension ProfileEvidence {
     }
 
     struct Reading {
-        /// Weeks that show the signal, and weeks with photos.
+        /// Weeks that show the signal.
         var weeks: Int
-        var active: Int
+        /// The log odds that the trait holds, and the probability they give.
+        var odds: Double
         var probability: Double
         var examples: [String]
     }
@@ -96,7 +100,7 @@ extension ProfileEvidence {
         }
         let prior = min(max(rates.prior, 0.001), 0.999)
         let odds = log(prior / (1 - prior)) + evidence(rates.holder) - evidence(rates.other)
-        return Reading(weeks: Int(k), active: Int(n), probability: 1 / (1 + exp(-min(max(odds, -30), 30))), examples: examples(shown))
+        return Reading(weeks: Int(k), odds: odds, probability: 1 / (1 + exp(-min(max(odds, -30), 30))), examples: examples(shown))
     }
 
     /// The clearest photos of up to six different days.
@@ -104,15 +108,16 @@ extension ProfileEvidence {
         shown.sorted { ($0.hit.margin, $1.daysAgo) > ($1.hit.margin, $0.daysAgo) }.prefix(6).map(\.hit.id)
     }
 
-    /// A dog or a cat that shows in the last half year and did not in the year before it.
+    /// A dog or a cat that shows in the last half year and did not in the year before it. A pet that was already
+    /// there does not hide another that is new.
     private func newPet() -> (ProfileAnswer, [String]) {
         let (lately, before) = (0..<26, 26..<78)
-        guard Set(activeDays(within: before).map { $0 / 7 }).count >= 12 else { return (.unknown(.tooFewPhotos), []) }
+        func weeks(_ range: Range<Int>) -> Int { Set(activeDays(within: range).map { $0 / 7 }).count }
+        guard weeks(lately) >= ProfileRecipe.minimumRecentWeeks, weeks(before) >= 12 else { return (.unknown(.tooFewPhotos), []) }
         let pets = ["pets.dog", "pets.cat"].compactMap(head.index(of:))
-        let newest = pets.map { reading($0, within: lately) }.max { $0.probability < $1.probability }
-        guard let newest else { return (.unknown(.noEvidence), []) }
-        let wasThere = pets.contains { reading($0, within: before).probability >= 0.5 }
-        return (.probability(wasThere ? min(newest.probability, 0.05) : newest.probability), wasThere ? [] : newest.examples)
+        let arrived = pets.filter { reading($0, within: before).probability < 0.5 }.map { reading($0, within: lately) }
+        guard let newest = arrived.max(by: { $0.odds < $1.odds }) else { return (.probability(pets.isEmpty ? 0.5 : 0.05), []) }
+        return (.probability(newest.probability), newest.examples)
     }
 
     /// Whether the last three years' photos come from more than one country: two or more weeks away from the

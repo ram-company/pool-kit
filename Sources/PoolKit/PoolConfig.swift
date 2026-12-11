@@ -14,7 +14,7 @@ import PoolDownloadsURLSession
 @_spi(PoolCLI) import PoolPeopleFile
 import PoolPhotoLibrary
 @_spi(PoolCLI) public import PoolPlaces
-public import PoolProfileHead
+@_spi(PoolCLI) public import PoolProfileHead
 @_spi(PoolCLI) public import PoolScheduling
 #if os(iOS) || os(visionOS)
 @_spi(PoolCLI) import PoolSchedulingBackgroundTasks

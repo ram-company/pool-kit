@@ -1,5 +1,5 @@
 import PoolProfile
-@testable import PoolProfileHead
+@_spi(PoolCLI) @testable import PoolProfileHead
 import Testing
 
 struct ProfileEvidenceTests {
@@ -25,7 +25,8 @@ struct ProfileEvidenceTests {
         #expect(library.answer(.liveMusic) == .unknown(.noEvidence))
         #expect(library.answer(.travelStyle) == .unknown(.noEvidence))
         #expect(library.answer(.cuisines) == .unknown(.noEvidence))
-        #expect(library.answer(.activities) == .selection([:]))
+        #expect(library.answer(.activities) == .unknown(.noEvidence))
+        #expect(library.answer(.cultureOutings) == .unknown(.noEvidence))
     }
 
     @Test func tooFewDaysWithPhotosSayNothing() {
@@ -90,8 +91,19 @@ struct ProfileEvidenceTests {
         for week in 0..<20 { library.add(["pets.cat"], daysAgo: week * 7) }
         #expect(try #require(probability(library.answer(.newPet))) > 0.9)
         for week in 30..<60 { library.add(["pets.cat"], daysAgo: week * 7) }
+        #expect(try #require(probability(library.answer(.newPet))) < 0.1)
+        for week in 0..<60 { library.add(["pets.dog"], daysAgo: week * 7 + 2) }
         #expect(library.answer(.newPet) == .probability(0.05))
         #expect(ProfileEvidence.library(days: 60, every: 1).answer(.newPet) == .unknown(.tooFewPhotos))
+
+        var quietLately = ProfileEvidence(head: Fixture.head)
+        for day in 0..<120 { quietLately.add(daysAgo: 200 + day * 3) }
+        #expect(quietLately.answer(.newPet) == .unknown(.tooFewPhotos))
+
+        var secondPet = ProfileEvidence.library()
+        for week in 0..<100 { secondPet.add(["pets.dog"], daysAgo: week * 7) }
+        for week in 0..<20 { secondPet.add(["pets.cat"], daysAgo: week * 7 + 1) }
+        #expect(try #require(probability(secondPet.answer(.newPet))) > 0.9)
     }
 
     @Test func abroadReadsOnlyHowManyCountriesThereAre() {

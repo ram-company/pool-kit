@@ -47,7 +47,7 @@ extension ProfileTrait {
     ]), "Food they eat out")
     /// `travel.abroad`: the person's own photos come from more than one country in the last three years.
     public static let travelsAbroad = ProfileTrait("travel.abroad", .yesNo, "Travels abroad", needsLocation: true)
-    /// `travel.style`: the landscape that leads the person's trips.
+    /// `travel.style`: the landscape that leads the person's photos of places, at home or away.
     public static let travelStyle = ProfileTrait("travel.style", .oneOf([
         .init("beach", "Beach"), .init("city", "City"), .init("mountains", "Mountains and lakes"), .init("snow", "Snow"),
         .init("countryside", "Countryside"),
