@@ -27,6 +27,13 @@ extension PhotoIndex {
         let start = ContinuousClock.now
         let wanted = Set(candidates.map(\.id))
         var scores = [String: Float]()
+        // A job asks a run of its photos at a time: only the vectors of the run's own dates are read.
+        var scope = scope
+        let dates = candidates.compactMap(\.creationDate)
+        if dates.count == candidates.count, let oldest = dates.min(), let newest = dates.max() {
+            scope.from = max(scope.from ?? oldest, oldest)
+            scope.to = min(scope.to ?? .distantFuture, newest.addingTimeInterval(1))
+        }
         do throws(IndexError) {
             try store.scanVectors(scope) { id, _, vector in
                 guard wanted.contains(id), let best = Search<IndexError>.dots(queries, vector).max() else { return }

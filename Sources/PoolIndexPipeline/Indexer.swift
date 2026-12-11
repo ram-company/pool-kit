@@ -846,7 +846,8 @@ extension Indexer {
 
     /// `readText(source:query:width:network:)`, asking `pause` before each photo starts with the photos left in its page;
     /// a reason ends the job after the photos in flight and comes back with what it read. With `oldest`, only stills at that
-    /// place in the newest-first order or newer are read (`oldest(ofNewest:in:_:)`).
+    /// place in the newest-first order or newer are read (`oldest(ofNewest:in:_:)`). With the network, the stills are read a
+    /// run of `jobRun` at a time, newest run first (`runs(of:through:downloading:_:)`).
     package func readText(
         source: any AssetSource, query: PhotoQuery, width: Int, network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?,
         likely: Likely? = nil, through oldest: PendingCursor? = nil,
@@ -860,56 +861,61 @@ extension Indexer {
         let turns = WorkQueue<Void>()
         for _ in 0..<Self.textReaders(cores: ProcessInfo.processInfo.activeProcessorCount, availableMemory: Self.availableMemory) { turns.push(()) }
         var unreadable = 0
-        // Photos on the device first; with the network, the ones only in iCloud after.
-        func pending(after cursor: PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?) {
-            let (rows, last) = Self.through(oldest, try store.pendingTextNewestFirst(scoped, after: cursor, limit: 256))
-            return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, last)
-        }
-        for downloads in network ? [false, true] : [false] {
-            var scheduled = 0, paged = 0
-            // The downloads go in a fixed order made once, so photos read meanwhile cannot shift the pages.
-            var plan: [(rowID: Int64, record: PhotoRecord)]?
-            if downloads, let likely {
-                // Not when the power setting says stop: neither the plan nor the scoring runs on a hot device.
-                if let pause, let reason = pause(1) {
-                    paused = reason
-                    break
-                }
-                let candidates = try allPending(pending)
-                let scores = candidates.isEmpty ? nil : await likely(candidates.map(\.record))
-                plan = Self.likelyFirst(candidates) { scores?[$0.id] }
+        // A run of the newest stills at a time: in each, photos on the device first, then the ones only in iCloud.
+        try await runs(of: scoped, through: oldest, downloading: network) { (run: Run) async throws(IndexingError<Failure>) in
+            func pending(after cursor: PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?) {
+                let (rows, last) = Self.through(run.through, try store.pendingTextNewestFirst(scoped, after: cursor ?? run.after, limit: 256))
+                return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, last)
             }
-            unreadable = try await runJob(
-                // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
-                width: max(1, width), batch: 32,
-                preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
-                shouldStop: pause.map { pause in
-                    {
-                        if paused != nil { return true }
-                        defer { scheduled += 1 }
-                        paused = pause(max(1, paged - scheduled))
-                        return paused != nil
+            var left = 0
+            for downloads in network ? [false, true] : [false] {
+                var scheduled = 0, paged = 0
+                // The downloads go in a fixed order made once, so photos read meanwhile cannot shift the pages.
+                var plan: [(rowID: Int64, record: PhotoRecord)]?
+                if downloads, let likely {
+                    // Not when the power setting says stop: neither the plan nor the scoring runs on a hot device.
+                    if let pause, let reason = pause(1) {
+                        paused = reason
+                        break
                     }
-                },
-                page: { (cursor: JobCursor?) throws(IndexError) in
-                    let (rows, next) = try Self.page(plan, after: cursor, pending)
-                    (scheduled, paged) = (0, rows.count)
-                    return (rows.map { ($0.rowID, $0.record) }, next)
-                },
-                work: { (record: PhotoRecord) -> Result<String, Failure>? in
-                    guard let image = await source.jobImage(for: record, side: reader.shortSide, network: downloads) else { return nil }
-                    guard await turns.next() != nil else { return nil }
-                    defer { turns.push(()) }
-                    return await reader.text(in: image).map { .success($0) }
-                },
-                save: { answers throws(IndexError) in
-                    try store.saveText(answers.map { ($0.rowID, $0.output) })
-                    read += answers.count
-                    withText += answers.count { !$0.output.isEmpty }
-                    state.send(.readingText(read: read, withText: withText))
-                },
-            )
-            if paused != nil { break }
+                    let candidates = try allPending(pending)
+                    let scores = candidates.isEmpty ? nil : await likely(candidates.map(\.record))
+                    plan = Self.likelyFirst(candidates) { scores?[$0.id] }
+                }
+                left = try await runJob(
+                    // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
+                    width: max(1, width), batch: 32,
+                    preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
+                    shouldStop: pause.map { pause in
+                        {
+                            if paused != nil { return true }
+                            defer { scheduled += 1 }
+                            paused = pause(max(1, paged - scheduled))
+                            return paused != nil
+                        }
+                    },
+                    page: { (cursor: JobCursor?) throws(IndexError) in
+                        let (rows, next) = try Self.page(plan, after: cursor, pending)
+                        (scheduled, paged) = (0, rows.count)
+                        return (rows.map { ($0.rowID, $0.record) }, next)
+                    },
+                    work: { (record: PhotoRecord) -> Result<String, Failure>? in
+                        guard let image = await source.jobImage(for: record, side: reader.shortSide, network: downloads) else { return nil }
+                        guard await turns.next() != nil else { return nil }
+                        defer { turns.push(()) }
+                        return await reader.text(in: image).map { .success($0) }
+                    },
+                    save: { answers throws(IndexError) in
+                        try store.saveText(answers.map { ($0.rowID, $0.output) })
+                        read += answers.count
+                        withText += answers.count { !$0.output.isEmpty }
+                        state.send(.readingText(read: read, withText: withText))
+                    },
+                )
+                if paused != nil { break }
+            }
+            unreadable += left
+            return paused == nil
         }
         return (TextSummary(read: read, withText: withText, unreadable: unreadable, duration: ContinuousClock.now - start, paused: paused), paused)
     }
@@ -944,8 +950,14 @@ extension Indexer {
     /// Where the newest `count` stills of `scoped` end, read or not: the last one's place in the newest-first order, or nil
     /// when `scoped` holds no more than `count`, so a job reads them all.
     package static func oldest(ofNewest count: Int, in scoped: PhotoQuery, _ store: any IndexStore<IndexError>) throws(IndexError) -> PendingCursor? {
+        try end(ofNext: count, after: nil, in: scoped, store)
+    }
+
+    /// Where the `count` stills of `scoped` that come after `after` in the newest-first order end, read or not: the last
+    /// one's place, or nil when no more than `count` are left.
+    static func end(ofNext count: Int, after: PendingCursor?, in scoped: PhotoQuery, _ store: any IndexStore<IndexError>) throws(IndexError) -> PendingCursor? {
         var seen = 0
-        var cursor: PendingCursor?
+        var cursor = after
         while true {
             if Task.isCancelled { throw .cancelled }
             let rows = try store.stillsNewestFirst(scoped, after: cursor, limit: 1024)
@@ -955,6 +967,37 @@ extension Indexer {
                 if seen >= count { return row.cursor }
             }
             cursor = last.cursor
+        }
+    }
+
+    /// How many stills a job that downloads reads before it goes on to older ones. Inside a run the photos on the device
+    /// come first and the downloads after, so with one run over a whole library every old photo on the device would be
+    /// read before the first recent one that needs a download.
+    package static var jobRun: Int { 1_000 }
+
+    /// A stretch of a job's stills in the newest-first order: those after `after`, down to `through`; nil is the newest
+    /// still, and the oldest.
+    struct Run {
+        var after: PendingCursor?
+        var through: PendingCursor?
+    }
+
+    /// Gives `body` the stills of `scoped` down to `oldest`, a run of `jobRun` at a time, newest run first, until it
+    /// answers false. A job that downloads nothing reads them in one run: its order is newest first either way.
+    func runs(
+        of scoped: PhotoQuery, through oldest: PendingCursor?, downloading: Bool, _ body: (Run) async throws(IndexingError<Failure>) -> Bool,
+    ) async throws(IndexingError<Failure>) {
+        guard downloading else {
+            _ = try await body(Run(after: nil, through: oldest))
+            return
+        }
+        var after: PendingCursor?
+        while true {
+            let end = try indexed { () throws(IndexError) in try Self.end(ofNext: Self.jobRun, after: after, in: scoped, store) }
+            // The run that reaches `oldest`, or the last still, is the last one.
+            let isLast = end.map { end in oldest.map { (end.creationDate, end.rowID) <= ($0.creationDate, $0.rowID) } ?? false } ?? true
+            guard try await body(Run(after: after, through: isLast ? oldest : end)), !isLast else { return }
+            after = end
         }
     }
 
