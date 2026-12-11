@@ -50,11 +50,26 @@ extension PhotoIndex {
     }
 
     /// How much of the person's own recent photos the index holds, by week: the one place Profile reads how far
-    /// indexing has got. Listed photos are the rows the index has; those with a vector are counted by the read.
-    private func listed(_ query: PhotoQuery, in index: StoreAdapter, daysAgo: (PhotoRecord) -> Int?) throws(PhotoIndexError) -> IndexCoverage {
+    /// listing and indexing have got. Listed photos are the rows the index has, as far back as the library's
+    /// listing has reached; those with a vector are counted by the read. Nil while nothing of the library is listed.
+    private func listed(
+        _ query: PhotoQuery, in store: OpenedIndex, today: Date, calendar: Calendar, daysAgo: (PhotoRecord) -> Int?,
+    ) throws(PhotoIndexError) -> IndexCoverage? {
         var coverage = IndexCoverage()
-        coverage.isComplete = try index.progress().isComplete
-        try index.scan(query, withVectors: false) { photo, _ in
+        do throws(IndexError) {
+            let progress = try store.progress()
+            coverage.isComplete = progress.isComplete
+            switch try config.photoLibrary.map({ source throws(IndexError) in try store.listingReach(source: source.id) }) ?? .whole {
+            case .whole: break
+            case .none: return nil
+            case .open(let reach):
+                guard progress.embedded > 0 else { return nil }
+                let days = reach.after.flatMap { calendar.dateComponents([.day], from: calendar.startOfDay(for: $0), to: today).day } ?? 0
+                coverage.listedWeeks = max(days, 0) / 7
+            }
+            guard progress.embedded > 0 || progress.isComplete else { return nil }
+        } catch { throw .index(error) }
+        try StoreAdapter(store: store).scan(query, withVectors: false) { photo, _ in
             if let days = daysAgo(photo) { coverage.list(daysAgo: days) }
         }
         return coverage
@@ -62,7 +77,7 @@ extension PhotoIndex {
 
     /// Reads the person's own dated photos and Live Photos of the last three years once, each with how many days
     /// ago it was taken and its stored vector, into a tally, and says how much of those years the index covers;
-    /// nil until a pass has stored its first vector or ended on an empty library, before `make` is asked for the empty tally. `add` says whether it
+    /// nil until the library's listing has begun and a pass has stored its first vector (or listed an empty library), before `make` is asked for the empty tally. `add` says whether it
     /// counted the photo. Photos the person no longer shares leave the index first, and none that leaves during
     /// the read is counted.
     func ownPhotos<Tally>(
@@ -86,10 +101,7 @@ extension PhotoIndex {
         // Twice at most: a photo that left the selection while the index was read may have counted.
         for _ in 0..<2 {
             if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
-            let progress = try index.progress()
-            // An index with no rows has not been listed yet, unless a pass of this process ended on it: an empty library.
-            if progress.total == 0, case .ready = status { } else if progress.embedded == 0 { return nil }
-            var coverage = try listed(query, in: index, daysAgo: daysAgo)
+            guard var coverage = try listed(query, in: store, today: today, calendar: calendar, daysAgo: daysAgo) else { return nil }
             let start: Tally
             if let empty { start = empty } else { start = try await make() }
             empty = start
