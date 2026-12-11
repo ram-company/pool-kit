@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="#install">
-    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.5.5" />
+    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.5.6" />
   </a>
   <a href="https://docs.pool.day/quickstart">
     <img src=".github/assets/chips/platforms.svg" alt="iOS 18, macOS 15 and visionOS 2" />
@@ -29,7 +29,7 @@ On an iPhone 17 Pro Max, a search over 50,000 photos takes 0.11 s.
 ## Install
 
 ```swift
-.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.5.5"))
+.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.5.6"))
 ```
 
 Add the `PoolKit` product to your target. You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. Releases are tagged 0.x versions. A patch release (0.5.x) never breaks the API, though it may add calls, and a breaking change always raises the minor version, so pin up to the next minor version, as above. The [changelog](https://docs.pool.day/versions) lists what each one changed.
