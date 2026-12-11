@@ -85,7 +85,7 @@ public struct SharedFit: Sendable, Hashable, Codable {
     public struct Item: Sendable, Hashable, Codable {
         /// The item's id.
         public let id: String
-        /// From 0.05 to 0.95.
+        /// From 0.05 to 0.95 as `FitReview.approved()` makes it; decoding accepts 0 to 1.
         public let fit: Double
         /// The fit as a word.
         public let level: FitLevel

@@ -29,20 +29,24 @@ internal import Accelerate
     /// Days with photos read so far.
     public var days: Int { best.count }
 
-    /// Counts one photo taken `daysAgo`. A photo outside the window or with a vector of another size is ignored.
-    public mutating func add(daysAgo: Int, vector: UnsafeBufferPointer<Float16>) {
-        guard (0..<Self.window * 7).contains(daysAgo), count > 0, vector.count == dimension, let halves = vector.baseAddress else { return }
+    /// Counts one photo taken `daysAgo`, and says whether it did: a photo outside the window or with a vector of
+    /// another size is ignored.
+    @discardableResult public mutating func add(daysAgo: Int, vector: UnsafeBufferPointer<Float16>) -> Bool {
+        guard (0..<Self.window * 7).contains(daysAgo), count > 0, vector.count == dimension, let halves = vector.baseAddress else { return false }
         withUnsafeTemporaryAllocation(of: Float.self, capacity: dimension) { floats in
             var source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: halves), height: 1, width: vImagePixelCount(dimension), rowBytes: dimension * 2)
             var destination = vImage_Buffer(data: floats.baseAddress, height: 1, width: vImagePixelCount(dimension), rowBytes: dimension * 4)
             vImageConvert_Planar16FtoPlanarF(&source, &destination, vImage_Flags(kvImageNoFlags))
             vDSP_mmul(items, 1, floats.baseAddress!, 1, &scratch, 1, vDSP_Length(count), 1, vDSP_Length(dimension))
         }
-        if best[daysAgo] == nil {
-            best[daysAgo] = scratch
+        // Taken out of the table while it changes, so the day's row is not copied for every photo.
+        if var day = best.removeValue(forKey: daysAgo) {
+            vDSP_vmax(day, 1, scratch, 1, &day, 1, vDSP_Length(count))
+            best[daysAgo] = day
         } else {
-            vDSP.maximum(best[daysAgo]!, scratch, result: &best[daysAgo]!)
+            best[daysAgo] = scratch
         }
+        return true
     }
 
     /// Each item's score, in the items' order: the mean, over its best days, of the day's best cosine. Zero for
@@ -58,9 +62,12 @@ internal import Accelerate
 /// The scores at which an item fits or does not, measured for one search model on public photos: at `unlikely`
 /// and under, the library shows nothing like the item; at `likely` and over, it does.
 @_spi(PoolCLI) public struct FitBars: Sendable, Hashable {
+    /// At this score and under, the library shows nothing like the item.
     public var unlikely: Double
+    /// At this score and over, the library shows the item or things like it on many days.
     public var likely: Double
 
+    /// Bars measured for one model and one kind of item.
     public init(unlikely: Double, likely: Double) {
         self.unlikely = unlikely
         self.likely = likely
