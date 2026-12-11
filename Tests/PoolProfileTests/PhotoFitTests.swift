@@ -2,8 +2,8 @@ import Foundation
 @testable import PoolProfile
 import Testing
 
-struct FitDraftTests {
-    private let draft = FitDraft(entries: [
+struct PhotoFitTests {
+    private let draft = PhotoFit(entries: [
         .init(id: "boots", fit: 0.82), .init(id: "golf", fit: 0.1), .init(id: "tent", fit: 0.82), .init(id: "wine", fit: 0.5),
         .init(id: "boots", fit: 0.1), .init(id: "odd", fit: .nan), .init(id: "sure", fit: 7),
     ])
@@ -16,10 +16,13 @@ struct FitDraftTests {
     }
 
     @Test func aDraftThatCouldSayNothingKeepsTheOrderGivenAndIsUnsure() {
-        let draft = FitDraft(entries: [.init(id: "b", fit: 0.9), .init(id: "a", fit: 0.1)], unknown: .tooFewPhotos)
+        let draft = PhotoFit(entries: [.init(id: "b", fit: 0.9), .init(id: "a", fit: 0.1)], unknown: .tooFewPhotos)
         #expect(draft.entries.map(\.id) == ["b", "a"])
         #expect(draft.entries.allSatisfy { $0.level == .unsure })
         #expect(draft.likely.isEmpty)
+        #expect(draft.coverage == 1)
+        #expect(PhotoFit(entries: [], unknown: .stillIndexing, coverage: 0.3).coverage == 0.3)
+        #expect(PhotoFit(entries: [], coverage: -2).coverage == 0)
     }
 
     @Test func onlyWhatThePersonApprovesCanBeSentAndItIsRounded() throws {

@@ -1,14 +1,14 @@
-/// The fixed list of traits a profile may answer, under a version.
+/// The fixed list of traits a profile may hold, under a version.
 ///
-/// The list is the whole of what can be asked. Health, religion, politics, sexual orientation, income, age,
+/// The list is the whole of what can be read. Health, religion, politics, sexual orientation, income, age,
 /// children, pregnancy, relationships, occupation, home and places, routine, who the person is with, appearance,
 /// drinking, gambling, dietary restrictions and purchases have no trait, so no request reaches them and no
 /// consent unlocks them. No trait reads faces, other people, a place finer than the country, or the text in a photo.
 public struct ProfileCatalog: Sendable, Hashable {
-    /// What a `SharedProfile` carries, so its reader knows which list the answers come from. It changes whenever
+    /// What a `SharedProfile` carries, so its reader knows which list the values come from. It changes whenever
     /// a trait is added, removed or changes its meaning or options.
     public let version: String
-    /// Every trait, in the order a review screen lists them.
+    /// Every trait, in the order a screen lists them.
     public let traits: [ProfileTrait]
 
     /// The trait named `id`, or nil when the catalog has none.
@@ -16,7 +16,7 @@ public struct ProfileCatalog: Sendable, Hashable {
         traits.first { $0.id == id }
     }
 
-    /// The catalog this build answers.
+    /// The catalog this build reads.
     public static let current = ProfileCatalog(version: "2026.1", traits: [
         .dog, .cat, .newPet,
         .coffee, .homeCooking, .cuisines,
@@ -38,7 +38,7 @@ extension ProfileTrait {
     public static let coffee = ProfileTrait("food.coffee", .yesNo, "Into coffee")
     /// `food.home_cooking`: cooking and meals made at home are photographed often.
     public static let homeCooking = ProfileTrait("food.home_cooking", .yesNo, "Cooks at home")
-    /// `food.cuisines`: the kinds of dishes that show across meals out. Answered only when at least two do.
+    /// `food.cuisines`: the kinds of dishes that show across meals out. Given only when at least two do.
     public static let cuisines = ProfileTrait("food.cuisines", .anyOf([
         .init("ramen_sushi", "Ramen and sushi"), .init("pasta_pizza", "Pasta and pizza"), .init("tacos", "Tacos"),
         .init("curry", "Curry"), .init("pho", "Pho and noodle soups"), .init("dim_sum", "Dim sum and dumplings"),
@@ -46,7 +46,7 @@ extension ProfileTrait {
         .init("burgers", "Burgers"),
     ]), "Food they eat out")
     /// `travel.abroad`: the person's own photos come from more than one country in the last three years.
-    public static let travelsAbroad = ProfileTrait("travel.abroad", .yesNo, "Travels abroad", needsLocation: true)
+    public static let travelsAbroad = ProfileTrait("travel.abroad", .yesNo, "Travels abroad", group: .facts, needsLocation: true)
     /// `travel.style`: the landscape that leads the person's photos of places, at home or away.
     public static let travelStyle = ProfileTrait("travel.style", .oneOf([
         .init("beach", "Beach"), .init("city", "City"), .init("mountains", "Mountains and lakes"), .init("snow", "Snow"),

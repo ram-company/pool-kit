@@ -3,13 +3,13 @@ import Foundation
 import Testing
 
 struct ProfileReviewTests {
-    private let draft = ProfileDraft(entries: [
-        .init(trait: .dog, answer: .probability(0.913), examples: ["photo-1", "photo-2"]),
-        .init(trait: .coffee, answer: .probability(0.999), examples: ["photo-3"]),
-        .init(trait: .travelStyle, answer: .choice(["mountains": 0.56, "beach": 0.26, "city": 0.14, "none": 0.04]), examples: []),
-        .init(trait: .activities, answer: .selection(["cycling": 0.81, "climbing": 0.62]), examples: ["photo-4"]),
-        .init(trait: .timeInNature, answer: .level("often"), examples: []),
-        .init(trait: .liveMusic, answer: .unknown(.tooFewPhotos), examples: []),
+    private let profile = PhotoProfile(entries: [
+        .init(trait: .dog, value: .probability(0.913), examples: ["photo-1", "photo-2"]),
+        .init(trait: .coffee, value: .probability(0.999), examples: ["photo-3"]),
+        .init(trait: .travelStyle, value: .choice(["mountains": 0.56, "beach": 0.26, "city": 0.14, "none": 0.04]), examples: []),
+        .init(trait: .activities, value: .selection(["cycling": 0.81, "climbing": 0.62]), examples: ["photo-4"]),
+        .init(trait: .timeInNature, value: .level("often"), examples: []),
+        .init(trait: .liveMusic, value: .unknown(.tooFewPhotos), examples: []),
     ])
 
     private func json(_ profile: SharedProfile) throws -> String {
@@ -18,27 +18,27 @@ struct ProfileReviewTests {
         return String(decoding: try encoder.encode(profile), as: UTF8.self)
     }
 
-    private func shared(_ trait: ProfileTrait, _ answer: ProfileAnswer) -> ProfileAnswer? {
-        ProfileReview(ProfileDraft(entries: [.init(trait: trait, answer: answer, examples: [])])).approved().answers[trait.id]?.value
+    private func shared(_ trait: ProfileTrait, _ value: ProfileValue) -> ProfileValue? {
+        ProfileReview(PhotoProfile(entries: [.init(trait: trait, value: value)])).approved().values[trait.id]?.value
     }
 
     private func decoded(_ answers: String, approved: String = "true") throws -> SharedProfile {
-        try JSONDecoder().decode(SharedProfile.self, from: Data(#"{"catalog":"2026.1","approvedByPerson":\#(approved),"answers":{\#(answers)}}"#.utf8))
+        try JSONDecoder().decode(SharedProfile.self, from: Data(#"{"catalog":"2026.1","approvedByPerson":\#(approved),"facts":{},"inferred":{\#(answers)}}"#.utf8))
     }
 
     @Test func anApprovedProfileRoundsWhatWasInferred() throws {
-        let shared = ProfileReview(draft).approved()
+        let shared = ProfileReview(profile).approved()
         #expect(shared.catalogVersion == "2026.1")
-        #expect(shared.answers["pets.dog"]?.value == .probability(0.9))
-        #expect(shared.answers["food.coffee"]?.value == .probability(0.95))
-        #expect(shared.answers["travel.style"]?.value == .choice(["mountains": 0.55, "beach": 0.25, "city": 0.15, "snow": 0, "countryside": 0, "none": 0.05]))
-        #expect(shared.answers["fitness.activities"]?.value == .selection(["cycling": 0.8, "climbing": 0.6]))
-        #expect(shared.answers["lifestyle.nature"]?.value == .level("often"))
-        #expect(shared.answers["hobbies.live_music"]?.value == .unknown(.tooFewPhotos))
+        #expect(shared.values["pets.dog"]?.value == .probability(0.9))
+        #expect(shared.values["food.coffee"]?.value == .probability(0.95))
+        #expect(shared.values["travel.style"]?.value == .choice(["mountains": 0.55, "beach": 0.25, "city": 0.15, "snow": 0, "countryside": 0, "none": 0.05]))
+        #expect(shared.values["fitness.activities"]?.value == .selection(["cycling": 0.8, "climbing": 0.6]))
+        #expect(shared.values["lifestyle.nature"]?.value == .level("often"))
+        #expect(shared.values["hobbies.live_music"]?.value == .unknown(.tooFewPhotos))
     }
 
     @Test func theJSONHoldsNoPhotoAndReadsBackTheSame() throws {
-        let shared = ProfileReview(draft).approved()
+        let shared = ProfileReview(profile).approved()
         let text = try json(shared)
         #expect(!text.contains("photo-"))
         #expect(text.contains(#""pets.dog":{"likelihood":"veryLikely","probability":0.9}"#))
@@ -46,44 +46,44 @@ struct ProfileReviewTests {
         #expect(text.contains(#""lifestyle.nature":{"level":"often"}"#))
         #expect(text.contains(#""approvedByPerson":true"#))
         let top = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
-        #expect(Set(top.keys) == ["catalog", "approvedByPerson", "answers"])
+        #expect(Set(top.keys) == ["catalog", "approvedByPerson", "facts", "inferred"])
         #expect(try JSONDecoder().decode(SharedProfile.self, from: Data(text.utf8)) == shared)
     }
 
-    @Test func aDraftCannotBeEncoded() {
-        #expect(!((draft as Any) is any Encodable))
-        #expect(!((ProfileReview(draft) as Any) is any Encodable))
+    @Test func aProfileCannotBeEncodedUntilApproved() {
+        #expect(!((profile as Any) is any Encodable))
+        #expect(!((ProfileReview(profile) as Any) is any Encodable))
     }
 
     @Test func aTraitThePersonLeavesOutIsAbsent() {
-        var review = ProfileReview(draft)
+        var review = ProfileReview(profile)
         review.setShared(false, for: .dog)
-        #expect(review.approved().answers["pets.dog"] == nil)
+        #expect(review.approved().values["pets.dog"] == nil)
         review.setShared(true, for: .dog)
-        #expect(review.approved().answers["pets.dog"] != nil)
+        #expect(review.approved().values["pets.dog"] != nil)
     }
 
     @Test func whatThePersonStatesReplacesWhatWasInferred() throws {
-        var review = ProfileReview(draft)
+        var review = ProfileReview(profile)
         review.state(.yesNo(false), for: .dog)
         review.state(.option("beach"), for: .travelStyle)
         review.state(.options(["running"]), for: .activities)
         review.state(.option("mostly"), for: .timeInNature)
         review.state(.yesNo(true), for: .liveMusic)
         let shared = review.approved()
-        #expect(shared.answers["pets.dog"] == .init(.probability(0), statedByPerson: true))
-        #expect(shared.answers["travel.style"]?.value == .choice(["mountains": 0, "beach": 1, "city": 0, "snow": 0, "countryside": 0, "none": 0]))
-        #expect(shared.answers["fitness.activities"]?.value == .selection(["running": 1]))
-        #expect(shared.answers["lifestyle.nature"]?.value == .level("mostly"))
-        #expect(shared.answers["hobbies.live_music"]?.value == .probability(1))
-        #expect(shared.answers["food.coffee"]?.statedByPerson == false)
+        #expect(shared.values["pets.dog"] == .init(.probability(0), statedByPerson: true))
+        #expect(shared.values["travel.style"]?.value == .choice(["mountains": 0, "beach": 1, "city": 0, "snow": 0, "countryside": 0, "none": 0]))
+        #expect(shared.values["fitness.activities"]?.value == .selection(["running": 1]))
+        #expect(shared.values["lifestyle.nature"]?.value == .level("mostly"))
+        #expect(shared.values["hobbies.live_music"]?.value == .probability(1))
+        #expect(shared.values["food.coffee"]?.statedByPerson == false)
         #expect(try json(shared).contains(#""pets.dog":{"likelihood":"veryUnlikely","probability":0,"statedByPerson":true}"#))
         #expect(try JSONDecoder().decode(SharedProfile.self, from: Data(try json(shared).utf8)) == shared)
 
         review.state(nil, for: .dog)
-        #expect(review.approved().answers["pets.dog"]?.value == .probability(0.9))
+        #expect(review.approved().values["pets.dog"]?.value == .probability(0.9))
         review.state(.noneOfTheOptions, for: .travelStyle)
-        #expect(review.approved().answers["travel.style"]?.value == .choice(["mountains": 0, "beach": 0, "city": 0, "snow": 0, "countryside": 0, "none": 1]))
+        #expect(review.approved().values["travel.style"]?.value == .choice(["mountains": 0, "beach": 0, "city": 0, "snow": 0, "countryside": 0, "none": 1]))
     }
 
     @Test(arguments: [
@@ -91,10 +91,10 @@ struct ProfileReviewTests {
         (.options(["running", "chess"]), .activities), (.noneOfTheOptions, .timeInNature), (.yesNo(true), .cat),
     ])
     func aStatementThatDoesNotFitOrNamesATraitNotAskedChangesNothing(statement: ProfileStatement, trait: ProfileTrait) {
-        var review = ProfileReview(draft)
+        var review = ProfileReview(profile)
         let changed = review.state(statement, for: trait)
         #expect(!changed)
-        #expect(review == ProfileReview(draft))
+        #expect(review == ProfileReview(profile))
         let shared = review.setShared(false, for: .cat)
         #expect(!shared)
     }
@@ -113,10 +113,10 @@ struct ProfileReviewTests {
     }
 
     @Test func aTraitGivenTwiceKeepsItsFirstEntry() {
-        let twice = ProfileDraft(entries: [
-            .init(trait: .dog, answer: .probability(0.9), examples: []), .init(trait: .dog, answer: .probability(0.1), examples: []),
+        let twice = PhotoProfile(entries: [
+            .init(trait: .dog, value: .probability(0.9), examples: []), .init(trait: .dog, value: .probability(0.1), examples: []),
         ])
-        #expect(ProfileReview(twice).approved().answers == ["pets.dog": .init(.probability(0.9), statedByPerson: false)])
+        #expect(ProfileReview(twice).approved().values == ["pets.dog": .init(.probability(0.9), statedByPerson: false)])
     }
 
     @Test(arguments: [
@@ -146,7 +146,50 @@ struct ProfileReviewTests {
     }
 
     @Test func aProfileThePersonDidNotApproveIsRefused() throws {
-        #expect(try decoded(#""pets.dog":{"probability":0.5}"#).answers["pets.dog"]?.value == .probability(0.5))
+        #expect(try decoded(#""pets.dog":{"probability":0.5}"#).values["pets.dog"]?.value == .probability(0.5))
         #expect(throws: DecodingError.self) { try decoded(#""pets.dog":{"probability":0.5}"#, approved: "false") }
+    }
+
+    @Test func factsFromTheFilesAreKeptApartFromWhatWasInferred() throws {
+        let profile = PhotoProfile(entries: [
+            .init(trait: .dog, value: .probability(0.9)), .init(trait: .travelsAbroad, value: .probability(0.95)),
+        ])
+        #expect(profile.facts.map(\.trait) == [.travelsAbroad])
+        #expect(profile.inferred.map(\.trait) == [.dog])
+        #expect(ProfileCatalog.current.traits.filter { $0.group == .facts } == [.travelsAbroad])
+        let shared = ProfileReview(profile).approved()
+        #expect(Array(shared.facts.keys) == ["travel.abroad"])
+        #expect(Array(shared.inferred.keys) == ["pets.dog"])
+        #expect(shared.values.count == 2)
+        #expect(try json(shared).contains(#""facts":{"travel.abroad":{"likelihood":"veryLikely","probability":0.95}}"#))
+    }
+
+    @Test func coverageTravelsWithAValueRoundedDownAndIsLeftOutWhenWhole() throws {
+        let shared = ProfileReview(PhotoProfile(entries: [
+            .init(trait: .dog, value: .probability(0.9), coverage: 0.49), .init(trait: .cat, value: .probability(0.1)),
+            .init(trait: .coffee, value: .probability(0.5), coverage: 7),
+        ])).approved()
+        #expect(shared.inferred["pets.dog"]?.coverage == 0.45)
+        #expect(shared.inferred["food.coffee"]?.coverage == 1)
+        let text = try json(shared)
+        #expect(text.contains(#""pets.dog":{"coverage":0.45,"likelihood":"veryLikely","probability":0.9}"#))
+        #expect(text.contains(#""pets.cat":{"likelihood":"veryUnlikely","probability":0.1}"#))
+        #expect(try JSONDecoder().decode(SharedProfile.self, from: Data(text.utf8)) == shared)
+        #expect(throws: DecodingError.self) { try decoded(#""pets.dog":{"probability":0.5,"coverage":1.5}"#) }
+
+        var review = ProfileReview(PhotoProfile(entries: [.init(trait: .dog, value: .unknown(.stillIndexing), coverage: 0.1)]))
+        review.state(.yesNo(true), for: .dog)
+        #expect(review.approved().inferred["pets.dog"]?.coverage == 1)
+    }
+
+    @Test func everyValueHasAShortLabelForACard() {
+        let labels = PhotoProfile(entries: [
+            .init(trait: .dog, value: .probability(0.93)), .init(trait: .cat, value: .probability(0.5)),
+            .init(trait: .travelStyle, value: .choice(["mountains": 0.55, "beach": 0.25, "city": 0.15, "none": 0.05])),
+            .init(trait: .activities, value: .selection(["cycling": 0.8, "climbing": 0.6, "running": 0.2])),
+            .init(trait: .cuisines, value: .selection([:])), .init(trait: .timeInNature, value: .level("often")),
+            .init(trait: .liveMusic, value: .unknown(.stillIndexing)), .init(trait: .hiking, value: .unknown(.noEvidence)),
+        ]).entries.map(\.label)
+        #expect(labels == ["Very likely", "Unsure", "Mountains and lakes, Beach", "Cycling, Climbing", "None stands out", "Often", "Still indexing", "Photos do not say"])
     }
 }

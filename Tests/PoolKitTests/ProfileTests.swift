@@ -51,8 +51,9 @@ import Testing
         return SharingSource(records: records, images: images)
     }
 
-    @available(macOS 26, iOS 26, visionOS 26, *) private func index(_ source: SharingSource, head: ProfileHead? = ProfileTests.head) -> PhotoIndex {
+    @available(macOS 26, iOS 26, visionOS 26, *) private func index(_ source: SharingSource, head: ProfileHead? = ProfileTests.head, limit: Int? = nil) -> PhotoIndex {
         var config = PoolConfig.testing(directory: directory)
+        config.indexOptions.limit = limit
         config.photoLibrary = source
         config.people = InMemoryPeopleStore()
         config.makeEmbedding = { _ in ColorBackend() }
@@ -65,8 +66,8 @@ import Testing
         return PhotoIndex(config: config)
     }
 
-    private func dog(_ draft: ProfileDraft) -> Double? {
-        if case .probability(let value) = draft.entries.first(where: { $0.trait == .dog })?.answer { value } else { nil }
+    private func dog(_ draft: PhotoProfile) -> Double? {
+        if case .probability(let value) = draft.entries.first(where: { $0.trait == .dog })?.value { value } else { nil }
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aProfileIsReadFromTheIndexAndOnlyTheApprovedOneCanBeSent() async throws {
@@ -79,7 +80,7 @@ import Testing
         #expect(try #require(dog(draft)) > 0.95)
         #expect(draft.entries[0].examples.allSatisfy { $0.hasPrefix("red-") })
         #expect(draft.entries[0].examples.count == 6)
-        #expect(draft.entries[1].answer == .unknown(.noEvidence))
+        #expect(draft.entries[1].value == .unknown(.noEvidence))
 
         var review = ProfileReview(draft)
         review.setShared(false, for: .houseplants)
@@ -137,6 +138,34 @@ import Testing
         let longAgo = try await photos.fit(of: [FitItem(id: "g", text: "green")], now: now.addingTimeInterval(86_400 * 700), calendar: calendar)
         #expect(longAgo.unknown == .tooFewPhotos)
         #expect(longAgo.entries.map(\.level) == [.unsure])
-        #expect(try await photos.fit(of: [], now: now, calendar: calendar) == FitDraft(entries: []))
+        #expect(try await photos.fit(of: [], now: now, calendar: calendar) == PhotoFit(entries: []))
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aProfileAndFitsAreReadFromWhatIsIndexedSoFar() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try library()
+        let nothing = index(source)
+        #expect(try await nothing.profile([.dog], now: now, calendar: calendar).entries.map(\.value) == [.unknown(.stillIndexing)])
+        #expect(try await nothing.fit(of: [FitItem(id: "r", text: "red")], now: now, calendar: calendar).unknown == .stillIndexing)
+
+        try await index(source, limit: 20).index()
+        let few = try await nothing.profile([.dog], now: now, calendar: calendar)
+        #expect(few.entries[0].value == .unknown(.stillIndexing))
+        #expect(abs(few.entries[0].coverage - 20.0 / 240) < 1e-9)
+        #expect(few.library == .init(photos: 20, days: few.library?.days ?? 0))
+        let fewFits = try await nothing.fit(of: [FitItem(id: "r", text: "red")], now: now, calendar: calendar)
+        #expect(fewFits.unknown == .stillIndexing)
+        #expect(abs(fewFits.coverage - 20.0 / 240) < 1e-9)
+
+        try await index(source, limit: 100).index()
+        let rough = try await nothing.profile([.dog], now: now, calendar: calendar)
+        #expect(try #require(dog(rough)) > 0.9)
+        #expect(abs(rough.entries[0].coverage - 120.0 / 240) < 1e-9)
+        let fits = try await nothing.fit(of: [FitItem(id: "r", text: "red"), FitItem(id: "b", text: "blue")], now: now, calendar: calendar)
+        #expect(fits.unknown == nil && fits.likely == ["r"])
+        #expect(abs(fits.coverage - 0.5) < 1e-9)
+
+        try await index(source).index()
+        #expect(try await nothing.profile([.dog], now: now, calendar: calendar).entries[0].coverage == 1)
     }
 }

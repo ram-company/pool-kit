@@ -1,9 +1,10 @@
-/// The answers the person approved, in the one form meant to leave the app.
+/// What the person approved, in the one form meant to leave the app.
 ///
-/// It holds trait ids, option ids, probabilities and the catalog's version. It holds no photo, no photo id, no
-/// face, no place and no date. Inferred probabilities are rounded to 0.05, so the receiver gets a coarse answer
-/// and not the scorer's exact number; an inferred yes/no or selection is never 0 or 1. Rounding does not make two
-/// apps' copies differ: a person who approves the same answers for two apps gives both the same values.
+/// It holds trait ids, option ids, probabilities and the catalog's version, in two groups: `facts`, read from the
+/// photo files, and `inferred`, read from what the photos show. It holds no photo, no photo id, no face, no place
+/// and no date. Inferred probabilities are rounded to 0.05, so the receiver gets a coarse value and not the
+/// scorer's exact number; an inferred yes/no or selection is never 0 or 1. Rounding does not make two apps' copies
+/// differ: a person who approves the same values for two apps gives both the same.
 ///
 /// `ProfileReview.approved()` makes it on the device. Decoding reads one back, in the app or on its server, and
 /// refuses JSON that does not have this shape.
@@ -14,11 +15,14 @@
 /// {
 ///   "catalog": "2026.1",
 ///   "approvedByPerson": true,
-///   "answers": {
+///   "facts": {
+///     "travel.abroad": { "probability": 0.95, "likelihood": "veryLikely" }
+///   },
+///   "inferred": {
 ///     "pets.dog": { "probability": 0.9, "likelihood": "veryLikely" },
 ///     "travel.style": { "choice": { "mountains": 0.55, "beach": 0.25, "city": 0.15, "snow": 0, "countryside": 0, "none": 0.05 } },
 ///     "fitness.activities": { "anyOf": { "cycling": 0.8, "climbing": 0.6 } },
-///     "lifestyle.nature": { "level": "often" },
+///     "lifestyle.nature": { "level": "often", "coverage": 0.4 },
 ///     "hobbies.live_music": { "unknown": "tooFewPhotos" },
 ///     "pets.cat": { "probability": 0, "likelihood": "veryUnlikely", "statedByPerson": true }
 ///   }
@@ -27,16 +31,24 @@
 public struct SharedProfile: Sendable, Hashable, Codable {
     /// The version of the catalog the trait and option ids belong to: `catalog` in the JSON.
     public let catalogVersion: String
-    /// The approved answers by trait id. A trait the person left out is absent.
-    public let answers: [String: Answer]
+    /// The approved values read from the photo files, by trait id. A trait the person left out is absent.
+    public let facts: [String: Entry]
+    /// The approved values inferred from what the photos show, by trait id.
+    public let inferred: [String: Entry]
 
-    init(catalogVersion: String, answers: [String: Answer]) {
+    /// Both groups by trait id.
+    public var values: [String: Entry] { facts.merging(inferred) { fact, _ in fact } }
+
+    init(catalogVersion: String, entries: [(trait: ProfileTrait, entry: Entry)]) {
         self.catalogVersion = catalogVersion
-        self.answers = answers
+        func group(_ group: ProfileGroup) -> [String: Entry] {
+            Dictionary(entries.filter { $0.trait.group == group }.map { ($0.trait.id, $0.entry) }) { first, _ in first }
+        }
+        (facts, inferred) = (group(.facts), group(.inferred))
     }
 
     private enum CodingKeys: String, CodingKey {
-        case catalogVersion = "catalog", approvedByPerson, answers
+        case catalogVersion = "catalog", approvedByPerson, facts, inferred
     }
 
     /// Reads a shared profile back. JSON whose `approvedByPerson` is not true is refused.
@@ -46,40 +58,47 @@ public struct SharedProfile: Sendable, Hashable, Codable {
             throw DecodingError.dataCorruptedError(forKey: .approvedByPerson, in: container, debugDescription: "A shared profile is one the person approved.")
         }
         catalogVersion = try container.decode(String.self, forKey: .catalogVersion)
-        answers = try container.decode([String: Answer].self, forKey: .answers)
+        facts = try container.decode([String: Entry].self, forKey: .facts)
+        inferred = try container.decode([String: Entry].self, forKey: .inferred)
     }
 
-    /// Writes `catalog`, `approvedByPerson` (always true: the value exists only once the person approved it) and `answers`.
+    /// Writes `catalog`, `approvedByPerson` (always true: the value exists only once the person approved it),
+    /// `facts` and `inferred`.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(catalogVersion, forKey: .catalogVersion)
         try container.encode(true, forKey: .approvedByPerson)
-        try container.encode(answers, forKey: .answers)
+        try container.encode(facts, forKey: .facts)
+        try container.encode(inferred, forKey: .inferred)
     }
 
-    /// One approved answer.
-    public struct Answer: Sendable, Hashable, Codable {
-        /// The answer: rounded when it was inferred, exact when the person stated it.
-        public let value: ProfileAnswer
+    /// One approved value.
+    public struct Entry: Sendable, Hashable, Codable {
+        /// The value: rounded when it was inferred, exact when the person stated it.
+        public let value: ProfileValue
         /// Whether the person stated it themselves in place of what their photos said.
         public let statedByPerson: Bool
+        /// How much of the trait's time window was indexed when it was read, rounded down to 0.05; 1 for a value
+        /// the person stated. In the JSON only when under 1.
+        public let coverage: Double
 
-        init(_ answer: ProfileAnswer, statedByPerson: Bool) {
-            value = statedByPerson ? answer : Rounding.rounded(answer)
+        init(_ value: ProfileValue, statedByPerson: Bool, coverage: Double = 1) {
+            self.value = statedByPerson ? value : Rounding.rounded(value)
             self.statedByPerson = statedByPerson
+            self.coverage = statedByPerson ? 1 : (min(max(coverage, 0), 1) * Rounding.steps).rounded(.down) / Rounding.steps
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case probability, likelihood, choice, anyOf, level, unknown, statedByPerson
+            case probability, likelihood, choice, anyOf, level, unknown, statedByPerson, coverage
         }
 
-        /// Reads one answer. It must hold exactly one of `probability`, `choice`, `anyOf`, `level` and `unknown`,
-        /// with every probability from 0 to 1.
+        /// Reads one value. It must hold exactly one of `probability`, `choice`, `anyOf`, `level` and `unknown`,
+        /// with every probability and its coverage from 0 to 1.
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             let kinds: [CodingKeys] = [.probability, .choice, .anyOf, .level, .unknown]
             guard kinds.count(where: container.contains) == 1 else {
-                throw DecodingError.dataCorrupted(.init(codingPath: container.codingPath, debugDescription: "An answer holds exactly one of probability, choice, anyOf, level and unknown."))
+                throw DecodingError.dataCorrupted(.init(codingPath: container.codingPath, debugDescription: "A value holds exactly one of probability, choice, anyOf, level and unknown."))
             }
             func probabilities(_ key: CodingKeys) throws -> [String: Double] {
                 let values = try container.decode([String: Double].self, forKey: key)
@@ -88,13 +107,17 @@ public struct SharedProfile: Sendable, Hashable, Codable {
                 }
                 return values
             }
-            statedByPerson = try container.decodeIfPresent(Bool.self, forKey: .statedByPerson) ?? false
-            if container.contains(.probability) {
-                let probability = try container.decode(Double.self, forKey: .probability)
-                guard (0...1).contains(probability) else {
-                    throw DecodingError.dataCorruptedError(forKey: .probability, in: container, debugDescription: "A probability is from 0 to 1.")
+            func unit(_ key: CodingKeys) throws -> Double {
+                let number = try container.decode(Double.self, forKey: key)
+                guard (0...1).contains(number) else {
+                    throw DecodingError.dataCorruptedError(forKey: key, in: container, debugDescription: "\(key.rawValue) is from 0 to 1.")
                 }
-                value = .probability(probability)
+                return number
+            }
+            statedByPerson = try container.decodeIfPresent(Bool.self, forKey: .statedByPerson) ?? false
+            coverage = container.contains(.coverage) ? try unit(.coverage) : 1
+            if container.contains(.probability) {
+                value = .probability(try unit(.probability))
             } else if container.contains(.choice) {
                 value = .choice(try probabilities(.choice))
             } else if container.contains(.anyOf) {
@@ -106,8 +129,8 @@ public struct SharedProfile: Sendable, Hashable, Codable {
             }
         }
 
-        /// Writes the answer under its kind's key, a probability with its `likelihood` word beside it, and
-        /// `statedByPerson` only when true.
+        /// Writes the value under its kind's key, a probability with its `likelihood` word beside it,
+        /// `statedByPerson` only when true and `coverage` only when under 1.
         public func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             switch value {
@@ -120,26 +143,27 @@ public struct SharedProfile: Sendable, Hashable, Codable {
             case .unknown(let reason): try container.encode(reason, forKey: .unknown)
             }
             if statedByPerson { try container.encode(true, forKey: .statedByPerson) }
+            if coverage < 1 { try container.encode(coverage, forKey: .coverage) }
         }
     }
 }
 
-/// How an inferred answer is coarsened before it is shared. Its inputs are a draft's answers, which are finite
-/// and within 0 to 1 (`ProfileAnswer.fitted(to:)`).
+/// How an inferred value is coarsened before it is shared. Its inputs are a profile's values, which are finite
+/// and within 0 to 1 (`ProfileValue.fitted(to:)`).
 enum Rounding {
     /// Twentieths: 0.05.
     static let steps = 20.0
 
-    static func rounded(_ answer: ProfileAnswer) -> ProfileAnswer {
-        switch answer {
+    static func rounded(_ value: ProfileValue) -> ProfileValue {
+        switch value {
         case .probability(let value): .probability(inferred(value))
         case .choice(let choice): .choice(shares(choice))
         case .selection(let selection): .selection(selection.mapValues(inferred))
-        case .level, .unknown: answer
+        case .level, .unknown: value
         }
     }
 
-    /// The nearest twentieth, kept off 0 and 1: photos never make an answer certain.
+    /// The nearest twentieth, kept off 0 and 1: photos never make a value certain.
     static func inferred(_ value: Double) -> Double {
         min(max((value * steps).rounded(), 1), steps - 1) / steps
     }

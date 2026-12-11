@@ -1,37 +1,40 @@
-/// One question the profile answers about the person, from the fixed list in `ProfileCatalog`.
+/// One thing a profile says about the person, from the fixed list in `ProfileCatalog`.
 ///
 /// A trait is made only by the catalog: an app picks from `ProfileCatalog.current.traits`, the constants on this type,
-/// or `ProfileCatalog.trait(_:)` for an id held as text. Nothing outside the catalog can be asked.
+/// or `ProfileCatalog.trait(_:)` for an id held as text. Nothing outside the catalog can be read.
 public struct ProfileTrait: Sendable, Hashable, Identifiable {
-    /// The trait's stable name, such as `pets.dog`: the key of its answer in a `SharedProfile`.
+    /// The trait's stable name, such as `pets.dog`: the key of its value in a `SharedProfile`.
     public let id: String
-    /// The shape of its answer.
+    /// The shape of its value.
     public let kind: Kind
-    /// The trait as a short English statement for a review screen: "Has a dog".
+    /// The trait as a short English label for a card: "Has a dog".
     public let title: String
-    /// Whether its answer reads the country a photo was taken in. Without location on the photos it is
+    /// Whether it is a fact read from the photo files or inferred from what the photos show.
+    public let group: ProfileGroup
+    /// Whether its value reads the country a photo was taken in. Without location on the photos it is
     /// `ProfileUnknown.needsLocation`. Nothing finer than the country is read, and no country is ever shared.
     public let needsLocation: Bool
 
-    init(_ id: String, _ kind: Kind, _ title: String, needsLocation: Bool = false) {
+    init(_ id: String, _ kind: Kind, _ title: String, group: ProfileGroup = .inferred, needsLocation: Bool = false) {
         self.id = id
+        self.group = group
         self.kind = kind
         self.title = title
         self.needsLocation = needsLocation
     }
 
-    /// The shape of a trait's answer.
+    /// The shape of a trait's value.
     public enum Kind: Sendable, Hashable {
         /// One probability that the statement holds.
         case yesNo
-        /// One of the options, or none of them: probabilities that add up to 1, `ProfileAnswer.noneKey` among them.
+        /// One of the options, or none of them: probabilities that add up to 1, `ProfileValue.noneKey` among them.
         case oneOf([Option])
         /// Any number of the options, each with its own probability.
         case anyOf([Option])
         /// One level of an ordered scale, lowest first.
         case level([Option])
 
-        /// The options an answer of this kind may name; empty for `yesNo`.
+        /// The options a value of this kind may name; empty for `yesNo`.
         public var options: [Option] {
             switch self {
             case .yesNo: []
@@ -40,11 +43,11 @@ public struct ProfileTrait: Sendable, Hashable, Identifiable {
         }
     }
 
-    /// One thing a trait's answer may name.
+    /// One thing a trait's value may name.
     public struct Option: Sendable, Hashable, Identifiable {
         /// Its stable name, such as `mountains`: a key in a `SharedProfile`.
         public let id: String
-        /// The option in English, for a review screen.
+        /// The option in English, for a card.
         public let title: String
 
         init(_ id: String, _ title: String) {
@@ -52,4 +55,12 @@ public struct ProfileTrait: Sendable, Hashable, Identifiable {
             self.title = title
         }
     }
+}
+
+/// Where a trait's value comes from. A screen and the shared JSON keep the two apart.
+@frozen public enum ProfileGroup: String, Sendable, Hashable, Codable, CaseIterable {
+    /// Read from what the photo files record: dates and the country a photo was taken in. No picture is looked at.
+    case facts
+    /// Inferred from what the photos show, by scorers over the index's vectors.
+    case inferred
 }

@@ -1,7 +1,7 @@
 public import CoreGraphics
 
 /// One thing of the app's own to hold against the person's photos: a product, a place, an article, an option of
-/// a quiz. The app brings it as a short text or as a picture.
+/// the app's own form. The app brings it as a short text or as a picture.
 public struct FitItem: Sendable, Identifiable {
     /// The app's own id for it, which comes back with its fit.
     public let id: String

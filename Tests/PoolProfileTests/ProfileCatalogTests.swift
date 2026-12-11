@@ -11,7 +11,7 @@ struct ProfileCatalogTests {
         for trait in catalog.traits {
             #expect(catalog.trait(trait.id) == trait)
             #expect(Set(trait.kind.options.map(\.id)).count == trait.kind.options.count)
-            #expect(!trait.kind.options.contains { $0.id == ProfileAnswer.noneKey })
+            #expect(!trait.kind.options.contains { $0.id == ProfileValue.noneKey })
         }
     }
 
