@@ -1,0 +1,36 @@
+import Foundation
+import PoolProfile
+@testable import PoolProfileHead
+import Testing
+
+struct ProfileHeadTests {
+    @Test func aHeadForAnotherCatalogOrWithoutASignalIsRefused() {
+        #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Fixture.json(catalog: "1999.1")) }
+        #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Fixture.json(signals: Array(Fixture.signals.dropLast()))) }
+        #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Data("{}".utf8)) }
+        #expect(Fixture.head.revision == "profile1")
+        #expect(Fixture.head.model == "siglip2")
+    }
+
+    @Test func theCatalogReadsOneSignalPerYesNoTraitAndOnePerOption() {
+        #expect(Fixture.signals.contains("pets.dog"))
+        #expect(Fixture.signals.contains("travel.style.beach"))
+        #expect(Fixture.signals.contains("food.cuisines.tacos"))
+        #expect(Fixture.signals.contains("lifestyle.nature"))
+        #expect(!Fixture.signals.contains("pets.new"))
+        #expect(!Fixture.signals.contains("travel.abroad"))
+        #expect(Set(Fixture.signals).count == Fixture.signals.count)
+    }
+
+    @Test func aPhotoShowsOnlyTheSignalsItsVectorReaches() {
+        var margins = [Float](repeating: 0, count: Fixture.signals.count)
+        var vector = [Float16](repeating: 0, count: Fixture.signals.count)
+        vector[0] = 1
+        let scored = vector.withUnsafeBufferPointer { Fixture.head.score($0, into: &margins) }
+        #expect(scored)
+        #expect(margins[0] == 5)
+        #expect(margins.dropFirst().allSatisfy { $0 == -5 })
+        let other = [Float16](repeating: 1, count: 3).withUnsafeBufferPointer { Fixture.head.score($0, into: &margins) }
+        #expect(!other)
+    }
+}

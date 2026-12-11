@@ -6,6 +6,7 @@
 @_exported @_spi(PoolCLI) public import PoolModels
 @_exported @_spi(PoolCLI) public import PoolPeople
 @_exported @_spi(PoolCLI) public import PoolPlaces
+@_exported public import PoolProfile
 @_exported @_spi(PoolCLI) public import PoolScheduling
 @_exported @_spi(PoolCLI) public import PoolSearch
 @_exported @_spi(PoolCLI) public import PoolSources
