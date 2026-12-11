@@ -212,6 +212,45 @@ private func match(_ id: String, _ score: Double) -> Match { Match(photo: record
     }
 }
 
+/// The likely-first scoring and the scan use `Search.dots`: widening with vImage and dotting with vDSP gives the scores,
+/// and so the order, of a plain loop over the same half floats.
+@Suite struct HalfFloatDotTests {
+    @Test func acceleratedDotsMatchAPlainLoopAndKeepItsOrder() {
+        // Fixed vectors: a seeded generator, so the order compared is the same every run.
+        var generator = SplitMix(seed: 7)
+        func unit(_ count: Int) -> [Float] {
+            let raw = (0..<count).map { _ in Float.random(in: -1...1, using: &generator) }
+            let norm = sqrt(raw.reduce(0) { $0 + $1 * $1 })
+            return raw.map { $0 / norm }
+        }
+        let dimension = 768
+        let queries = (0..<6).map { _ in unit(dimension) }
+        let vectors = (0..<200).map { _ in unit(dimension).map(Float16.init) }
+        var accelerated = [Double](), plain = [Double]()
+        for vector in vectors {
+            vector.withUnsafeBufferPointer { halves in
+                accelerated.append(Search<Never>.dots(queries, halves).max() ?? 0)
+                plain.append(queries.map { query in zip(query, halves).reduce(0.0) { $0 + Double($1.0) * Double(Float($1.1)) } }.max() ?? 0)
+            }
+        }
+        for (a, b) in zip(accelerated, plain) { #expect(abs(a - b) < 1e-4) }
+        let order = { (scores: [Double]) in scores.indices.sorted { scores[$0] > scores[$1] } }
+        #expect(order(accelerated) == order(plain))
+    }
+}
+
+private struct SplitMix: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
 @Suite struct TopKTests {
     @Test func keepsTheBestInOrderWithinCapacity() {
         var top = TopK<Int>(capacity: 3, by: >)
