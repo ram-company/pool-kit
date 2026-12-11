@@ -136,7 +136,7 @@ A code is `<piece>.<reason>`, and "Case" is the Swift case a `switch` matches, w
 ### search
 
 - `search.invalid_query`: Give the search text, a photo to search like, or a filter; blank text searches nothing. Case `.search(.invalidQuery(.empty))`.
-- `search.invalid_query`: Set the query's limit from 1 to 10,000. Case `.search(.invalidQuery(.limitOutOfRange))`.
+- `search.invalid_query`: Set the query's limit from 1 to 10,000, and a job's newest to 1 or more. Case `.search(.invalidQuery(.limitOutOfRange))`.
 - `search.invalid_query`: Set the query's offset from 0 to 100,000. Case `.search(.invalidQuery(.offsetOutOfRange))`.
 - `search.invalid_query`: Drop one of the filters that rule each other out. Case `.search(.invalidQuery(.conflict))`.
 - `search.invalid_query`: Set the query's from before its to, which is exclusive. Case `.search(.invalidQuery(.fromNotBeforeTo))`.

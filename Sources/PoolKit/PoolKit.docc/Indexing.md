@@ -108,7 +108,7 @@ pass.cancel()
 
 ### After a kill, a crash or a dead battery
 
-`photos.unfinished` lists the work a call started and did not finish: a pass (`.index`), reading text (`.text`) or reading faces (`.faces`), each with the photos it was asked for. It is kept on disk, so it holds across launches. `keepsCurrent`'s own passes, which never fetch from iCloud, add no entry: the next wake or time the app is active goes on with them.
+`photos.unfinished` lists the work a call started and did not finish: a pass (`.index`), reading text (`.text`) or reading faces (`.faces`), each with the photos it was asked for and, for a text or face job given one, its `newest` count, so a job that goes on later reads the newest that many again, counted when it starts: photos added since can move the window. It is kept on disk, so it holds across launches. `keepsCurrent`'s own passes, which never fetch from iCloud, add no entry: the next wake or time the app is active goes on with them.
 
 ```swift
 if photos.unfinished.contains(where: { $0.kind == .index }) {
@@ -160,7 +160,8 @@ screenshots.kinds = [.screenshot]
 let summary = try await photos.readText(in: screenshots)   // readText() reads every photo
 ```
 
-- The query's filters say which photos to read. Its texts, order and paging are not used. Videos are not read.
+- The query's filters say which photos to read. Its texts, order and paging are not used, `limit` included. Videos are not read.
+- `readText(in:newest:)` reads only the newest `newest` photos the query leaves in, by date, read or not. A later call with a larger number reads only what is new among them, and a smaller one reads nothing. Inside them the order is the same as without it. A number below 1 throws `search.invalid_query`.
 - It reads the config's photo library. A query whose `sources` leave that library out throws `not_supported`.
 - It reads only photos whose text is unread, so call it after each `index()`: it reads what is new. An edit clears a photo's text, and the next call reads the photo again.
 - It reads each photo at 1,024 pixels on its short side, or at its own size when it is smaller. It reads the photos on the device first, newest first, and the photos only in iCloud after, those most likely to hold text first: PoolKit scores them once from the search vectors the index holds, and an index without them keeps the newest-first order. Photos not embedded yet come last. The order changes, not what is read. For a photo only in iCloud it asks Photos for a copy at that size, and downloads the photo's own file only when that copy comes back too small or Photos cannot draw one. A copy that fails on the network or runs out of time leaves the photo for the next call. A photo that cannot be loaded now counts in `unreadable` and waits for the next call.
