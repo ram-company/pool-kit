@@ -29,7 +29,9 @@ Sources/PoolPhotoLibrary            Implementation: the Apple Photos library on 
                                     and every kind of change to it, one change block each; each photo's bytes, every resource summed
                                     (`PHAssetResource.dataSize`, OS 27 only); Photos' history of changes
                                     under full access (the saved position is the archived token after a byte for the fields its listing read);
-                                    its content signature's format is the interface's, since pool-kit-spi reads it too
+                                    its content signature's format is the interface's, since pool-kit-spi reads it too. A job's photo not on the
+                                    device comes from iCloud as a picture at the job's size, without internals; the photo's file only when that
+                                    picture is too small, never after a network failure or timeout
 Sources/PoolSourcesTesting          InMemoryAssetSource, a fake source for tests and previews; ChangeableSource, one
                                     that makes changes to photos and albums held in memory; SharingSource, one whose person
                                     changes which photos they share; FixedImageLoader, which records what it is asked;
@@ -159,7 +161,9 @@ Sources/PoolIndexTesting            InMemoryIndexStore (every job's pending phot
 Sources/PoolIndexPipeline           Implementation: Indexer<Failure>, the pass (library sync from a source's changes since
                                     its saved position, else a whole listing with the position asked before it; the local and remote lanes,
                                     one encoder per compute unit at once) and its jobs (runJob, creators, places, text, faces through a FaceReading,
-                                    categories) on the IndexStore protocols, generic over what its collaborators throw;
+                                    categories) on the IndexStore protocols, generic over what its collaborators throw; the face and text jobs
+                                    read photos on the device before downloading any, the face job reads unread text from the same picture when
+                                    asked (`alsoText`), and text reads at once leave two pool threads free on a phone (four on a Mac);
                                     WorkQueue. Defaults of 3 encoders and 16/48 workers are Mac measurements: PoolConfig's
                                     standard IndexOptions on iOS and visionOS has 1 encoder and 10/10 workers
 Sources/PoolTextVision              Implementation: TextReader, PoolIndex's TextReading on Vision's RecognizeTextRequest
