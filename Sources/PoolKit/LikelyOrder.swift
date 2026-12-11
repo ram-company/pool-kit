@@ -2,6 +2,7 @@ import Foundation
 @_spi(PoolCLI) import PoolModels
 @_spi(PoolCLI) import PoolIndex
 @_spi(PoolCLI) import PoolSearch
+@_spi(PoolCLI) import PoolSearchScan
 import PoolSources
 import Synchronization
 
@@ -28,14 +29,8 @@ extension PhotoIndex {
         var scores = [String: Float]()
         do throws(IndexError) {
             try store.scanVectors(scope) { id, _, vector in
-                guard wanted.contains(id) else { return }
-                var best = -Float.infinity
-                for query in queries where query.count == vector.count {
-                    var dot: Float = 0
-                    for index in 0..<vector.count { dot += Float(vector[index]) * query[index] }
-                    best = max(best, dot)
-                }
-                if best > -.infinity { scores[id] = best }
+                guard wanted.contains(id), let best = Search<IndexError>.dots(queries, vector).max() else { return }
+                scores[id] = Float(best)
             }
         } catch {
             return nil

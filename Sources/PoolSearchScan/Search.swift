@@ -319,7 +319,7 @@ import PoolSources
     }
 
     /// Cosine similarity to each of `targets`, widening the stored half floats once.
-    static func dots(_ targets: [[Float]], _ vector: UnsafeBufferPointer<Float16>) -> [Double] {
+    package static func dots(_ targets: [[Float]], _ vector: UnsafeBufferPointer<Float16>) -> [Double] {
         guard let first = targets.first, first.count == vector.count, let halves = vector.baseAddress else { return targets.map { _ in 0 } }
         return withUnsafeTemporaryAllocation(of: Float.self, capacity: first.count) { floats in
             var source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: halves), height: 1, width: vImagePixelCount(first.count), rowBytes: first.count * 2)
