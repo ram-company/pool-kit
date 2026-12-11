@@ -116,13 +116,18 @@ private struct OneCity: PlaceLookupLoading {
         let index = PhotoIndex(config: config)
         try await index.index()
         hot.withLock { $0 = true }
-        #expect(try await index.readText().read == 0)
+        let paused = try await index.readText()
+        #expect(paused.read == 0 && paused.paused == .byApp)
         await mainThreadCaughtUp()
         guard case .paused(.byApp, _) = index.status else { Issue.record("status \(index.status)"); return }
         #expect(index.unfinished.contains { $0.kind == .text })
         hot.withLock { $0 = false }
-        #expect(try await index.readText().read == 3)
+        let done = try await index.readText()
+        #expect(done.read == 3 && done.paused == nil)
         #expect(!index.unfinished.contains { $0.kind == .text })
+        // A summary written before the field existed reads as not paused.
+        let older = #"{"read":3,"withText":2,"unreadable":0,"seconds":1}"#
+        #expect(try JSONDecoder().decode(TextSummary.self, from: Data(older.utf8)).paused == nil)
     }
 
     /// Under the default setting, Low Power Mode leaves the app's own text job running and holds PoolKit's resumption.

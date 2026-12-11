@@ -159,16 +159,23 @@ public struct TextSummary: Sendable, Hashable, Codable {
     /// Photos whose image could not be loaded; the next run tries them again.
     public var unreadable: Int
     public var duration: Duration
+    /// Why the power setting stopped the job before every photo was read, or nil; the next job reads the rest.
+    public var paused: IndexPause?
 
     public init(read: Int, withText: Int, unreadable: Int, duration: Duration) {
+        self.init(read: read, withText: withText, unreadable: unreadable, duration: duration, paused: nil)
+    }
+
+    public init(read: Int, withText: Int, unreadable: Int, duration: Duration, paused: IndexPause?) {
         self.read = read
         self.withText = withText
         self.unreadable = unreadable
         self.duration = duration
+        self.paused = paused
     }
 
     private enum CodingKeys: String, CodingKey {
-        case read, withText, unreadable
+        case read, withText, unreadable, paused
         case duration = "seconds"
     }
 
@@ -176,7 +183,7 @@ public struct TextSummary: Sendable, Hashable, Codable {
     public static func + (one: TextSummary, other: TextSummary) -> TextSummary {
         TextSummary(
             read: one.read + other.read, withText: one.withText + other.withText,
-            unreadable: one.unreadable + other.unreadable, duration: one.duration + other.duration)
+            unreadable: one.unreadable + other.unreadable, duration: one.duration + other.duration, paused: one.paused ?? other.paused)
     }
 }
 

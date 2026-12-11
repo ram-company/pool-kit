@@ -340,7 +340,7 @@ public final class PhotoIndex: Sendable, Observable {
     /// `.indexing(.cancelled)`, the text saved so far stays, and the next call reads the rest. As before a
     /// pass, photos the person no longer shares leave the index first. A filter by person is refused.
     /// When `config.power` pauses it (by default only when the device is seriously hot), the call returns with the text
-    /// read so far, `status` says `.paused`, and the job stays in `unfinished` for later.
+    /// read so far and `paused` set, `status` says `.paused`, and the job stays in `unfinished` for later.
     @discardableResult
     @concurrent public func readText(in query: PhotoQuery = PhotoQuery()) async throws(PhotoIndexError) -> TextSummary {
         try await readText(in: query, counts: nil)

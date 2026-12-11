@@ -889,7 +889,7 @@ extension Indexer {
                 state.send(.readingText(read: read, withText: withText))
             },
         )
-        return (TextSummary(read: read, withText: withText, unreadable: unreadable, duration: ContinuousClock.now - start), paused)
+        return (TextSummary(read: read, withText: withText, unreadable: unreadable, duration: ContinuousClock.now - start, paused: paused), paused)
     }
 }
 
