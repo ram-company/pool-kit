@@ -19,8 +19,8 @@ extension PhotoIndex {
     ///
     /// It does not wait for indexing: the fits are read from the most recent stretch the index holds, and
     /// `PhotoFit.coverage` says how much of the two years that is. With under 30 days of photos indexed every item
-    /// is `unsure` and `PhotoFit.unknown` says why: `stillIndexing` while the two years are not covered,
-    /// `tooFewPhotos` once they are.
+    /// is `unsure` and `PhotoFit.unknown` says why: `stillIndexing` until nine tenths of the two years is indexed,
+    /// `tooFewPhotos` after. An item reads `unlikely` early and may rise as more is indexed; `likely` does not fall.
     ///
     /// The fits are for use on the device and cannot be encoded. Only to send any of them, show them to the person
     /// as a `FitReview` and send the `SharedFit` they approve.
@@ -43,7 +43,7 @@ extension PhotoIndex {
         }
         guard let (tally, indexed) = read else { return unsure(.stillIndexing, 0) }
         let coverage = indexed.share(within: 0..<FitTally.window)
-        guard tally.days >= 30 else { return unsure(coverage < 1 ? .stillIndexing : .tooFewPhotos, coverage) }
+        guard tally.days >= 30 else { return unsure(indexed.covers(0..<FitTally.window) ? .tooFewPhotos : .stillIndexing, coverage) }
         let scores = tally.scores()
         return PhotoFit(entries: items.indices.map { .init(id: items[$0].id, fit: bars[$0].fit(scores[$0])) }, coverage: coverage)
     }

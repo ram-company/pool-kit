@@ -28,4 +28,10 @@
         let all = count(listed)
         return all == 0 ? 1 : min(Double(count(indexed)) / Double(all), 1)
     }
+
+    /// Whether `weeks` is read well enough to say that something does not show in it: nine tenths, so a few
+    /// photos that never get a vector do not hold a value back for good.
+    public func covers(_ weeks: Range<Int>) -> Bool {
+        share(within: weeks) >= 0.9
+    }
 }

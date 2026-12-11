@@ -61,7 +61,9 @@ extension ProfileValue {
             case .veryLikely: "Very likely"
             }
         case .choice(let shares):
-            let named = leading(shares, atLeast: 0.2, upTo: 2)
+            let options = shares.filter { $0.key != Self.noneKey }
+            guard let most = options.values.max(), most >= shares[Self.noneKey] ?? 0 else { return "None of these" }
+            let named = leading(options, atLeast: 0.2, upTo: 2)
             return named.isEmpty ? "None of these" : named.joined(separator: ", ")
         case .selection(let shares):
             let named = leading(shares, atLeast: 0.5, upTo: 3)

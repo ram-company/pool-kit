@@ -38,7 +38,7 @@ extension ProfileEvidence {
         return evidence
     }
 
-    func answer(_ trait: ProfileTrait, coverage: IndexCoverage = .whole) -> ProfileValue { entries(for: [trait], coverage: coverage)[0].value }
+    func value(_ trait: ProfileTrait, coverage: IndexCoverage = .whole) -> ProfileValue { entries(for: [trait], coverage: coverage)[0].value }
 }
 
 extension IndexCoverage {
