@@ -6,7 +6,7 @@
 
 Platforms: iOS 18, visionOS 2 and macOS 15 on Apple silicon, Swift 6.2, the standard setup and the Photos source
 included. Package: https://github.com/ram-company/pool-kit, released as tagged 0.x versions: a patch release (0.5.x) never breaks the API, though it
-may add calls, and a breaking change always raises the minor version, so pin `.upToNextMinor(from: "0.5.4")`.
+may add calls, and a breaking change always raises the minor version, so pin `.upToNextMinor(from: "0.5.5")`.
 Licence: Pool Source-Available License 1.0 (https://pool.day/sdk/license): free to build and test; production use needs a free publishable key; free up to 100,000 monthly active devices.
 
 ## Quickstart
