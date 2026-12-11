@@ -24,7 +24,7 @@ public struct ProfileTrait: Sendable, Hashable, Identifiable {
     public enum Kind: Sendable, Hashable {
         /// One probability that the statement holds.
         case yesNo
-        /// One of the options, or none of them: probabilities that add up to 1, `ProfileAnswer.none` among them.
+        /// One of the options, or none of them: probabilities that add up to 1, `ProfileAnswer.noneKey` among them.
         case oneOf([Option])
         /// Any number of the options, each with its own probability.
         case anyOf([Option])
