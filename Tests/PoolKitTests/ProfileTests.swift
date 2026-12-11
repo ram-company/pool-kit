@@ -118,4 +118,24 @@ import Testing
             if case PhotoIndexError.notSupported = error { true } else { false }
         }
     }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func itemsAreOrderedByHowManyDaysShowSomethingLikeThem() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try library()
+        let photos = index(source)
+        try await photos.index()
+
+        let draft = try await photos.fit(of: [FitItem(id: "b", text: "blue"), FitItem(id: "r", text: "red"), FitItem(id: "g", text: "green")], now: now, calendar: calendar)
+        #expect(draft.unknown == nil)
+        #expect(draft.entries.map(\.id) == ["r", "g", "b"])
+        #expect(draft.entries.map(\.level) == [.likely, .likely, .unlikely])
+        #expect(draft.likely == ["r", "g"])
+        #expect(FitReview(draft).approved().items.map(\.fit) == [0.95, 0.95, 0.05])
+
+        source.share(.only(Set((0..<200).map { "green-\($0)" })))
+        #expect(try await photos.fit(of: [FitItem(id: "r", text: "red")], now: now, calendar: calendar).likely.isEmpty)
+        let longAgo = try await photos.fit(of: [FitItem(id: "g", text: "green")], now: now.addingTimeInterval(86_400 * 700), calendar: calendar)
+        #expect(longAgo.unknown == .tooFewPhotos)
+        #expect(longAgo.entries.map(\.level) == [.unsure])
+    }
 }
