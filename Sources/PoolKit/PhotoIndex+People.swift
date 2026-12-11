@@ -70,7 +70,8 @@ extension PhotoIndex {
     /// next call. It reads the stills `query`'s filters leave in (every one by default; its texts, order
     /// and paging are not used), newest first, screenshots only when its `kinds` ask for them, and each
     /// photo once for each model. A photo that cannot be loaded or read now counts as `unreadable` and
-    /// waits for the next call. Photos on the device are read first and photos only in iCloud after. Once the app reads
+    /// waits for the next call. Photos on the device are read first and photos only in iCloud after, those most likely to
+    /// show a person first (scored once from their search vectors, when the index holds them). Once the app reads
     /// text (`readText(in:)` has read some), each photo's unread text is read from the same picture, so a photo only in
     /// iCloud is downloaded once for both.
     ///
@@ -225,7 +226,7 @@ extension PhotoIndex {
                 // downloaded once for both (on a phone, 93% of an optimized library's photos are).
                 let alsoText = (try? store.hasReadText()) == true || WorkIntents(directory: config.directory).all.contains { $0.kind == .text }
                 summary = try await readFaces(
-                    unread: unread, of: source, in: scope, indexer: indexer, reader: reader, counts: counts, network: network, pause: pause,
+                    store, unread: unread, of: source, in: scope, indexer: indexer, reader: reader, counts: counts, network: network, pause: pause,
                     alsoText: alsoText, publish: publish)
             }
             // Grouping waits for the run that reads the rest: it uses the device as reading does.
@@ -267,7 +268,7 @@ extension PhotoIndex {
 
     /// The face job over `unread` photos, with `faces` and `counts` following it.
     private func readFaces(
-        unread: Int, of source: any AssetSource, in scope: PhotoQuery, indexer: Indexer<PhotoIndexError>, reader: any FaceReading,
+        _ store: OpenedIndex, unread: Int, of source: any AssetSource, in scope: PhotoQuery, indexer: Indexer<PhotoIndexError>, reader: any FaceReading,
         counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?,
         alsoText: Bool, publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> FaceSummary {
@@ -286,11 +287,14 @@ extension PhotoIndex {
         let width = config.indexOptions.localWorkers
         // The power setting weighs the photos this job has left, as a pass's check weighs its own.
         let left = pause.map { pause in { @Sendable (_: Int) in pause(max(0, unread - done.withLock { $0 })) } }
+        // Photos only in iCloud go in the order of how likely they are to show a person, or text when it rides along.
+        let scores = network ? await likelyScores(store, scope: scope, prompts: LikelyOrder.person + (alsoText ? LikelyOrder.text : [])) : nil
+        let likely = scores.map { scores in { @Sendable (record: PhotoRecord) -> Float? in scores[record.id] } }
         let result = await following(indexer, publish: report) { [writer] () async -> Result<FaceSummary, PhotoIndexError> in
             do throws(IndexingError<PhotoIndexError>) {
                 return .success(try await indexer.readFaces(
                     source: source, query: scope, reader: reader, width: width, side: 1200, network: network, pause: left,
-                    heard: { writer.heardWork() }, alsoText: alsoText).faces)
+                    heard: { writer.heardWork() }, alsoText: alsoText, likely: likely).faces)
             } catch {
                 return .failure(PhotoIndexError(error))
             }

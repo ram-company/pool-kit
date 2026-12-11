@@ -138,11 +138,24 @@ private struct OneCity: PlaceLookupLoading {
         // No scheduler: nothing goes on by itself, and resumeUnfinished is called here.
         config.resumesUnfinishedWork = true
         let index = PhotoIndex(config: config)
-        try await index.index(options: config.indexOptions, origin: .app)
+        _ = try await index.index(options: config.indexOptions, origin: .app)
         WorkIntents(directory: config.directory).begin(UnfinishedWork(kind: .text, scope: PhotoQuery(), started: .now))
         #expect(await index.resumeUnfinished(time: .wrapUp) == .paused)
         #expect(index.unfinished.contains { $0.kind == .text })
         #expect(try await index.readText().read == 3)
+    }
+
+    /// Every embedded photo gets a likely score from its stored vector; an index with no vector gets none, and no model.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func likelyScoresComeFromTheStoredVectorsOnly() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = try config()
+        let index = PhotoIndex(config: config)
+        let empty = try config.openIndex(config.model.signature, config.people, .writing)
+        #expect(await index.likelyScores(empty, scope: PhotoQuery(), prompts: LikelyOrder.text) == nil)
+        try await index.index()
+        let store = try config.openIndex(config.model.signature, config.people, .writing)
+        let scores = try #require(await index.likelyScores(store, scope: PhotoQuery(), prompts: LikelyOrder.text))
+        #expect(Set(scores.keys) == ["pass", "receipt", "beach"])
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aQueryNarrowsTheJobAndCoverageCountsWhatIsLeft() async throws {

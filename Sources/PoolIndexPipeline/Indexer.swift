@@ -848,6 +848,7 @@ extension Indexer {
     /// a reason ends the job after the photos in flight and comes back with what it read.
     package func readText(
         source: any AssetSource, query: PhotoQuery, width: Int, network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?,
+        likely: (@Sendable (PhotoRecord) -> Float?)? = nil,
     ) async throws(IndexingError<Failure>) -> (summary: TextSummary, paused: IndexPause?) {
         let start = ContinuousClock.now
         var paused: IndexPause?
@@ -859,8 +860,15 @@ extension Indexer {
         for _ in 0..<Self.textReaders(cores: ProcessInfo.processInfo.activeProcessorCount, availableMemory: Self.availableMemory) { turns.push(()) }
         var unreadable = 0
         // Photos on the device first; with the network, the ones only in iCloud after.
+        func pending(after cursor: PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?) {
+            let rows = try store.pendingTextNewestFirst(scoped, after: cursor, limit: 256)
+            return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, rows.last?.cursor)
+        }
         for downloads in network ? [false, true] : [false] {
             var scheduled = 0, paged = 0
+            // The downloads go in a fixed order made once, so photos read meanwhile cannot shift the pages.
+            var plan: [(rowID: Int64, record: PhotoRecord)]?
+            if downloads, let likely { plan = Self.likelyFirst(try allPending(pending), score: likely) }
             unreadable = try await runJob(
                 // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
                 width: max(1, width), batch: 32,
@@ -873,11 +881,10 @@ extension Indexer {
                         return paused != nil
                     }
                 },
-                page: { (cursor: Int64?) throws(IndexError) in
-                    let rows = try store.pendingText(scoped, after: cursor ?? 0, limit: 256)
-                    let items = rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }
-                    (scheduled, paged) = (0, items.count)
-                    return (items, rows.last?.rowID)
+                page: { (cursor: JobCursor?) throws(IndexError) in
+                    let (rows, next) = try Self.page(plan, after: cursor, pending)
+                    (scheduled, paged) = (0, rows.count)
+                    return (rows.map { ($0.rowID, $0.record) }, next)
                 },
                 work: { (record: PhotoRecord) -> Result<String, Failure>? in
                     guard let image = await source.jobImage(for: record, side: reader.shortSide, network: downloads) else { return nil }
@@ -898,7 +905,61 @@ extension Indexer {
     }
 }
 
+/// Where a job's paging stands: in the store's newest-first order, or at a place in a fixed order made for its downloads.
+enum JobCursor: Sendable {
+    case store(PendingCursor)
+    case plan(Int)
+}
+
 extension Indexer {
+    /// Every row `pending` pages, in its order (newest first).
+    func allPending(
+        _ pending: (PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?),
+    ) throws(IndexingError<Failure>) -> [(rowID: Int64, record: PhotoRecord)] {
+        var all = [(rowID: Int64, record: PhotoRecord)]()
+        var cursor: PendingCursor?
+        while true {
+            if Task.isCancelled { throw .cancelled }
+            let next = try indexed { () throws(IndexError) in try pending(cursor) }
+            all += next.rows
+            guard let last = next.last else { return all }
+            cursor = last
+        }
+    }
+
+    /// `rows` with the highest `score` first. Equal scores, and the photos with none (not embedded yet), which come after
+    /// every scored photo, keep the order they came in.
+    static func likelyFirst(
+        _ rows: [(rowID: Int64, record: PhotoRecord)], score: (PhotoRecord) -> Float?,
+    ) -> [(rowID: Int64, record: PhotoRecord)] {
+        rows.enumerated()
+            .map { (offset: $0.offset, row: $0.element, score: score($0.element.record)) }
+            .sorted { a, b in
+                switch (a.score, b.score) {
+                case let (x?, y?) where x != y: x > y
+                case (.some, nil): true
+                case (nil, .some): false
+                default: a.offset < b.offset
+                }
+            }
+            .map(\.row)
+    }
+
+    /// The next page of a job: from `plan` when there is one, else from the store through `pending`.
+    static func page(
+        _ plan: [(rowID: Int64, record: PhotoRecord)]?, after cursor: JobCursor?,
+        _ pending: (PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?),
+    ) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: JobCursor?) {
+        if let plan {
+            let start = if case .plan(let index) = cursor { index } else { 0 }
+            let end = min(start + 256, plan.count)
+            return (Array(plan[start..<end]), end > start ? .plan(end) : nil)
+        }
+        let after: PendingCursor? = if case .store(let last) = cursor { last } else { nil }
+        let next = try pending(after)
+        return (next.rows, next.last.map(JobCursor.store))
+    }
+
     /// What the screenshot head's batch holds: a labelling page asks for no more.
     static var categoryPage: Int { 512 }
 

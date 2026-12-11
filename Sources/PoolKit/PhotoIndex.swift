@@ -338,7 +338,8 @@ public final class PhotoIndex: Sendable, Observable {
     /// directory runs in this process, it waits for its turn, and while another process indexes the
     /// directory it throws `IndexError.indexerRunning`. Cancel the task to leave: the call throws
     /// `.indexing(.cancelled)`, the text saved so far stays, and the next call reads the rest. Photos on the device
-    /// are read first and photos only in iCloud after. As before a
+    /// are read first, newest first, and photos only in iCloud after, those most likely to hold text first (scored once
+    /// from their search vectors, when the index holds them). As before a
     /// pass, photos the person no longer shares leave the index first. A filter by person is refused.
     /// When `config.power` pauses it (by default only when the device is seriously hot), the call returns with the text
     /// read so far and `paused` set, `status` says `.paused`, and the job stays in `unfinished` for later.
@@ -430,9 +431,12 @@ public final class PhotoIndex: Sendable, Observable {
         }
         // A photo at reading size is far larger than at the model's: no more in flight than a pass loads at once.
         let width = config.indexOptions.localWorkers
+        // Photos only in iCloud go in the order of how likely they are to hold text.
+        let scores = network ? await likelyScores(store, scope: scope, prompts: LikelyOrder.text) : nil
+        let likely = scores.map { scores in { @Sendable (record: PhotoRecord) -> Float? in scores[record.id] } }
         let result = await following(indexer, publish: report) { () async -> Result<(summary: TextSummary, paused: IndexPause?), PhotoIndexError> in
             do throws(IndexingError<PhotoIndexError>) {
-                return .success(try await indexer.readText(source: source, query: scope, width: width, network: network, pause: pause))
+                return .success(try await indexer.readText(source: source, query: scope, width: width, network: network, pause: pause, likely: likely))
             } catch {
                 return .failure(PhotoIndexError(error))
             }

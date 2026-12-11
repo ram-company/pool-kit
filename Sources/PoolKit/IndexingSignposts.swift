@@ -36,6 +36,12 @@ enum IndexingSignposts {
         log.notice("Indexing paused by config.power: \(pause.code, privacy: .public), \(left, privacy: .private) photos left")
     }
 
+    /// The face or text job scored its photos once, to download the likely ones first.
+    static func likelyScored(_ count: Int, in duration: Duration) {
+        let milliseconds = Int(duration / .milliseconds(1))
+        log.notice("Likely order: scored \(count, privacy: .private) photos in \(milliseconds, privacy: .public) ms")
+    }
+
     /// A pass leaves the faces owed while the face model is not installed: they are read once it is.
     static func facesOwed() {
         log.notice("Faces owed: the face model is not installed yet")

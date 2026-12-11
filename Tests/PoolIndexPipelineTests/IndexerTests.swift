@@ -349,11 +349,46 @@ struct IndexerTests {
         _ = try await indexer.update(sources: [cloud])
         try store.saveText([(try #require(store.photo(id: "green")?.rowID), "")])
         let (faces, textRead) = try await indexer.readFaces(
-            source: cloud, query: PhotoQuery(), reader: FixedFaceReader { _ in [] }, width: 4, side: 64, network: true, pause: nil, heard: nil, alsoText: true)
+            source: cloud, query: PhotoQuery(), reader: FixedFaceReader { _ in [] }, width: 4, side: 64, network: true, pause: nil, heard: nil, alsoText: true,
+            likely: nil)
         #expect(faces.read == 3 && textRead == 2)
         #expect(cloud.loads.withLock { $0 }.count == 3)
         #expect(try store.pendingText(PhotoQuery(), after: 0, limit: 10).isEmpty)
         #expect(store.photo(id: "red")?.text == .some("menu"))
+    }
+
+    /// Scored photos highest first; equal scores and photos with no score keep the order they came in, unscored last.
+    @Test func theLikelyOrderPutsTheHighestScoreFirstAndUnscoredPhotosLast() {
+        let rows = ["a", "b", "c", "d", "e"].enumerated().map { (rowID: Int64($0.offset), record: record($0.element, date: Double(10 - $0.offset))) }
+        let scores: [String: Float] = ["b": 0.2, "c": 0.9, "e": 0.2]
+        let order = Indexer<ModelError>.likelyFirst(rows) { scores[$0.id] }
+        #expect(order.map(\.record.id) == ["c", "b", "e", "a", "d"])
+    }
+
+    /// Photos on the device first, newest first; then the downloads, most likely first, a photo with no vector last.
+    @Test func downloadsGoMostLikelyFirstAfterThePhotosOnTheDevice() async throws {
+        let cloud = CloudSource(backing: source, remote: ["green", "located"])
+        _ = try await indexer().update(sources: [cloud])
+        let scores: [String: Float] = ["green": 0.1, "located": 0.9]
+        _ = try await indexer().readFaces(
+            source: cloud, query: PhotoQuery(), reader: FixedFaceReader { _ in [] }, width: 1, side: 64, network: true, pause: nil, heard: nil,
+            alsoText: false, likely: { scores[$0.id] })
+        #expect(cloud.loads.withLock { $0 } == ["red", "located", "green"])
+
+        let unscored = CloudSource(backing: source, remote: ["red", "green", "located"])
+        let text = try await indexer(text: FixedTextReader(text: "x")).readText(
+            source: unscored, query: PhotoQuery(), width: 1, network: true, pause: nil, likely: { $0.id == "located" ? 0.5 : nil })
+        #expect(text.summary.read == 3)
+        // `located` is the only one scored; the others keep newest first after it.
+        #expect(unscored.loads.withLock { $0 } == ["located", "red", "green"])
+    }
+
+    /// The text job on its own reads newest first.
+    @Test func theTextJobReadsNewestFirst() async throws {
+        let cloud = CloudSource(backing: source, remote: [])
+        _ = try await indexer().update(sources: [cloud])
+        _ = try await indexer(text: FixedTextReader(text: "x")).readText(source: cloud, query: PhotoQuery(), width: 1, network: false)
+        #expect(cloud.loads.withLock { $0 } == ["red", "green", "located"])
     }
 
     @Test func aMixedBatchKeepsEachPhotosOwnLabel() async throws {

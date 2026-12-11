@@ -136,9 +136,16 @@ public import PoolSources
     func unreadText(among rows: [Int64]) throws(Failure) -> Set<Int64>
     /// Whether any still's text has been read, with or without words found: the app reads text.
     func hasReadText() throws(Failure) -> Bool
+    /// Stills matching `query` whose text has not been read, newest first, after `cursor`.
+    func pendingTextNewestFirst(_ query: PhotoQuery, after cursor: PendingCursor?, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]
 }
 
 @_spi(PoolCLI) extension TextIndex {
+    /// A store that cannot page by date pages by row; every unread still is still met once.
+    public func pendingTextNewestFirst(_ query: PhotoQuery, after cursor: PendingCursor?, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
+        try pendingText(query, after: cursor?.rowID ?? 0, limit: limit).map { ($0.rowID, $0.record, PendingCursor(creationDate: 0, rowID: $0.rowID)) }
+    }
+
     /// A store that cannot say has no text read alongside another job.
     public func unreadText(among rows: [Int64]) throws(Failure) -> Set<Int64> { [] }
     public func hasReadText() throws(Failure) -> Bool { false }
