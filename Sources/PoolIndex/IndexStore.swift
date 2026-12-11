@@ -134,11 +134,14 @@ public import PoolSources
     func saveText(_ results: [(rowID: Int64, text: String)]) throws(Failure)
     /// Of `rows`, the stills whose text has not been read, so another job that loads them can read it too.
     func unreadText(among rows: [Int64]) throws(Failure) -> Set<Int64>
+    /// Whether any still's text has been read, with or without words found: the app reads text.
+    func hasReadText() throws(Failure) -> Bool
 }
 
 @_spi(PoolCLI) extension TextIndex {
     /// A store that cannot say has no text read alongside another job.
     public func unreadText(among rows: [Int64]) throws(Failure) -> Set<Int64> { [] }
+    public func hasReadText() throws(Failure) -> Bool { false }
 }
 
 /// The app that made each still.

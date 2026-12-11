@@ -321,6 +321,10 @@ import Synchronization
         try access { state in for (row, text) in results { state.photos[row]?.text = .some(text.isEmpty ? nil : text) } }
     }
 
+    public func hasReadText() throws(IndexError) -> Bool {
+        try access { state in state.photos.values.contains { $0.text != nil } }
+    }
+
     public func unreadText(among rows: [Int64]) throws(IndexError) -> Set<Int64> {
         try access { state in Set(rows.filter { state.photos[$0].map { $0.record.kind != .video && $0.text == nil } ?? false }) }
     }

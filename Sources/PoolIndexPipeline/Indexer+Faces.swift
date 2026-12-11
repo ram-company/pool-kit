@@ -69,16 +69,19 @@ extension Indexer {
                 },
                 work: { (item: FaceJobItem) -> Result<(faces: [FoundFace], text: String?), Failure>? in
                     defer { heard?() }
-                    guard let image = await source.jobImage(for: item.record, side: side, network: downloads) else { return nil }
+                    // The text reader's size when it asks for more than the face reader.
+                    let size = item.readsText ? max(side, textReader.shortSide) : side
+                    guard let image = await source.jobImage(for: item.record, side: size, network: downloads) else { return nil }
                     guard let found = try? await reader.faces(in: image) else { return nil }
                     guard item.readsText, await turns.next() != nil else { return .success((found, nil)) }
                     defer { turns.push(()) }
                     return .success((found, await textReader.text(in: image)))
                 },
                 save: { answers throws(IndexError) in
-                    try store.saveFaces(answers.map { ($0.rowID, $0.output.faces) }, source: reader.source, revision: reader.revision)
+                    // Text first: a stop between the two leaves the faces pending, so the next face run reads both again.
                     let texts = answers.compactMap { answer in answer.output.text.map { (answer.rowID, $0) } }
                     if !texts.isEmpty { try store.saveText(texts) }
+                    try store.saveFaces(answers.map { ($0.rowID, $0.output.faces) }, source: reader.source, revision: reader.revision)
                     read += answers.count
                     faces += answers.reduce(0) { $0 + $1.output.faces.count }
                     textRead += texts.count

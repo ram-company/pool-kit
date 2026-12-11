@@ -223,7 +223,7 @@ extension PhotoIndex {
                 }
                 // Once the app reads text, the face job reads the text of each photo it loads too: a photo only in iCloud is
                 // downloaded once for both (on a phone, 93% of an optimized library's photos are).
-                let alsoText = (try? store.holdsReadText()) == true || WorkIntents(directory: config.directory).all.contains { $0.kind == .text }
+                let alsoText = (try? store.hasReadText()) == true || WorkIntents(directory: config.directory).all.contains { $0.kind == .text }
                 summary = try await readFaces(
                     unread: unread, of: source, in: scope, indexer: indexer, reader: reader, counts: counts, network: network, pause: pause,
                     alsoText: alsoText, publish: publish)

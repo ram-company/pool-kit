@@ -468,6 +468,10 @@ extension PhotoStore {
         }
     }
 
+    public func hasReadText() throws(IndexError) -> Bool {
+        try read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM photo WHERE textRead = 1)") == true }
+    }
+
     public func unreadText(among rows: [Int64]) throws(IndexError) -> Set<Int64> {
         guard !rows.isEmpty else { return [] }
         return try read { db in
