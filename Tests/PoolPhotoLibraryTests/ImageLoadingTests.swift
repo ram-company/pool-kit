@@ -193,16 +193,15 @@ struct ImageLoadingTests {
         #expect(ContinuousClock.now - start < .seconds(2))
     }
 
-    @Test func aJobReadsTheCopyOnTheDeviceThenTheSmallestOneFromICloud() async throws {
+    /// The copy on the device first, then one at the job's size from iCloud; a photo Photos no longer has is left at that.
+    @Test func aJobReadsTheCopyOnTheDeviceThenASizedOneFromICloud() async throws {
         let loader = FixedImageLoader(data: ["a": try Self.png(width: 400, height: 300)])
         let source = PhotoLibrarySource(images: loader)
 
-        let image = try #require(await source.jobImage(for: Self.record("a"), side: 300, network: true))
-        #expect((image.width, image.height) == (400, 300))
+        #expect(await source.jobImage(for: Self.record("a"), side: 300, network: true) == nil)
         #expect(loader.calls == [
             .image("a", ImageRequest(size: CGSize(width: 400, height: 300))),
             .image("a", ImageRequest(size: CGSize(width: 400, height: 300), allowsNetwork: true)),
-            .data("a", ImageDataRequest(copy: .smallest(shortSide: 300), allowsNetwork: true)),
         ])
 
         let offline = FixedImageLoader()
@@ -218,6 +217,18 @@ struct ImageLoadingTests {
         #expect((image.width, image.height) == (400, 300))
         #expect(loader.requests.withLock { $0 } == [false, true])
         #expect(loader.dataRequests.withLock { $0 } == 0)
+    }
+
+    /// A copy answered too small is fetched as the photo's file; one that never comes leaves the photo for the next job.
+    @Test func aJobFetchesTheFileOnlyWhenTheSizedCopyIsTooSmall() async throws {
+        let small = NetworkOnlyLoader(image: try Self.picture(width: 40, height: 30), data: try Self.png(width: 400, height: 300))
+        let image = try #require(await PhotoLibrarySource(images: small).jobImage(for: Self.record("a"), side: 300, network: true))
+        #expect((image.width, image.height) == (400, 300))
+        #expect(small.dataRequests.withLock { $0 } == 1)
+
+        let failing = NetworkOnlyLoader(image: nil, data: try Self.png(width: 400, height: 300))
+        #expect(await PhotoLibrarySource(images: failing).jobImage(for: Self.record("a"), side: 300, network: true) == nil)
+        #expect(failing.dataRequests.withLock { $0 } == 0)
     }
 
     /// Without PhotoKit underneath, the two ways of asking for the encoded photo are one.
@@ -267,8 +278,9 @@ struct ImageLoadingTests {
             return photo
         }
 
+        /// Photos has no picture to draw, though the file serves.
         func image(for photo: PhotoRecord, request: ImageRequest) async throws(ImageFailure) -> CGImage {
-            try await backing.image(for: photo, request: request)
+            do { return try await backing.image(for: photo, request: request) } catch { throw .unreadable("no picture") }
         }
 
         func data(for photo: PhotoRecord, request: ImageDataRequest) async throws(ImageFailure) -> Data {
@@ -320,21 +332,28 @@ struct ImageLoadingTests {
 
 /// Answers a picture only when the request may use the network, as Photos does for a photo only in iCloud.
 private final class NetworkOnlyLoader: ImageLoading {
-    let image: CGImage
+    let image: CGImage?
+    let file: Data?
     let requests = Mutex([Bool]())
     let dataRequests = Mutex(0)
 
-    init(image: CGImage) { self.image = image }
+    /// Without `image`, the download fails as one with no network does.
+    init(image: CGImage?, data: Data? = nil) {
+        self.image = image
+        file = data
+    }
 
     func image(for photo: PhotoRecord, request: ImageRequest) async throws(ImageFailure) -> CGImage {
         requests.withLock { $0.append(request.allowsNetwork) }
         guard request.allowsNetwork else { throw .missing }
+        guard let image else { throw .notOnDevice }
         return image
     }
 
     func data(for photo: PhotoRecord, request: ImageDataRequest) async throws(ImageFailure) -> Data {
         dataRequests.withLock { $0 += 1 }
-        throw .missing
+        guard let file else { throw .missing }
+        return file
     }
 
     func videoFile(for photo: PhotoRecord, allowsNetwork: Bool) async throws(ImageFailure) -> URL { throw .missing }
