@@ -49,6 +49,8 @@ import os
     /// A photo's one image, or a video's frames: always embedded and committed together.
     private struct Unit: Sendable {
         let rowID: Int64
+        /// The pixels' signature when the photo was handed to a lane.
+        let signature: String
         let frames: [(time: Double?, image: CGImage)]
     }
 
@@ -58,8 +60,8 @@ import os
         var unloadable = 0
     }
 
-    /// Everything a pass reads from a source, read before any of it is saved: a source that stalls
-    /// partway leaves the index as it was.
+    /// Everything a pass reads from a source, read before anything is removed or a change position is saved: a
+    /// source that stalls partway never shrinks the index.
     private struct Listing: Sendable {
         let photos: PhotoRead
         let people: [PhotoAlbum]?
@@ -73,6 +75,152 @@ import os
         case changes(SourceChanges)
     }
 
+    /// What listing and saving the library did.
+    private struct Library: Sendable {
+        var sync = [String: SyncSummary]()
+        var notAnswering = [String]()
+    }
+
+    /// What the lanes and encoders did.
+    private struct Embedded: Sendable {
+        var counters = Counters()
+        var encoders = 0
+        var duration = Duration.zero
+        var paused: IndexPause?
+    }
+
+    /// The pass's status as two tellers give it: once the embedding has spoken, the library beside it stays silent,
+    /// so a status never goes back from the embedding to the listing.
+    private final class StatusGate: Sendable {
+        private let state: StateStream<IndexStatus>
+        private let embedding = Mutex(false)
+
+        init(_ state: StateStream<IndexStatus>) {
+            self.state = state
+        }
+
+        func library(_ status: IndexStatus) {
+            embedding.withLock { if !$0 { state.send(status) } }
+        }
+
+        func embedding(_ status: IndexStatus) {
+            embedding.withLock {
+                $0 = true
+                state.send(status)
+            }
+        }
+    }
+
+    /// The rows a pass has handed to its lanes, so none is handed over twice.
+    private final class Scheduled: Sendable {
+        let rows = Mutex(Set<Int64>())
+    }
+
+    /// What a source's first listing and the lanes that embed beside it share: the listing hands its photos to the index
+    /// as it reads them and says so here, and the lanes wait here once they have caught up with it.
+    private final class EarlyListing: Sendable {
+        /// The sources whose listing is handed over as it is read; only their photos are embedded until it ends.
+        let sources: Set<String>
+        let scheduled = Scheduled()
+
+        private struct State {
+            var generation = 0
+            var closed = false
+            var waiters = [Int: CheckedContinuation<Void, Never>]()
+            var nextWaiter = 0
+        }
+
+        private let state = Mutex(State())
+        /// Rows whose pixels the listing found changed, with their signature now. Held across the index's writes of
+        /// both sides, so a vector made from the pixels before is never saved after the listing dropped it.
+        private let repixeled = Mutex([Int64: String]())
+
+        init(sources: Set<String>) {
+            self.sources = sources
+        }
+
+        var isClosed: Bool { state.withLock { $0.closed } }
+        var generation: Int { state.withLock { $0.generation } }
+
+        /// Settles a run of listed photos in the index, then lets the lanes know there is more.
+        func settle(_ records: [PhotoRecord], source: String, reach: ListingReach.Open?, in store: any IndexStore<IndexError>) throws(IndexError) -> ListedSummary {
+            let summary = try repixeled.withLock { repixeled throws(IndexError) in
+                let summary = try store.addListed(records, source: source, reach: reach)
+                repixeled.merge(summary.repixeled) { _, now in now }
+                return summary
+            }
+            // Dropped from the lanes' hands, the photo is handed over again with its pixels of now.
+            if !summary.repixeled.isEmpty { scheduled.rows.withLock { $0.subtract(summary.repixeled.keys) } }
+            wake { $0.generation += 1 }
+            return summary
+        }
+
+        /// Saves the vectors of the rows whose pixels are still the ones they were made from, and says how many.
+        func save(_ vectors: [(rowID: Int64, vector: [Float], signature: String)], failures: [(rowID: Int64, reason: String)], in store: any IndexStore<IndexError>) throws(IndexError) -> Int {
+            try repixeled.withLock { repixeled throws(IndexError) in
+                let current = vectors.filter { vector in repixeled[vector.rowID].map { $0 == vector.signature } ?? true }
+                try store.saveEmbeddings(current.map { ($0.rowID, $0.vector) }, failures: failures)
+                return current.count
+            }
+        }
+
+        /// The listing is saved, or has failed: nothing more arrives.
+        func close() {
+            wake { $0.closed = true }
+        }
+
+        private func wake(_ change: (inout State) -> Void) {
+            let waiters = state.withLock { state in
+                change(&state)
+                defer { state.waiters = [:] }
+                return Array(state.waiters.values)
+            }
+            for waiter in waiters { waiter.resume() }
+        }
+
+        /// Waits until photos arrived after arrival `seen`, and gives the arrival's number; nil once the listing has
+        /// ended with none since, or the caller is cancelled.
+        func arrival(after seen: Int) async -> Int? {
+            let id = state.withLock { state in
+                defer { state.nextWaiter += 1 }
+                return state.nextWaiter
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let waits = state.withLock { state in
+                        guard state.generation <= seen, !state.closed, !Task.isCancelled else { return false }
+                        state.waiters[id] = continuation
+                        return true
+                    }
+                    if !waits { continuation.resume() }
+                }
+            } onCancel: {
+                state.withLock { $0.waiters.removeValue(forKey: id) }?.resume()
+            }
+            return state.withLock { $0.generation > seen ? $0.generation : nil }
+        }
+    }
+
+    /// How far a listing that reads newest first has got: the oldest date it has read, for as long as no photo came
+    /// newer than the one before it.
+    private struct Reach {
+        private var after: Date?
+        private var ordered = true
+
+        mutating func advanced(by chunk: ListingChunk) -> Date? {
+            guard !chunk.isAhead, ordered else { return after }
+            for record in chunk.records {
+                guard let date = record.creationDate else { continue }
+                if let after, date > after {
+                    (ordered, self.after) = (false, nil)
+                    return nil
+                }
+                after = date
+            }
+            return after
+        }
+    }
+
     /// How far the listing of a library is, for a library every source of which counts its photos ahead.
     private final class ListingTally: Sendable {
         private struct Counts {
@@ -83,17 +231,17 @@ import os
 
         private let counts: Mutex<Counts>
         private let ahead: [Int]
-        private let state: StateStream<IndexStatus>
+        private let say: @Sendable (IndexStatus) -> Void
 
-        private init(ahead: [Int], state: StateStream<IndexStatus>) {
+        private init(ahead: [Int], say: @escaping @Sendable (IndexStatus) -> Void) {
             self.ahead = ahead
-            self.state = state
+            self.say = say
             counts = Mutex(Counts(total: ahead.reduce(0, +)))
         }
 
         /// Nil unless every source counts ahead; else sends the first count.
         /// A count that does not answer within `limit` gives no tally, so the listing is not held behind it.
-        static func counting(_ sources: [any AssetSource], into state: StateStream<IndexStatus>, within limit: Duration) async -> ListingTally? {
+        static func counting(_ sources: [any AssetSource], say: @escaping @Sendable (IndexStatus) -> Void, within limit: Duration) async -> ListingTally? {
             let counted = sources.compactMap { $0 as? any CountedListing }
             guard !counted.isEmpty, counted.count == sources.count else { return nil }
             let deadline = ContinuousClock.now + limit
@@ -102,9 +250,14 @@ import os
                 guard let count = await Indexer.unlessCancelled(within: deadline - .now, { await source.listingCount() }) else { return nil }
                 ahead.append(count)
             }
-            let tally = ListingTally(ahead: ahead, state: state)
+            let tally = ListingTally(ahead: ahead, say: say)
             tally.send { _ in true }
             return tally
+        }
+
+        /// What source `index` counted ahead.
+        func counted(source index: Int) -> Int? {
+            ahead.indices.contains(index) ? ahead[index] : nil
         }
 
         /// The source being listed has named `count` photos so far.
@@ -144,7 +297,7 @@ import os
                 counts.total = max(counts.total, counts.listed)
                 return IndexProgress(total: counts.total, embedded: counts.listed, failed: 0, located: 0)
             }
-            if let progress { state.send(.readingLibrary(progress)) }
+            if let progress { say(.readingLibrary(progress)) }
         }
     }
 
@@ -154,14 +307,23 @@ import os
         var step: @Sendable (LibraryStep) -> Void = { _ in }
     }
 
-    /// Every photo, or nil once the pass is cancelled.
+    /// A listing handed over as it is read: the photos a source reads ahead of it, and what hears each run.
+    private struct Chunked: Sendable {
+        var start: ListingStart?
+        var chunk: @Sendable (ListingChunk) -> Void
+    }
+
+    /// Every photo, or nil once the pass is cancelled. With `chunked`, a source that can hands the listing over as it reads it.
     private static func list(
         _ source: any AssetSource, reusing stored: [String: StoredDetails], listed: (@Sendable (Int) -> Void)? = nil, hearing: Hearing = Hearing(),
+        chunked: Chunked? = nil,
     ) async -> Result<Listing, SourceError>? {
         await list(source, hearing: hearing) { () async throws(SourceError) in
             // Asked first: a change made while the listing runs is told again next time, never missed.
             let position = await source.changePosition()
-            let photos = if let listed, let counted = source as? any CountedListing {
+            let photos = if let chunked, let chunking = source as? any ChunkedListing {
+                try await chunking.assets(reusing: stored, listed: listed ?? { _ in }, startingWith: chunked.start, chunk: chunked.chunk)
+            } else if let listed, let counted = source as? any CountedListing {
                 try await counted.assets(reusing: stored, listed: listed)
             } else {
                 try await source.assets(reusing: stored)
@@ -204,20 +366,23 @@ import os
     /// empty the index and every vector in it.
     static var massRemoval: Int { 100 }
 
-    /// The listing to save: a whole listing that would remove most of the source's photos is saved only when a
-    /// second read names the same photos, so a source that answers short once never empties the index.
-    private func confirmed(_ read: Result<Listing, SourceError>, of source: any AssetSource, reusing stored: [String: StoredDetails]) async throws(IndexingError<Failure>) -> Result<Listing, SourceError> {
-        guard case .success(let listing) = read, case .all(let photos, _) = listing.photos else { return read }
+    /// The listing to save, and whether it was read a second time: a whole listing that would remove most of the
+    /// source's photos is saved only when a second read names the same photos, so a source that answers short once
+    /// never empties the index.
+    private func confirmed(
+        _ read: Result<Listing, SourceError>, of source: any AssetSource, reusing stored: [String: StoredDetails],
+    ) async throws(IndexingError<Failure>) -> (listing: Result<Listing, SourceError>, readAgain: Bool) {
+        guard case .success(let listing) = read, case .all(let photos, _) = listing.photos else { return (read, false) }
         let held = try indexed { () throws(IndexError) in try store.photoIDs(source: source.id) }
         let listed = Set(photos.map(\.id))
         let removed = held.subtracting(listed).count
-        guard removed >= Self.massRemoval, removed * 2 >= held.count else { return read }
+        guard removed >= Self.massRemoval, removed * 2 >= held.count else { return (read, false) }
         guard let again = await Self.list(source, reusing: stored) else { throw .cancelled }
-        guard case .success(let second) = again else { return again }
+        guard case .success(let second) = again else { return (again, true) }
         guard case .all(let confirming, _) = second.photos, Set(confirming.map(\.id)) == listed else {
             throw .source(.unreadable("Two listings in a row disagreed while one would remove most of the photos; nothing was removed."))
         }
-        return again
+        return (again, true)
     }
 
     /// The model loads behind the listing when asked, unless nothing can be waiting for it: no photo is left
@@ -231,6 +396,170 @@ import os
         return false
     }
 
+    /// Folders are listed last, and all at once: each may wait on macOS asking the person for access.
+    private static func isFolder(_ source: any AssetSource) -> Bool {
+        source.id.hasPrefix(AssetSources.folderIDPrefix)
+    }
+
+    /// What a pass that embeds stills shares with the first whole listing of its sources, when one of them can hand
+    /// that listing over as it reads it: the pass then embeds the first photos while the rest are listed. Nil
+    /// otherwise: the library is listed and saved before anything is embedded.
+    private func earlyListing(of sources: [any AssetSource], options: Options) throws(IndexingError<Failure>) -> EarlyListing? {
+        guard options.job.isStills, options.embeds else { return nil }
+        var early = Set<String>()
+        for source in sources where source is any ChunkedListing && !Self.isFolder(source) {
+            if try indexed({ () throws(IndexError) in try store.listingReach(source: source.id) }) != .whole { early.insert(source.id) }
+        }
+        return early.isEmpty ? nil : EarlyListing(sources: early)
+    }
+
+    /// Lists every source and makes the index hold what they list: photos, albums, the faces a source names, then
+    /// events and places. `say` hears how far it is. With `early`, the photos of its sources go into the index as
+    /// their listing reads them.
+    private func syncLibrary(
+        _ sources: [any AssetSource], options: Options, early: EarlyListing?, say: @escaping @Sendable (IndexStatus) -> Void,
+    ) async throws(IndexingError<Failure>) -> Library {
+        var library = Library()
+        let store = store
+        let tally = await ListingTally.counting(sources, say: say, within: options.listingCountLimit)
+        func saving(_ step: LibraryStep) -> LibrarySaving {
+            LibrarySaving { done, total in say(.savingLibrary(step, done: done, total: total)) }
+        }
+        /// False when the index refused a source's changes as not adding up: the caller lists everything instead.
+        /// `handedOver`, what a listing read as it went already put into the index, counts with what the save does.
+        @discardableResult
+        func save(_ read: Result<Listing, SourceError>, of source: any AssetSource, handedOver: ListedSummary = ListedSummary()) throws(IndexingError<Failure>) -> Bool {
+            let listing: Listing
+            switch read {
+            case .success(let read): listing = read
+            case .failure(.notAnswering):
+                library.notAnswering.append(source.id)
+                return true
+            case .failure(let error): throw .source(error)
+            }
+            switch listing.photos {
+            case .all(let photos, let position):
+                var summary = try StepLog.timed("Saving the listing") { () throws(IndexingError<Failure>) in
+                    try indexed { () throws(IndexError) in try store.sync(photos, source: source.id, position: position, saved: saving(.photos)) }
+                }
+                summary.inserted += handedOver.inserted
+                summary.updated += handedOver.updated
+                library.sync[source.id] = summary
+                if source.readsDetails { try indexed { () throws(IndexError) in try store.markDetailsRead(source: source.id) } }
+            case .changes(let changes):
+                guard let summary = try indexed({ () throws(IndexError) in try store.apply(changes, source: source.id) }) else { return false }
+                library.sync[source.id] = summary
+            }
+            try StepLog.timed("Saving albums") { () throws(IndexingError<Failure>) in
+                try indexed { () throws(IndexError) in
+                    try store.syncAlbums(
+                        listing.albums + (listing.people ?? []), source: source.id, keepingPeople: listing.people == nil, saved: saving(.albums))
+                }
+            }
+            // With the people: a name taken off someone in Photos must not live on in the faces it was on.
+            if let named = listing.named { try indexed { () throws(IndexError) in try store.syncNamedFaces(named, source: source.id) } }
+            return true
+        }
+        for (index, source) in sources.filter({ !Self.isFolder($0) }).enumerated() {
+            let saved = try indexed { () throws(IndexError) in try store.changePosition(source: source.id) }
+            // The listing's count goes out before its saves, so the status never goes back to the listing.
+            let hearing = Hearing(
+                photos: { read in
+                    let count = if case .all(let photos, _) = read, !photos.isEmpty { photos.count } else { Int?.none }
+                    tally?.finished(source: index, count: count)
+                },
+                step: { say(.listingLibrary($0)) })
+            // A source that did not answer listed nothing: its count ahead stands for it.
+            defer { tally?.finished(source: index, count: nil) }
+            if let saved {
+                let read = await Self.list(source, since: saved, hearing: hearing)
+                if Task.isCancelled { throw .cancelled }
+                if let read, try save(read, of: source) { continue }
+                tally?.again(source: index)
+            }
+            let stored = try indexed { () throws(IndexError) in try store.storedDetails(source: source.id) }
+            let listed: (@Sendable (Int) -> Void)? = if let tally { { tally.listed($0) } } else { nil }
+            guard let early, early.sources.contains(source.id) else {
+                guard let listing = await Self.list(source, reusing: stored, listed: listed, hearing: hearing) else { throw .cancelled }
+                try save(try await confirmed(listing, of: source, reusing: stored).listing, of: source)
+                continue
+            }
+            // Each run of photos goes into the index as the listing reads it, and the lanes embed them beside it.
+            let handedOver = Mutex(ListedSummary())
+            let failure = Mutex<IndexError?>(nil)
+            let reach = Mutex(Reach())
+            let expected = tally?.counted(source: index)
+            let chunked = Chunked(start: options.startingWith?().flatMap(ListingStart.init)) { chunk in
+                guard failure.withLock({ $0 == nil }) else { return }
+                let open = ListingReach.Open(after: reach.withLock { $0.advanced(by: chunk) }, expected: expected)
+                do throws(IndexError) {
+                    let settled = try early.settle(chunk.records, source: source.id, reach: open, in: store)
+                    handedOver.withLock {
+                        $0.inserted += settled.inserted
+                        $0.updated += settled.updated
+                    }
+                } catch {
+                    failure.withLock { $0 = $0 ?? error }
+                }
+            }
+            guard let listing = await Self.list(source, reusing: stored, listed: listed, hearing: hearing, chunked: chunked) else { throw .cancelled }
+            if let error = failure.withLock({ $0 }) {
+                if case .cancelled = error { throw .cancelled }
+                throw .index(error)
+            }
+            let (confirmed, readAgain) = try await confirmed(listing, of: source, reusing: stored)
+            // A second read is settled as the runs were, so a photo edited between the two never keeps a vector of its pixels before.
+            if readAgain, case .success(let second) = confirmed, case .all(let photos, _) = second.photos {
+                let settled = try indexed { () throws(IndexError) in try early.settle(photos, source: source.id, reach: nil, in: store) }
+                handedOver.withLock {
+                    $0.inserted += settled.inserted
+                    $0.updated += settled.updated
+                }
+            }
+            try save(confirmed, of: source, handedOver: handedOver.withLock { $0 })
+        }
+        let folders = sources.filter(Self.isFolder)
+        var stored = [[String: StoredDetails]]()
+        for folder in folders { stored.append(try indexed { () throws(IndexError) in try store.storedDetails(source: folder.id) }) }
+        let listings = await withTaskGroup(of: (Int, Result<Listing, SourceError>?).self) { group in
+            for (index, folder) in folders.enumerated() {
+                group.addTask { [stored] in (index, await Self.list(folder, reusing: stored[index])) }
+            }
+            var listings = [Int: Result<Listing, SourceError>]()
+            for await (index, listing) in group { listings[index] = listing ?? nil }
+            return listings
+        }
+        if Task.isCancelled { throw .cancelled }
+        for (index, folder) in folders.enumerated() {
+            if let listing = listings[index] { try save(try await confirmed(listing, of: folder, reusing: stored[index]).listing, of: folder) }
+        }
+        try StepLog.timed("Grouping events") { () throws(IndexingError<Failure>) in
+            try indexed { () throws(IndexError) in try store.rebuildEvents(grouped: saving(.events)) }
+        }
+        if places.isInstalled { _ = try StepLog.timed("Naming places") { () throws(IndexingError<Failure>) in try assignPlaces(saving(.places)) } }
+        return library
+    }
+
+    /// The encoders `preloaded` loads, once they are; `waiting` hears every second the pass still waits.
+    /// A cold load runs for half a minute and never looks at cancellation: a stop leaves it behind.
+    private func encoders(
+        _ preloaded: Task<Result<[any ImageEncoding<Failure>], Failure>?, Never>, waiting: @escaping @Sendable () -> Void,
+    ) async throws(IndexingError<Failure>) -> [any ImageEncoding<Failure>] {
+        // Told again every second while the pass waits, so a watcher sees the wait go on through a cold load.
+        let ticking = Task {
+            while (try? await Task.sleep(for: .seconds(1))) != nil { waiting() }
+        }
+        let loaded = await withTaskCancellationHandler { await preloaded.value } onCancel: { preloaded.cancel() }
+        ticking.cancel()
+        switch loaded {
+        case nil: throw .cancelled
+        case .success(let made)?:
+            if Task.isCancelled { throw .cancelled }
+            return made
+        case .failure(let error)?: throw .failed(error)
+        }
+    }
+
     public func update(sources: [any AssetSource], options: Options = Options()) async throws(IndexingError<Failure>) -> IndexSummary {
         let start = ContinuousClock.now
         let remaining = try indexed { () throws(IndexError) in try store.remaining() }
@@ -241,105 +570,27 @@ import os
         StepLog.pass()
         let encoderCount = max(1, options.encoders)
         let embedding = embedding
-        // A load a stop leaves behind holds only the backend, so the index closes with the pass.
-        let preloaded = try loadsWhileListing(options, remaining: remaining, sources: sources)
-            ? Task { await Self.unlessCancelled { await Self.loadEncoders(embedding, count: encoderCount) } } : nil
-        defer { preloaded?.cancel() }
-        var sync = [String: SyncSummary]()
-        var notAnswering = [String]()
-        if case .stills = options.job {
-            let tally = await ListingTally.counting(sources, into: state, within: options.listingCountLimit)
-            let state = state
-            func saving(_ step: LibraryStep) -> LibrarySaving {
-                LibrarySaving { done, total in state.send(.savingLibrary(step, done: done, total: total)) }
-            }
-            /// False when the index refused a source's changes as not adding up: the caller lists everything instead.
-            @discardableResult
-            func save(_ read: Result<Listing, SourceError>, of source: any AssetSource) throws(IndexingError<Failure>) -> Bool {
-                let listing: Listing
-                switch read {
-                case .success(let read): listing = read
-                case .failure(.notAnswering):
-                    notAnswering.append(source.id)
-                    return true
-                case .failure(let error): throw .source(error)
-                }
-                switch listing.photos {
-                case .all(let photos, let position):
-                    sync[source.id] = try StepLog.timed("Saving the listing") { () throws(IndexingError<Failure>) in
-                        try indexed { () throws(IndexError) in try self.store.sync(photos, source: source.id, position: position, saved: saving(.photos)) }
-                    }
-                    if source.readsDetails { try indexed { () throws(IndexError) in try self.store.markDetailsRead(source: source.id) } }
-                case .changes(let changes):
-                    guard let summary = try indexed({ () throws(IndexError) in try self.store.apply(changes, source: source.id) }) else { return false }
-                    sync[source.id] = summary
-                }
-                try StepLog.timed("Saving albums") { () throws(IndexingError<Failure>) in
-                    try indexed { () throws(IndexError) in
-                        try self.store.syncAlbums(
-                            listing.albums + (listing.people ?? []), source: source.id, keepingPeople: listing.people == nil, saved: saving(.albums))
-                    }
-                }
-                // With the people: a name taken off someone in Photos must not live on in the faces it was on.
-                if let named = listing.named { try indexed { () throws(IndexError) in try self.store.syncNamedFaces(named, source: source.id) } }
-                return true
-            }
-            // Folders last, and all at once: each may wait on macOS asking the person for access.
-            let isFolder = { (source: any AssetSource) in source.id.hasPrefix(AssetSources.folderIDPrefix) }
-            for (index, source) in sources.filter({ !isFolder($0) }).enumerated() {
-                let saved = try indexed { () throws(IndexError) in try store.changePosition(source: source.id) }
-                // The listing's count goes out before its saves, so the status never goes back to the listing.
-                let hearing = Hearing(
-                    photos: { read in
-                        let count = if case .all(let photos, _) = read, !photos.isEmpty { photos.count } else { Int?.none }
-                        tally?.finished(source: index, count: count)
-                    },
-                    step: { state.send(.listingLibrary($0)) })
-                // A source that did not answer listed nothing: its count ahead stands for it.
-                defer { tally?.finished(source: index, count: nil) }
-                if let saved {
-                    let read = await Self.list(source, since: saved, hearing: hearing)
-                    if Task.isCancelled { throw .cancelled }
-                    if let read, try save(read, of: source) { continue }
-                    tally?.again(source: index)
-                }
-                let stored = try indexed { () throws(IndexError) in try store.storedDetails(source: source.id) }
-                let listed: (@Sendable (Int) -> Void)? = if let tally { { tally.listed($0) } } else { nil }
-                guard let listing = await Self.list(source, reusing: stored, listed: listed, hearing: hearing) else { throw .cancelled }
-                try save(try await confirmed(listing, of: source, reusing: stored), of: source)
-            }
-            let folders = sources.filter(isFolder)
-            var stored = [[String: StoredDetails]]()
-            for folder in folders { stored.append(try indexed { () throws(IndexError) in try store.storedDetails(source: folder.id) }) }
-            let listings = await withTaskGroup(of: (Int, Result<Listing, SourceError>?).self) { group in
-                for (index, folder) in folders.enumerated() {
-                    group.addTask { [stored] in (index, await Self.list(folder, reusing: stored[index])) }
-                }
-                var listings = [Int: Result<Listing, SourceError>]()
-                for await (index, listing) in group { listings[index] = listing ?? nil }
-                return listings
-            }
-            if Task.isCancelled { throw .cancelled }
-            for (index, folder) in folders.enumerated() {
-                if let listing = listings[index] { try save(try await confirmed(listing, of: folder, reusing: stored[index]), of: folder) }
-            }
-            try StepLog.timed("Grouping events") { () throws(IndexingError<Failure>) in
-                try indexed { () throws(IndexError) in try store.rebuildEvents(grouped: saving(.events)) }
-            }
-            if places.isInstalled { _ = try StepLog.timed("Naming places") { () throws(IndexingError<Failure>) in try assignPlaces(saving(.places)) } }
+        let gate = StatusGate(state)
+        let load = { Task { await Self.unlessCancelled { await Self.loadEncoders(embedding, count: encoderCount) } } }
+        if let early = try earlyListing(of: sources, options: options) {
+            return try await update(sources: sources, options: options, whileListing: early, loading: load(), gate: gate, since: start)
         }
+        // A load a stop leaves behind holds only the backend, so the index closes with the pass.
+        let preloaded = try loadsWhileListing(options, remaining: remaining, sources: sources) ? load() : nil
+        defer { preloaded?.cancel() }
+        let library = options.job.isStills ? try await syncLibrary(sources, options: options, early: nil, say: gate.library) : Library()
         if options.retryFailures { try indexed { () throws(IndexError) in try store.clearFailures() } }
         // A source that did not answer would hold every load of its photos the same way: they stay pending.
-        let byID = Dictionary(sources.filter { !notAnswering.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let byID = Dictionary(sources.filter { !library.notAnswering.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // Only photos of the sources this pass runs over: no lane here can load another source's photos.
         let sourceIDs = Set(byID.keys)
 
         // The job that asked for the listing says when it is done.
         guard options.embeds else {
             return IndexSummary(
-                sync: sync, embedded: 0, failed: 0, unavailable: 0, fromLocal: 0, fromRemote: 0, encoders: 0,
+                sync: library.sync, embedded: 0, failed: 0, unavailable: 0, fromLocal: 0, fromRemote: 0, encoders: 0,
                 duration: ContinuousClock.now - start, embeddingDuration: .zero,
-                progress: try indexed { () throws(IndexError) in try store.progress() }, notAnswering: notAnswering,
+                progress: try indexed { () throws(IndexError) in try store.progress() }, notAnswering: library.notAnswering,
             )
         }
         // A pass with nothing to embed must not load the model to find that out: the watching service
@@ -356,32 +607,99 @@ import os
             let progress = try indexed { () throws(IndexError) in try store.progress() }
             state.send(.ready(progress))
             return IndexSummary(
-                sync: sync, embedded: 0, failed: 0, unavailable: 0, fromLocal: 0, fromRemote: 0, encoders: 0,
-                duration: ContinuousClock.now - start, embeddingDuration: .zero, progress: progress, notAnswering: notAnswering,
+                sync: library.sync, embedded: 0, failed: 0, unavailable: 0, fromLocal: 0, fromRemote: 0, encoders: 0,
+                duration: ContinuousClock.now - start, embeddingDuration: .zero, progress: progress, notAnswering: library.notAnswering,
             )
         }
 
         if let pause = options.pause, let reason = pause(try indexed { () throws(IndexError) in try store.remaining() }) {
-            return try paused(reason, since: start, sync: sync, notAnswering: notAnswering)
+            return try paused(reason, since: start, sync: library.sync, notAnswering: library.notAnswering)
         }
         state.send(.loadingModel)
-        // Told again every second while the pass waits, so a watcher sees the wait go on through a cold load.
-        let waiting = Task { [state] in
-            while (try? await Task.sleep(for: .seconds(1))) != nil { state.send(.loadingModel) }
+        let state = state
+        let encoders = try await encoders(preloaded ?? load()) { state.send(.loadingModel) }
+        let embedded = try await embed(byID, from: { sourceIDs }, options: options, encoders: encoders, early: nil, gate: gate)
+        return try finished(library, embedded, since: start)
+    }
+
+    /// A pass over a library whose first listing is handed over as it is read: the listing and its saves on one side,
+    /// the lanes and encoders on the other, the lanes starting on the first run of photos. The pass ends when both have.
+    private func update(
+        sources: [any AssetSource], options: Options, whileListing early: EarlyListing,
+        loading preloaded: Task<Result<[any ImageEncoding<Failure>], Failure>?, Never>, gate: StatusGate, since start: ContinuousClock.Instant,
+    ) async throws(IndexingError<Failure>) -> IndexSummary {
+        defer { preloaded.cancel() }
+        if options.retryFailures { try indexed { () throws(IndexError) in try store.clearFailures() } }
+        let byID = Dictionary(sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let library = Mutex(Library())
+        let embedded = Mutex(Embedded())
+        // Until the listing ends, only what it hands over; then every source that answered.
+        let feedable = { @Sendable () -> Set<String> in
+            early.isClosed ? Set(byID.keys).subtracting(library.withLock(\.notAnswering)) : early.sources
         }
-        // A cold load runs for half a minute and never looks at cancellation: a stop leaves it behind.
-        let loaded = if let preloaded {
-            await withTaskCancellationHandler { await preloaded.value } onCancel: { preloaded.cancel() }
-        } else {
-            await Self.unlessCancelled { await Self.loadEncoders(embedding, count: encoderCount) }
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    // Closed however the listing ends, so the lanes never wait for photos that will not come.
+                    defer { early.close() }
+                    let synced = try await self.syncLibrary(sources, options: options, early: early, say: gate.library)
+                    library.withLock { $0 = synced }
+                }
+                group.addTask {
+                    // The model's wait shows only once the library has nothing more to say.
+                    let encoders = try await self.encoders(preloaded) { if early.isClosed { gate.library(.loadingModel) } }
+                    let done = try await self.embed(byID, from: feedable, options: options, encoders: encoders, early: early, gate: gate)
+                    embedded.withLock { $0 = done }
+                }
+                // The first error leaves and cancels the other side.
+                while try await group.next() != nil { }
+            }
+        } catch {
+            throw Self.failure(error)
         }
-        waiting.cancel()
-        let encoders: [any ImageEncoding<Failure>]
-        switch loaded {
-        case nil: throw .cancelled
-        case .success(let made)?: encoders = made
-        case .failure(let error)?: throw .failed(error)
+        if Task.isCancelled { throw .cancelled }
+        return try finished(library.withLock { $0 }, embedded.withLock { $0 }, since: start)
+    }
+
+    /// What a pass's task group threw, as the pass's error.
+    private static func failure(_ error: any Error) -> IndexingError<Failure> {
+        // Whatever a cancelled encoder or request threw on its way out, the pass was cancelled.
+        if Task.isCancelled { return .cancelled }
+        switch error {
+        case let error as IndexingError<Failure>: return error
+        case let error as IndexError: return .index(error)
+        case let error as Failure: return .failed(error)
+        case is CancellationError: return .cancelled
+        default: return .index(.io(error.localizedDescription))
         }
+    }
+
+    /// The pass's last status and its summary.
+    private func finished(_ library: Library, _ embedded: Embedded, since start: ContinuousClock.Instant) throws(IndexingError<Failure>) -> IndexSummary {
+        let progress = try indexed { () throws(IndexError) in try store.progress() }
+        state.send(embedded.paused.map { .paused($0, progress) } ?? .ready(progress))
+        let final = embedded.counters
+        return IndexSummary(
+            sync: library.sync, embedded: final.embedded, failed: final.failed, unavailable: final.unavailable,
+            fromLocal: final.fromLocal, fromRemote: final.fromRemote, encoders: embedded.encoders,
+            duration: ContinuousClock.now - start, embeddingDuration: embedded.duration, progress: progress,
+            notAnswering: library.notAnswering, paused: embedded.paused, timedOut: final.timedOut,
+        )
+    }
+
+    /// The photos a page hands to the lanes while a pass may be asked where to start, or embeds beside its listing:
+    /// short, so the pass turns to the photos asked for, or just listed, within a couple of seconds.
+    private static var shortPage: Int { 256 }
+
+    /// Loads and embeds the pending photos of `sources()`, asked before every page: the photos `options.startingWith`
+    /// names first, then the rest, each newest first. With `early`, beside a listing that is still handing photos
+    /// to the index: the lanes wait for it when they have caught up, and look once more from the top when it ends.
+    private func embed(
+        _ byID: [String: any AssetSource], from sources: @escaping @Sendable () -> Set<String>, options: Options,
+        encoders: [any ImageEncoding<Failure>], early: EarlyListing?, gate: StatusGate,
+    ) async throws(IndexingError<Failure>) -> Embedded {
+        // Nothing is counted or said before the listing has handed over its first photos.
+        if let early { _ = await early.arrival(after: 0) }
         if Task.isCancelled { throw .cancelled }
         let base = try indexed { () throws(IndexError) in try store.progress() }
         let counters = Mutex(Counters())
@@ -396,7 +714,8 @@ import os
             return true
         }
         let embedStart = ContinuousClock.now
-        state.send(.embedding(base, photosPerSecond: 0))
+        // A library whose first listing named no photo has nothing to say here.
+        if early == nil || base.total > 0 { gate.embedding(.embedding(base, photosPerSecond: 0)) }
         defer { for source in byID.values { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() } }
 
         let records = AsyncChannel<(rowID: Int64, record: PhotoRecord)>()
@@ -405,21 +724,21 @@ import os
         let units = AsyncChannel<Unit>()
         let batches = AsyncChannel<[Unit]>()
         let job = options.job
+        let scheduled = early?.scheduled ?? Scheduled()
 
         @Sendable func load(_ item: (rowID: Int64, record: PhotoRecord), _ source: (any AssetSource)?, _ lane: FetchLane) async throws(LoadTimedOut) -> Unit? {
             switch job {
             case .stills:
                 guard let image = try await source?.indexingImage(for: item.record, side: side, lane: lane) else { return nil }
-                return Unit(rowID: item.rowID, frames: [(nil, image)])
+                return Unit(rowID: item.rowID, signature: item.record.contentSignature, frames: [(nil, image)])
             case .videoFrames:
                 let frames = try await source?.videoFrames(for: item.record, side: side, lane: lane) ?? []
-                return frames.isEmpty ? nil : Unit(rowID: item.rowID, frames: frames.map { ($0.time.seconds, $0.image) })
+                return frames.isEmpty ? nil : Unit(rowID: item.rowID, signature: item.record.contentSignature, frames: frames.map { ($0.time.seconds, $0.image) })
             }
         }
         let side = embedding.imageSide
         let batchSize = encoders[0].batchSize
         let store = store
-        let state = state
 
         // A photo no lane can load (Photos lists some videos at 0x0, a folder holds a corrupt file) is
         // stored as a failure, so the index can finish; `--retry-failures` tries again. A cancelled
@@ -436,13 +755,15 @@ import os
             }
         }
 
-        func report() {
+        @Sendable func report() {
             let current = counters.withLock { $0 }
             var progress = base
             progress.embedded += current.embedded
             progress.failed += current.failed
+            // Beside a listing the library's count may still move: the index has it.
+            if early != nil, let now = try? store.progress() { progress = now }
             let seconds = (ContinuousClock.now - embedStart).seconds
-            state.send(.embedding(progress, photosPerSecond: seconds > 0 ? Double(current.embedded) / seconds : 0))
+            gate.embedding(.embedding(progress, photosPerSecond: seconds > 0 ? Double(current.embedded) / seconds : 0))
         }
 
         do {
@@ -453,21 +774,58 @@ import os
                     try await withThrowingTaskGroup(of: Void.self) { lanes in
                         lanes.addTask {
                             defer { records.finish() }
-                            var cursor: PendingCursor?
+                            typealias Page = [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]
+                            // Two places in the newest-first order: among the photos to start with, and among all of them.
+                            var first: PendingCursor?, rest: PendingCursor?
+                            var start: PhotoQuery?
+                            /// The arrival at which the photos to start with ran out: no more of them until the listing hands over more.
+                            var firstEnded: Int?
+                            var seen = 0
+                            var lookedAgain = early == nil
                             feed: while !Task.isCancelled {
                                 let room = options.limit.map { $0 - counters.withLock(\.scheduled) } ?? Self.page
                                 guard room > 0 else { break }
-                                let page: [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]
-                                switch job {
-                                case .stills: page = try store.pendingEmbeddings(from: sourceIDs, after: cursor, limit: min(Self.page, room))
-                                case .videoFrames(let query): page = try store.pendingFrames(query, from: sourceIDs, after: cursor, limit: min(Self.page, room))
+                                let asked = job.isStills ? options.startingWith?() : nil
+                                if asked != start { (start, first, firstEnded) = (asked, nil, nil) }
+                                let limit = min(early != nil || start != nil ? Self.shortPage : Self.page, room)
+                                let sourceIDs = sources()
+                                // Read before the page: photos that arrive while it is read are looked for next time.
+                                let arrival = early?.generation ?? 0
+                                var page: Page?
+                                if let start, firstEnded != arrival {
+                                    let rows = try store.pendingEmbeddings(matching: start, from: sourceIDs, after: first, limit: limit)
+                                    if let last = rows.last {
+                                        (first, firstEnded) = (last.cursor, nil)
+                                        page = rows.filter { start.containsRegion($0.record) }
+                                    } else {
+                                        firstEnded = arrival
+                                    }
                                 }
-                                guard let last = page.last else { break }
-                                cursor = last.cursor
-                                let wanted: [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] = switch job {
-                                case .stills: page
-                                case .videoFrames(let query): page.filter { query.containsRegion($0.record) }
+                                if page == nil {
+                                    let rows: Page = switch job {
+                                    case .stills: try store.pendingEmbeddings(from: sourceIDs, after: rest, limit: limit)
+                                    case .videoFrames(let query): try store.pendingFrames(query, from: sourceIDs, after: rest, limit: limit)
+                                    }
+                                    if let last = rows.last {
+                                        rest = last.cursor
+                                        page = switch job {
+                                        case .stills: rows
+                                        case .videoFrames(let query): rows.filter { query.containsRegion($0.record) }
+                                        }
+                                    }
                                 }
+                                guard let page else {
+                                    // Nothing is pending at either place. Beside a listing, more may come.
+                                    guard let early, !lookedAgain else { break }
+                                    if let next = await early.arrival(after: seen) {
+                                        seen = next
+                                    } else {
+                                        // The listing has ended: once more from the top, for what was saved out of order.
+                                        (lookedAgain, first, rest, firstEnded) = (true, nil, nil, nil)
+                                    }
+                                    continue
+                                }
+                                let wanted = scheduled.rows.withLock { rows in page.filter { rows.insert($0.rowID).inserted } }
                                 var idsBySource = [String: [String]]()
                                 for item in wanted { idsBySource[item.record.source, default: []].append(item.record.id) }
                                 for (sourceID, ids) in idsBySource {
@@ -553,8 +911,9 @@ import os
                         while try await lanes.next() != nil { }
                     }
                 }
-                // Collector: whole units in arrival order, up to one model batch of images; a short batch
-                // goes out when the lanes are done. A unit is never split, so a video commits at once.
+                // Collector: whole units in arrival order, up to one model batch of images; a full batch goes out at
+                // once, since the lanes may be waiting for a listing, and a short one when they are done. A unit is
+                // never split, so a video commits at once.
                 group.addTask {
                     var batch = [Unit]()
                     var count = 0
@@ -566,6 +925,11 @@ import os
                         }
                         batch.append(unit)
                         count += unit.frames.count
+                        if count >= batchSize {
+                            await batches.send(batch)
+                            batch.removeAll(keepingCapacity: true)
+                            count = 0
+                        }
                     }
                     if !batch.isEmpty { await batches.send(batch) }
                     batches.finish()
@@ -576,7 +940,7 @@ import os
                         var lastReport = ContinuousClock.now
                         for await batch in batches {
                             let vectors = try await encoder.embed(batch.flatMap { $0.frames.map(\.image) })
-                            var saved = [(rowID: Int64, vector: [Float])](), failures = [(rowID: Int64, reason: String)]()
+                            var saved = [(rowID: Int64, vector: [Float], signature: String)](), failures = [(rowID: Int64, reason: String)]()
                             var frames = [(rowID: Int64, frames: [(time: Double, vector: [Float])])]()
                             var offset = 0
                             for unit in batch {
@@ -584,7 +948,7 @@ import os
                                 offset += unit.frames.count
                                 switch job {
                                 case .stills:
-                                    if let vector = unitVectors.first ?? nil { saved.append((unit.rowID, vector)) }
+                                    if let vector = unitVectors.first ?? nil { saved.append((unit.rowID, vector, unit.signature)) }
                                     else { failures.append((unit.rowID, "embedding failed")) }
                                 case .videoFrames:
                                     frames.append((unit.rowID, zip(unit.frames, unitVectors).compactMap { frame, vector in
@@ -594,12 +958,18 @@ import os
                             }
                             // An encoder that finishes after the pass was stopped writes nothing.
                             try Task.checkCancellation()
+                            var kept = saved.count
                             switch job {
-                            case .stills: try store.saveEmbeddings(saved, failures: failures)
+                            case .stills:
+                                if let early {
+                                    kept = try early.save(saved, failures: failures, in: store)
+                                } else {
+                                    try store.saveEmbeddings(saved.map { ($0.rowID, $0.vector) }, failures: failures)
+                                }
                             case .videoFrames: try store.saveFrames(frames)
                             }
                             counters.withLock {
-                                $0.embedded += saved.count + frames.count
+                                $0.embedded += kept + frames.count
                                 $0.failed += failures.count
                             }
                             options.heard?()
@@ -615,27 +985,12 @@ import os
                 while try await group.next() != nil { }
             }
         } catch {
-            // Whatever a cancelled encoder or request threw on its way out, the pass was cancelled.
-            if Task.isCancelled { throw .cancelled }
-            switch error {
-            case let error as IndexError: throw .index(error)
-            case let error as Failure: throw .failed(error)
-            case is CancellationError: throw .cancelled
-            default: throw .index(.io(error.localizedDescription))
-            }
+            throw Self.failure(error)
         }
         if Task.isCancelled { throw .cancelled }
-
-        let progress = try indexed { () throws(IndexError) in try store.progress() }
-        let pause = pausedFor.withLock { $0 }
-        state.send(pause.map { .paused($0, progress) } ?? .ready(progress))
-        let final = counters.withLock { $0 }
-        return IndexSummary(
-            sync: sync, embedded: final.embedded, failed: final.failed, unavailable: final.unavailable,
-            fromLocal: final.fromLocal, fromRemote: final.fromRemote, encoders: encoders.count,
-            duration: ContinuousClock.now - start, embeddingDuration: ContinuousClock.now - embedStart, progress: progress,
-            notAnswering: notAnswering, paused: pause, timedOut: final.timedOut,
-        )
+        return Embedded(
+            counters: counters.withLock { $0 }, encoders: encoders.count, duration: ContinuousClock.now - embedStart,
+            paused: pausedFor.withLock { $0 })
     }
 
     /// A pass the power setting stopped before it embedded anything.
@@ -648,6 +1003,15 @@ import os
             sync: sync, embedded: 0, failed: 0, unavailable: 0, fromLocal: 0, fromRemote: 0, encoders: 0,
             duration: ContinuousClock.now - start, embeddingDuration: .zero, progress: progress, notAnswering: notAnswering, paused: reason,
         )
+    }
+}
+
+extension ListingStart {
+    /// What of `query` a source can find without reading every photo; nil when that narrows nothing.
+    init?(_ query: PhotoQuery) {
+        self.init(
+            from: query.from, to: query.to, favoritesOnly: query.favoritesOnly, kinds: query.kinds, excludesScreenshots: query.excludeScreenshots)
+        if isEmpty { return nil }
     }
 }
 

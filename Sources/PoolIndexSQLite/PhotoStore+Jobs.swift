@@ -646,9 +646,10 @@ extension PhotoStore {
         }
     }
 
+    /// While a first listing is under way, `total` is the count its source gave ahead, so it does not grow as photos arrive.
     public func progress() throws(IndexError) -> IndexProgress {
         return try read { db in
-            let total = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo") ?? 0
+            let total = (try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo") ?? 0) + (try Self.unlisted(db))
             let embedded = try Int.fetchOne(
                 db, sql: "SELECT COUNT(*) FROM embedding WHERE signature = ?", arguments: [signature]) ?? 0
             let failed = try Int.fetchOne(
