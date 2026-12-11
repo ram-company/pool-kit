@@ -3,31 +3,31 @@ import Foundation
 import Testing
 
 struct PhotoFitTests {
-    private let draft = PhotoFit(entries: [
+    private let fits = PhotoFit(entries: [
         .init(id: "boots", fit: 0.82), .init(id: "golf", fit: 0.1), .init(id: "tent", fit: 0.82), .init(id: "wine", fit: 0.5),
         .init(id: "boots", fit: 0.1), .init(id: "odd", fit: .nan), .init(id: "sure", fit: 7),
     ])
 
     @Test func itemsComeBackBestFirstOnceEachAndWithinZeroToOne() {
-        #expect(draft.entries.map(\.id) == ["sure", "boots", "tent", "wine", "odd", "golf"])
-        #expect(draft.entries.map(\.fit) == [1, 0.82, 0.82, 0.5, 0.5, 0.1])
-        #expect(draft.entries.map(\.level) == [.likely, .likely, .likely, .unsure, .unsure, .unlikely])
-        #expect(draft.likely == ["sure", "boots", "tent"])
+        #expect(fits.entries.map(\.id) == ["sure", "boots", "tent", "wine", "odd", "golf"])
+        #expect(fits.entries.map(\.fit) == [1, 0.82, 0.82, 0.5, 0.5, 0.1])
+        #expect(fits.entries.map(\.level) == [.likely, .likely, .likely, .unsure, .unsure, .unlikely])
+        #expect(fits.likely == ["sure", "boots", "tent"])
     }
 
-    @Test func aDraftThatCouldSayNothingKeepsTheOrderGivenAndIsUnsure() {
-        let draft = PhotoFit(entries: [.init(id: "b", fit: 0.9), .init(id: "a", fit: 0.1)], unknown: .tooFewPhotos)
-        #expect(draft.entries.map(\.id) == ["b", "a"])
-        #expect(draft.entries.allSatisfy { $0.level == .unsure })
-        #expect(draft.likely.isEmpty)
-        #expect(draft.coverage == 1)
+    @Test func fitsThatCouldSayNothingKeepTheOrderGivenAndAreUnsure() {
+        let fits = PhotoFit(entries: [.init(id: "b", fit: 0.9), .init(id: "a", fit: 0.1)], unknown: .tooFewPhotos)
+        #expect(fits.entries.map(\.id) == ["b", "a"])
+        #expect(fits.entries.allSatisfy { $0.level == .unsure })
+        #expect(fits.likely.isEmpty)
+        #expect(fits.coverage == 1)
         #expect(PhotoFit(entries: [], unknown: .stillIndexing, coverage: 0.3).coverage == 0.3)
         #expect(PhotoFit(entries: [], coverage: -2).coverage == 0)
     }
 
     @Test func onlyWhatThePersonApprovesCanBeSentAndItIsRounded() throws {
-        #expect(!((draft as Any) is any Encodable))
-        var review = FitReview(draft)
+        #expect(!((fits as Any) is any Encodable))
+        var review = FitReview(fits)
         let left = review.setShared(false, for: "wine")
         let missing = review.setShared(false, for: "nothing")
         #expect(left && !missing)

@@ -66,8 +66,8 @@ import Testing
         return PhotoIndex(config: config)
     }
 
-    private func dog(_ draft: PhotoProfile) -> Double? {
-        if case .probability(let value) = draft.entries.first(where: { $0.trait == .dog })?.value { value } else { nil }
+    private func dog(_ profile: PhotoProfile) -> Double? {
+        if case .probability(let value) = profile.entries.first(where: { $0.trait == .dog })?.value { value } else { nil }
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aProfileIsReadFromTheIndexAndOnlyTheApprovedOneCanBeSent() async throws {
@@ -76,13 +76,13 @@ import Testing
         let photos = index(source)
         try await photos.index()
 
-        let draft = try await photos.profile([.dog, .houseplants], now: now, calendar: calendar)
-        #expect(try #require(dog(draft)) > 0.95)
-        #expect(draft.entries[0].examples.allSatisfy { $0.hasPrefix("red-") })
-        #expect(draft.entries[0].examples.count == 6)
-        #expect(draft.entries[1].value == .unknown(.noEvidence))
+        let profile = try await photos.profile([.dog, .houseplants], now: now, calendar: calendar)
+        #expect(try #require(dog(profile)) > 0.95)
+        #expect(profile.entries[0].examples.allSatisfy { $0.hasPrefix("red-") })
+        #expect(profile.entries[0].examples.count == 6)
+        #expect(profile.entries[1].value == .unknown(.noEvidence))
 
-        var review = ProfileReview(draft)
+        var review = ProfileReview(profile)
         review.setShared(false, for: .houseplants)
         let sent = String(decoding: try JSONEncoder().encode(review.approved()), as: UTF8.self)
         #expect(sent.contains(#""pets.dog":{"#))
@@ -94,7 +94,7 @@ import Testing
         await #expect(throws: PhotoIndexError.self) { try await photos.profile([.dog], now: now, calendar: calendar) }
     }
 
-    @Test @available(macOS 26, iOS 26, visionOS 26, *) func screenshotsAndOneBusyDayDoNotMakeAnAnswer() async throws {
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func screenshotsDoNotCount() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let screens = index(try library(redsAreScreenshots: true))
         try await screens.index()
@@ -126,12 +126,12 @@ import Testing
         let photos = index(source)
         try await photos.index()
 
-        let draft = try await photos.fit(of: [FitItem(id: "b", text: "blue"), FitItem(id: "r", text: "red"), FitItem(id: "g", text: "green")], now: now, calendar: calendar)
-        #expect(draft.unknown == nil)
-        #expect(draft.entries.map(\.id) == ["r", "g", "b"])
-        #expect(draft.entries.map(\.level) == [.likely, .likely, .unlikely])
-        #expect(draft.likely == ["r", "g"])
-        #expect(FitReview(draft).approved().items.map(\.fit) == [0.95, 0.95, 0.05])
+        let profile = try await photos.fit(of: [FitItem(id: "b", text: "blue"), FitItem(id: "r", text: "red"), FitItem(id: "g", text: "green")], now: now, calendar: calendar)
+        #expect(profile.unknown == nil)
+        #expect(profile.entries.map(\.id) == ["r", "g", "b"])
+        #expect(profile.entries.map(\.level) == [.likely, .likely, .unlikely])
+        #expect(profile.likely == ["r", "g"])
+        #expect(FitReview(profile).approved().items.map(\.fit) == [0.95, 0.95, 0.05])
 
         source.share(.only(Set((0..<200).map { "green-\($0)" })))
         #expect(try await photos.fit(of: [FitItem(id: "r", text: "red")], now: now, calendar: calendar).likely.isEmpty)
@@ -167,5 +167,15 @@ import Testing
 
         try await index(source).index()
         #expect(try await nothing.profile([.dog], now: now, calendar: calendar).entries[0].coverage == 1)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func anEmptyLibraryIsTooFewPhotosNotStillIndexing() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let photos = index(SharingSource(records: [], images: [:]))
+        try await photos.index()
+        let profile = try await photos.profile([.dog, .houseplants], now: now, calendar: calendar)
+        #expect(profile.entries.map(\.value) == [.unknown(.tooFewPhotos), .unknown(.tooFewPhotos)])
+        #expect(profile.entries.map(\.coverage) == [1, 1])
+        #expect(try await photos.fit(of: [FitItem(id: "r", text: "red")], now: now, calendar: calendar).unknown == .tooFewPhotos)
     }
 }

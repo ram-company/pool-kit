@@ -26,7 +26,7 @@ struct ProfileReviewTests {
         try JSONDecoder().decode(SharedProfile.self, from: Data(#"{"catalog":"2026.1","approvedByPerson":\#(approved),"facts":{},"inferred":{\#(answers)}}"#.utf8))
     }
 
-    @Test func anApprovedProfileRoundsWhatWasInferred() throws {
+    @Test func anApprovedProfileRoundsWhatThePhotosSaid() throws {
         let shared = ProfileReview(profile).approved()
         #expect(shared.catalogVersion == "2026.1")
         #expect(shared.values["pets.dog"]?.value == .probability(0.9))
@@ -63,7 +63,7 @@ struct ProfileReviewTests {
         #expect(review.approved().values["pets.dog"] != nil)
     }
 
-    @Test func whatThePersonStatesReplacesWhatWasInferred() throws {
+    @Test func whatThePersonStatesReplacesWhatThePhotosSaid() throws {
         var review = ProfileReview(profile)
         review.state(.yesNo(false), for: .dog)
         review.state(.option("beach"), for: .travelStyle)
@@ -99,7 +99,7 @@ struct ProfileReviewTests {
         #expect(!shared)
     }
 
-    @Test func anInferredAnswerIsSharedOnlyInTheShapeItsTraitHolds() {
+    @Test func aValueFromPhotosIsSharedOnlyInTheShapeItsTraitHolds() {
         #expect(shared(.dog, .probability(.nan)) == .unknown(.noEvidence))
         #expect(shared(.dog, .probability(.infinity)) == .probability(0.05))
         #expect(shared(.dog, .probability(-3)) == .probability(0.05))
@@ -176,6 +176,10 @@ struct ProfileReviewTests {
         #expect(text.contains(#""pets.cat":{"likelihood":"veryUnlikely","probability":0.1}"#))
         #expect(try JSONDecoder().decode(SharedProfile.self, from: Data(text.utf8)) == shared)
         #expect(throws: DecodingError.self) { try decoded(#""pets.dog":{"probability":0.5,"coverage":1.5}"#) }
+        #expect(throws: DecodingError.self) { try decoded(#""travel.abroad":{"probability":0.5}"#) }
+        let json = { (facts: String, inferred: String) in Data(#"{"catalog":"2026.1","approvedByPerson":true,"facts":{\#(facts)},"inferred":{\#(inferred)}}"#.utf8) }
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(SharedProfile.self, from: json(#""pets.dog":{"probability":0.5}"#, "")) }
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(SharedProfile.self, from: json(#""x.y":{"level":"a"}"#, #""x.y":{"level":"a"}"#)) }
 
         var review = ProfileReview(PhotoProfile(entries: [.init(trait: .dog, value: .unknown(.stillIndexing), coverage: 0.1)]))
         review.state(.yesNo(true), for: .dog)
@@ -190,6 +194,8 @@ struct ProfileReviewTests {
             .init(trait: .cuisines, value: .selection([:])), .init(trait: .timeInNature, value: .level("often")),
             .init(trait: .liveMusic, value: .unknown(.stillIndexing)), .init(trait: .hiking, value: .unknown(.noEvidence)),
         ]).entries.map(\.label)
+        #expect(ProfileValue.choice(["beach": 0.3, "none": 0.7]).label(for: .travelStyle) == "None of these")
+        #expect(ProfileValue.choice(["beach": 0.5, "none": 0.3, "city": 0.2]).label(for: .travelStyle) == "Beach, City")
         #expect(labels == ["Very likely", "Unsure", "Mountains and lakes, Beach", "Cycling, Climbing", "None stands out", "Often", "Still indexing", "Photos do not say"])
     }
 }

@@ -15,21 +15,21 @@ public struct ProfileReview: Sendable, Hashable {
         /// The trait.
         public let trait: ProfileTrait
         /// What the photos said.
-        public let inferred: ProfileValue
+        public let fromPhotos: ProfileValue
         /// How much of the trait's time window was indexed when the profile was read, 0 to 1.
         public let coverage: Double
         /// What the person said instead, when they corrected it.
         public fileprivate(set) var stated: ProfileStatement?
         /// Whether the trait goes into the shared profile. The person turns it off to keep it to themselves.
         public fileprivate(set) var isShared = true
-        /// Ids of the person's photos behind the inferred value, for thumbnails.
+        /// Ids of the person's photos behind the value from their photos, for thumbnails.
         public let examples: [String]
 
         /// The trait's id.
         public var id: String { trait.id }
 
-        /// The value as it would be shared: the person's when they stated one, else the inferred one.
-        public var value: ProfileValue { stated?.value(for: trait) ?? inferred }
+        /// The value as it would be shared: the person's when they stated one, else the one from their photos.
+        public var value: ProfileValue { stated?.value(for: trait) ?? fromPhotos }
         /// That value in a few English words for a card.
         public var label: String { value.label(for: trait) }
     }
@@ -37,7 +37,7 @@ public struct ProfileReview: Sendable, Hashable {
     /// A review of everything in `profile`, each trait shared and none corrected.
     public init(_ profile: PhotoProfile) {
         catalogVersion = profile.catalogVersion
-        items = profile.entries.map { Item(trait: $0.trait, inferred: $0.value, coverage: $0.coverage, examples: $0.examples) }
+        items = profile.entries.map { Item(trait: $0.trait, fromPhotos: $0.value, coverage: $0.coverage, examples: $0.examples) }
     }
 
     /// Leaves `trait` out of the shared profile, or puts it back. False when the review has no such trait.
@@ -45,7 +45,7 @@ public struct ProfileReview: Sendable, Hashable {
         update(trait) { $0.isShared = isShared }
     }
 
-    /// Records what the person says about `trait` in place of the inferred value; nil takes their word back.
+    /// Records what the person says about `trait` in place of the value from their photos; nil takes their word back.
     /// False, with nothing changed, when the review has no such trait or the statement does not fit it (an option
     /// it does not have, a yes for a choice).
     @discardableResult public mutating func state(_ statement: ProfileStatement?, for trait: ProfileTrait) -> Bool {

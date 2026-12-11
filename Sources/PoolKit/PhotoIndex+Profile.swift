@@ -20,9 +20,10 @@ extension PhotoIndex {
     ///
     /// It does not wait for indexing: a pass indexes newest first, so the profile is read from the most recent
     /// stretch the index holds, and each entry's `coverage` says how much of its own time window that is. Read it
-    /// again as indexing goes on. A value is `unknown` with its reason when the photos cannot say:
-    /// `stillIndexing` under 30 days with photos while the window is not covered, `tooFewPhotos` once it is,
-    /// `needsLocation`, `noEvidence`.
+    /// again as indexing goes on. A value that says something shows comes as soon as it does. One that rests on
+    /// something not showing (a "no", too few days, no country, a pet called new) is `unknown(.stillIndexing)`
+    /// until nine tenths of its window is indexed; after that the reasons are `tooFewPhotos` under 30 days with
+    /// photos, `needsLocation` and `noEvidence`.
     ///
     /// As for a search, photos the person no longer shares leave the index first, and while the library cannot
     /// say what it shares this throws that source error. A config without profile scorers for its search model
@@ -61,7 +62,7 @@ extension PhotoIndex {
 
     /// Reads the person's own dated photos and Live Photos of the last three years once, each with how many days
     /// ago it was taken and its stored vector, into a tally, and says how much of those years the index covers;
-    /// nil while the index holds no vector, before `make` is asked for the empty tally. `add` says whether it
+    /// nil until a pass has stored its first vector or ended on an empty library, before `make` is asked for the empty tally. `add` says whether it
     /// counted the photo. Photos the person no longer shares leave the index first, and none that leaves during
     /// the read is counted.
     func ownPhotos<Tally>(
@@ -74,6 +75,7 @@ extension PhotoIndex {
         query.kinds = [.photo, .live]
         query.excludeScreenshots = true
         let today = calendar.startOfDay(for: now)
+        query.from = calendar.date(byAdding: .day, value: -ProfileEvidence.window * 7, to: today)
         let daysAgo = { (photo: PhotoRecord) -> Int? in
             guard let taken = photo.creationDate, let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: taken), to: today).day,
                   ProfileEvidence.reads(daysAgo: days) else { return nil }
@@ -84,7 +86,9 @@ extension PhotoIndex {
         // Twice at most: a photo that left the selection while the index was read may have counted.
         for _ in 0..<2 {
             if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
-            guard try index.progress().embedded > 0 else { return nil }
+            let progress = try index.progress()
+            // An index with no rows has not been listed yet, unless a pass of this process ended on it: an empty library.
+            if progress.total == 0, case .ready = status { } else if progress.embedded == 0 { return nil }
             var coverage = try listed(query, in: index, daysAgo: daysAgo)
             let start: Tally
             if let empty { start = empty } else { start = try await make() }

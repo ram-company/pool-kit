@@ -15,7 +15,7 @@ struct ProfileCatalogTests {
         }
     }
 
-    @Test func everyKindOfAnswerHasATrait() {
+    @Test func everyKindOfValueHasATrait() {
         #expect(catalog.traits.contains { $0.kind == .yesNo })
         #expect(catalog.traits.contains { if case .oneOf = $0.kind { true } else { false } })
         #expect(catalog.traits.contains { if case .anyOf = $0.kind { true } else { false } })

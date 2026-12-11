@@ -39,15 +39,24 @@ enum ProfileRecipe {
 
 extension ProfileEvidence {
     /// What the evidence says about each of `traits`, in their order, each with how much of its own window
-    /// `coverage` says is indexed. Too few days, or too few with a country, is `stillIndexing` while that window is not covered.
+    /// `coverage` says is indexed. A value that says something shows is given as soon as it does. One that rests on
+    /// something not showing (a "no", no evidence, too few days, no country, a pet called new) is `stillIndexing`
+    /// until the window is covered: reading further back can only add to what shows.
     public func entries(for traits: [ProfileTrait], coverage: IndexCoverage) -> [PhotoProfile.Entry] {
         traits.map { trait in
-            let share = coverage.share(within: ProfileRecipe.window(of: trait))
+            let window = ProfileRecipe.window(of: trait)
             var (value, examples) = value(of: trait)
-            if share < 1, value == .unknown(.tooFewPhotos) || value == .unknown(.needsLocation) { value = .unknown(.stillIndexing) }
-            // One country so far says nothing about the years not read yet; a second country already does.
-            if share < 1, trait == .travelsAbroad, case .probability(let abroad) = value, abroad < 0.5 { value = .unknown(.stillIndexing) }
-            return PhotoProfile.Entry(trait: trait, value: value, coverage: share, examples: examples)
+            if !coverage.covers(window), Self.restsOnAbsence(value, of: trait) { (value, examples) = (.unknown(.stillIndexing), []) }
+            return PhotoProfile.Entry(trait: trait, value: value, coverage: coverage.share(within: window), examples: examples)
+        }
+    }
+
+    private static func restsOnAbsence(_ value: ProfileValue, of trait: ProfileTrait) -> Bool {
+        switch value {
+        case .unknown(let reason): reason != .stillIndexing
+        case .probability(let probability): trait == .newPet || probability < 0.5
+        case .selection(let selection): selection.isEmpty
+        case .choice, .level: false
         }
     }
 
