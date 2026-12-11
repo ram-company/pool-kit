@@ -6,8 +6,8 @@ internal import PoolProfile
 /// on public images. A signal is one thing a photo may show (`pets.dog`, `travel.style.beach`); each has the bar a
 /// photo's score must reach to count, and how often it shows in the libraries of people it holds for and of
 /// everyone else.
-public struct ProfileHead: Sendable {
-    /// What its answers were made with: it changes whenever its weights, bars or rates change.
+@_spi(PoolCLI) public struct ProfileHead: Sendable {
+    /// Names the head in logs: it changes whenever its weights, bars or rates change.
     public let revision: String
     /// The id of the search model whose vectors it scores.
     public let model: String
@@ -52,9 +52,18 @@ public struct ProfileHead: Sendable {
         guard file.catalog == ProfileCatalog.current.version else {
             throw .unreadable("The profile head answers catalog \(file.catalog), not \(ProfileCatalog.current.version).")
         }
-        let values = file.weights.withUnsafeBytes { raw in raw.bindMemory(to: Float16.self).map(Float.init) }
-        guard file.dimension > 0, values.count == file.signals.count * (file.dimension + 1) else {
+        guard file.dimension > 0, file.weights.count == file.signals.count * (file.dimension + 1) * MemoryLayout<Float16>.size else {
             throw .unreadable("The profile head's weights do not match its signals.")
+        }
+        let values = file.weights.withUnsafeBytes { raw in
+            (0..<raw.count / 2).map { Float(raw.loadUnaligned(fromByteOffset: $0 * 2, as: Float16.self)) }
+        }
+        let sound = file.signals.allSatisfy { signal in
+            signal.bar.isFinite && signal.photos >= 1 && signal.prior > 0 && signal.prior < 1
+                && [signal.holder, signal.other].allSatisfy { $0.a > 0 && $0.b > 0 && $0.a.isFinite && $0.b.isFinite }
+        }
+        guard sound, values.allSatisfy(\.isFinite), Set(file.signals.map(\.name)).count == file.signals.count else {
+            throw .unreadable("The profile head's signals are not in a shape it can answer from.")
         }
         let missing = Set(ProfileRecipe.signals(of: ProfileCatalog.current)).subtracting(file.signals.map(\.name))
         guard missing.isEmpty else { throw .unreadable("The profile head has no scorer for \(missing.sorted().joined(separator: ", ")).") }
@@ -84,7 +93,7 @@ public struct ProfileHead: Sendable {
 }
 
 /// Why a profile head could not be read.
-public enum ProfileHeadError: Error, Sendable, Hashable {
+@_spi(PoolCLI) public enum ProfileHeadError: Error, Sendable, Hashable {
     /// Its file is missing, in a shape this build does not read, or made for another catalog.
     case unreadable(String)
 }

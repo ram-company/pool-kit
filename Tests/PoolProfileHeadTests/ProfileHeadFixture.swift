@@ -1,6 +1,6 @@
 import Foundation
 import PoolProfile
-@testable import PoolProfileHead
+@_spi(PoolCLI) @testable import PoolProfileHead
 
 /// A head over one dimension per signal: a photo whose vector is 1 in a signal's dimension shows that signal and
 /// no other. Holders show a signal in about a third of their weeks, everyone else in about one in a hundred.

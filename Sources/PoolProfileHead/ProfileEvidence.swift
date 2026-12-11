@@ -1,6 +1,6 @@
 /// What a person's own photos show, gathered in one pass over their stored vectors: for each day, which signals
 /// its photos show and which country they were taken in. Days are the unit, so a burst or an afternoon counts once.
-public struct ProfileEvidence: Sendable {
+@_spi(PoolCLI) public struct ProfileEvidence: Sendable {
     /// The furthest back a trait reads.
     public static let window = 156
 
@@ -20,6 +20,11 @@ public struct ProfileEvidence: Sendable {
         /// The best photo's score over the bar, and its id.
         var margin: Float
         var id: String
+
+        mutating func count(id: String, margin: Float) {
+            photos += 1
+            if margin > self.margin { (self.margin, self.id) = (margin, id) }
+        }
     }
 
     public init(head: ProfileHead) {
@@ -36,23 +41,14 @@ public struct ProfileEvidence: Sendable {
     /// in when it has a place, and its stored vector. A vector of another model's size counts for the day only.
     public mutating func add(id: String, daysAgo: Int, country: String?, vector: UnsafeBufferPointer<Float16>) {
         guard Self.reads(daysAgo: daysAgo) else { return }
-        var day = days[daysAgo] ?? Day()
-        if let country { day.countries.insert(country) }
-        if head.score(vector, into: &margins) {
-            for (signal, margin) in margins.enumerated() where margin >= 0 {
-                if var hit = day.hits[signal] {
-                    hit.photos += 1
-                    if margin > hit.margin { (hit.margin, hit.id) = (margin, id) }
-                    day.hits[signal] = hit
-                } else {
-                    day.hits[signal] = Hit(photos: 1, margin: margin, id: id)
-                }
-            }
+        if let country { days[daysAgo, default: Day()].countries.insert(country) } else if days[daysAgo] == nil { days[daysAgo] = Day() }
+        guard head.score(vector, into: &margins) else { return }
+        for (signal, margin) in margins.enumerated() where margin >= 0 {
+            days[daysAgo]!.hits[signal, default: Hit(photos: 0, margin: -.infinity, id: id)].count(id: id, margin: margin)
         }
-        days[daysAgo] = day
     }
 
-    /// The days with photos within `weeks`, oldest week first, as (week, days ago).
+    /// The days with photos within `weeks`, as days ago, in no order.
     func activeDays(within weeks: Range<Int>) -> [Int] {
         days.keys.filter { weeks.contains($0 / 7) }
     }
