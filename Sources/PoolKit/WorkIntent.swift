@@ -17,7 +17,7 @@ public struct UnfinishedWork: Sendable, Hashable, Codable {
     public var kind: Kind
     /// The photos the job covers; nil for a pass, which covers the library.
     public var scope: PhotoQuery?
-    /// How many of `scope`'s newest photos the job reads, as the call asked; nil for all of them.
+    /// How many of `scope`'s newest photos the job reads, as the call asked, counted again when it goes on; nil for all of them.
     public var newest: Int?
     public var started: Date
 

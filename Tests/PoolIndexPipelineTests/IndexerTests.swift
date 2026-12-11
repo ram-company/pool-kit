@@ -400,11 +400,22 @@ struct IndexerTests {
         let oldest = try #require(try Job.oldest(ofNewest: 3, in: PhotoQuery(), store))
         let all = try store.stillsNewestFirst(PhotoQuery(), after: nil, limit: 10)
         let cut = Job.through(oldest, all)
-        #expect(cut.rows.map(\.record.id) == ["new", "old", all[2].record.id] && cut.last == nil)
-        #expect(Job.through(oldest, Array(all.prefix(2))).last == all[1].cursor)
+        #expect(cut.rows.map(\.record.id) == ["new", "old", all[2].record.id] && cut.last == all[2].cursor)
+        #expect(Job.through(oldest, Array(all.suffix(1))).last == nil)
         #expect(try Job.count(through: oldest, in: PhotoQuery()) { cursor throws(IndexError) in
             try store.stillsNewestFirst(PhotoQuery(), after: cursor, limit: 1)
         } == 3)
+    }
+
+    @Test func aTextJobOnTheDeviceAloneReadsTheNewestItIsGivenUpToTheLast() async throws {
+        let cloud = CloudSource(backing: source, remote: [])
+        _ = try await indexer().update(sources: [cloud])
+        let scoped = try #require(Indexer<ModelError>.scope(PhotoQuery(), to: cloud))
+        let oldest = try Indexer<ModelError>.oldest(ofNewest: 2, in: scoped, store)
+        let summary = try await indexer(text: FixedTextReader(text: "x")).readText(
+            source: cloud, query: PhotoQuery(), width: 1, network: false, pause: nil, through: oldest).summary
+        #expect(summary.read == 2)
+        #expect(cloud.loads.withLock { $0 } == ["red", "green"])
     }
 
     @Test func aMixedBatchKeepsEachPhotosOwnLabel() async throws {

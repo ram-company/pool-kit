@@ -529,6 +529,9 @@ import Testing
         #expect(try read(index).faces == [13, 14, 15])
         #expect(index.unfinished.isEmpty)
         await #expect { try await index.readFaces(newest: 0) } throws: { ($0 as? PhotoIndexError)?.code == "search.invalid_query" }
+        var faceless = config
+        faceless.faces = nil
+        await #expect { try await PhotoIndex(config: faceless).readFaces(newest: 0) } throws: { ($0 as? PhotoIndexError)?.code == "search.invalid_query" }
     }
 
     @Test func anAppBuildsPeopleAndFacesForItsOwnTests() {

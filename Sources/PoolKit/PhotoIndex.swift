@@ -351,7 +351,7 @@ public final class PhotoIndex: Sendable, Observable {
     /// `readText(in:)` over only the `newest` stills of those `query` leaves in, by date, read or not: a later call with
     /// a larger `newest` reads only those not read yet. Inside them the order is `readText(in:)`'s. A `newest` below 1 is
     /// refused as `.search(.invalidQuery(.limitOutOfRange))`. Until it ends well, `unfinished` holds a `.text` entry
-    /// with `query` and `newest`, so the same photos are read again from the same count.
+    /// with `query` and `newest`, so a job that goes on later reads the newest `newest` again, counted when it starts.
     @discardableResult
     @concurrent public func readText(in query: PhotoQuery = PhotoQuery(), newest: Int) async throws(PhotoIndexError) -> TextSummary {
         try await readText(in: query, newest: newest, counts: nil)

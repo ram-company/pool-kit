@@ -98,7 +98,7 @@ extension PhotoIndex {
     /// larger `newest` reads only those not read yet. Inside them the order is `readFaces(in:)`'s, and the text riding
     /// along is read from those photos alone; grouping covers every face read, as before. A `newest` below 1 is refused as
     /// `.search(.invalidQuery(.limitOutOfRange))`. Until it ends well, `unfinished` holds a `.faces` entry with `query`
-    /// and `newest`, so the same photos are read again from the same count.
+    /// and `newest`, so a job that goes on later reads the newest `newest` again, counted when it starts.
     @discardableResult
     @concurrent public func readFaces(in query: PhotoQuery = PhotoQuery(), newest: Int) async throws(PhotoIndexError) -> FaceSummary {
         try await readFaces(in: query, newest: newest, counts: nil)
@@ -131,10 +131,10 @@ extension PhotoIndex {
         in query: PhotoQuery, newest: Int? = nil, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, origin: PowerConditions.Origin = .app,
         network: Bool = true,
     ) async throws(PhotoIndexError) -> FaceSummary {
+        if let newest, newest < 1 { throw .search(.invalidQuery(.limitOutOfRange(newest))) }
         guard let setup = config.faces else { throw .notSupported("Reading faces needs a face model: set config.faces.") }
         // A refused query must not replace the unfinished pass it would have saved over.
         do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
-        if let newest, newest < 1 { throw .search(.invalidQuery(.limitOutOfRange(newest))) }
         guard query.people.isEmpty else { throw .notSupported("Reading the faces of photos chosen by person is not built yet.") }
         license.noteUse()
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }

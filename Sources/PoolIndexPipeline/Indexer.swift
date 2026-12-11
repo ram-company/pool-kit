@@ -958,13 +958,14 @@ extension Indexer {
         }
     }
 
-    /// A page of rows that come newest first, cut at `oldest`, and where paging goes on from: nowhere once a row is older.
+    /// A page of rows that come newest first, cut at `oldest`, and where paging goes on from: the last row kept, so a page
+    /// holding none ends the paging (a job stops at a nil place, before the rows that come with it).
     package static func through(
         _ oldest: PendingCursor?, _ rows: [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)],
     ) -> (rows: [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)], last: PendingCursor?) {
         guard let oldest else { return (rows, rows.last?.cursor) }
-        let kept = rows.prefix { ($0.cursor.creationDate, $0.cursor.rowID) >= (oldest.creationDate, oldest.rowID) }
-        return (Array(kept), kept.count == rows.count ? rows.last?.cursor : nil)
+        let kept = Array(rows.prefix { ($0.cursor.creationDate, $0.cursor.rowID) >= (oldest.creationDate, oldest.rowID) })
+        return (kept, kept.last?.cursor)
     }
 
     /// How many rows `pending` pages, newest first, at `oldest` or newer and inside `scoped`'s region.
