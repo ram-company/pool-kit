@@ -197,6 +197,23 @@ import Testing
         #expect(index.unfinished.contains { $0.kind == .faces })
     }
 
+    /// The app's own face call stops for the power setting too, with the faces read so far kept and the rest owed.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func thePowerSettingHoldsTheAppsFaceCall() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        let hot = Mutex(false)
+        config.power = .custom { _ in hot.withLock { $0 } ? .pause : .run }
+        config.resumesUnfinishedWork = false
+        let index = PhotoIndex(config: config)
+        try await index.index(options: config.indexOptions, origin: .backgroundWake)
+        hot.withLock { $0 = true }
+        let summary = try await index.readFaces()
+        #expect(summary.read == 0 && summary.paused == .byApp)
+        #expect(index.unfinished.contains { $0.kind == .faces })
+        hot.withLock { $0 = false }
+        #expect(try await index.readFaces().read == 16)
+    }
+
     /// A pass that finds every photo's faces read does not load the face model again.
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aPassWithNoFacesToReadLeavesTheModelUnloaded() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }

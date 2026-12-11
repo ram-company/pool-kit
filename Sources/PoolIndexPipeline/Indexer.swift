@@ -841,9 +841,19 @@ extension Indexer {
     /// in flight at once, each held at reading size.
     /// Without `network`, only images on the device are read; the rest stay unread for a later job.
     public func readText(source: any AssetSource, query: PhotoQuery, width: Int = 32, network: Bool = true) async throws(IndexingError<Failure>) -> TextSummary {
+        try await readText(source: source, query: query, width: width, network: network, pause: nil).summary
+    }
+
+    /// `readText(source:query:width:network:)`, asking `pause` before each photo starts with the photos left in its page;
+    /// a reason ends the job after the photos in flight and comes back with what it read.
+    package func readText(
+        source: any AssetSource, query: PhotoQuery, width: Int, network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?,
+    ) async throws(IndexingError<Failure>) -> (summary: TextSummary, paused: IndexPause?) {
         let start = ContinuousClock.now
+        var paused: IndexPause?
+        var scheduled = 0, paged = 0
         var read = 0, withText = 0
-        guard let scoped = Self.scope(query, to: source) else { return TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero) }
+        guard let scoped = Self.scope(query, to: source) else { return (TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero), nil) }
         defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
         let reader = text
         let turns = WorkQueue<Void>()
@@ -852,9 +862,19 @@ extension Indexer {
             // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
             width: max(1, width), batch: 32,
             preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
+            shouldStop: pause.map { pause in
+                {
+                    if paused != nil { return true }
+                    defer { scheduled += 1 }
+                    paused = pause(max(1, paged - scheduled))
+                    return paused != nil
+                }
+            },
             page: { (cursor: Int64?) throws(IndexError) in
                 let rows = try store.pendingText(scoped, after: cursor ?? 0, limit: 256)
-                return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, rows.last?.rowID)
+                let items = rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }
+                (scheduled, paged) = (0, items.count)
+                return (items, rows.last?.rowID)
             },
             work: { (record: PhotoRecord) -> Result<String, Failure>? in
                 guard let image = await source.jobImage(for: record, side: reader.shortSide, network: network) else { return nil }
@@ -869,7 +889,7 @@ extension Indexer {
                 state.send(.readingText(read: read, withText: withText))
             },
         )
-        return TextSummary(read: read, withText: withText, unreadable: unreadable, duration: ContinuousClock.now - start)
+        return (TextSummary(read: read, withText: withText, unreadable: unreadable, duration: ContinuousClock.now - start), paused)
     }
 }
 

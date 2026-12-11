@@ -106,6 +106,25 @@ private struct OneCity: PlaceLookupLoading {
         #expect(try await index.readText().read == 0)
     }
 
+    /// The app's own text job stops when the power setting says so, as a pass does, and the rest is read later.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func thePowerSettingHoldsTheTextJob() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        let hot = Mutex(false)
+        config.power = .custom { _ in hot.withLock { $0 } ? .pause : .run }
+        config.resumesUnfinishedWork = false
+        let index = PhotoIndex(config: config)
+        try await index.index()
+        hot.withLock { $0 = true }
+        #expect(try await index.readText().read == 0)
+        await mainThreadCaughtUp()
+        guard case .paused(.byApp, _) = index.status else { Issue.record("status \(index.status)"); return }
+        #expect(index.unfinished.contains { $0.kind == .text })
+        hot.withLock { $0 = false }
+        #expect(try await index.readText().read == 3)
+        #expect(!index.unfinished.contains { $0.kind == .text })
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aQueryNarrowsTheJobAndCoverageCountsWhatIsLeft() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let index = PhotoIndex(config: try config())

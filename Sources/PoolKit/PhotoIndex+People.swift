@@ -76,7 +76,8 @@ extension PhotoIndex {
     /// process, and while another process indexes the directory it throws `IndexError.indexerRunning`.
     /// Cancel the task to leave: the faces saved so far stay, and the next call reads the rest. Grouping
     /// comes last, and a call that was stopped before it leaves it owed: the next call groups even when
-    /// no photo is left to read. A background wake never reads faces.
+    /// no photo is left to read. A background wake never reads faces. When the device is seriously hot (`config.power`)
+    /// it returns with `paused` set and the grouping left for later.
     /// Until it ends well, `unfinished` holds a `.faces` entry with `query`, so a pass cut short can be read again.
     @discardableResult
     @concurrent public func readFaces(in query: PhotoQuery = PhotoQuery()) async throws(PhotoIndexError) -> FaceSummary {
@@ -103,9 +104,9 @@ extension PhotoIndex {
     }
     #endif
 
-    /// The face job in its own run of the writer; `counts` hears the photos read and those unread when it began. Started by
-    /// PoolKit (`origin`), it follows the power setting, and `network` off reads only what is on the device; its entry
-    /// stays while it is paused or left photos only in iCloud unread.
+    /// The face job in its own run of the writer; `counts` hears the photos read and those unread when it began. It follows
+    /// the power setting for `origin` (the app's own call pauses only for heat), and `network` off reads only what is on the
+    /// device; its entry stays while it is paused or left photos only in iCloud unread.
     func readFaces(
         in query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, origin: PowerConditions.Origin = .app, network: Bool = true,
     ) async throws(PhotoIndexError) -> FaceSummary {
@@ -125,7 +126,7 @@ extension PhotoIndex {
                 intents.begin(intent)
                 let result: Result<FaceSummary, PhotoIndexError>
                 do throws(PhotoIndexError) {
-                    let pause = origin == .app ? nil : config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
+                    let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
                     let summary = try await readFaces(store, query: query, setup: setup, counts: counts, network: network, pause: pause, publish: publish)
                     if summary.paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
                     result = .success(summary)

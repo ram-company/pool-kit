@@ -73,7 +73,7 @@ extension PhotoIndex {
         let work = unfinished
         if let text = work.first(where: { $0.kind == .text }) {
             do throws(PhotoIndexError) {
-                _ = try await readText(in: text.scope ?? PhotoQuery(), counts: nil, time: time)
+                _ = try await readText(in: text.scope ?? PhotoQuery(), counts: nil, time: time, origin: time.isWake ? .backgroundWake : .poolKit)
             } catch {
                 if error.stopped { return false }
             }

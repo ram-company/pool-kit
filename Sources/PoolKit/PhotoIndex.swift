@@ -339,6 +339,8 @@ public final class PhotoIndex: Sendable, Observable {
     /// directory it throws `IndexError.indexerRunning`. Cancel the task to leave: the call throws
     /// `.indexing(.cancelled)`, the text saved so far stays, and the next call reads the rest. As before a
     /// pass, photos the person no longer shares leave the index first. A filter by person is refused.
+    /// When the device is seriously hot (`config.power`), the call returns with the text read so far, `status` says
+    /// `.paused`, and the job stays in `unfinished` for later.
     @discardableResult
     @concurrent public func readText(in query: PhotoQuery = PhotoQuery()) async throws(PhotoIndexError) -> TextSummary {
         try await readText(in: query, counts: nil)
@@ -365,9 +367,11 @@ public final class PhotoIndex: Sendable, Observable {
     #endif
 
     /// The text job in its own run of the writer: a call may name other photos than the one before, so none joins another.
-    /// Inside a wake it reads only what is on the device.
+    /// Inside a wake it reads only what is on the device. The power setting is asked before each photo, as for a pass
+    /// `origin` started: a pause ends the job with what it read, and the job stays owed.
     func readText(
         in query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, time: BackgroundTime = .wrapUp,
+        origin: PowerConditions.Origin = .app,
     ) async throws(PhotoIndexError) -> TextSummary {
         license.noteUse()
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
@@ -379,9 +383,10 @@ public final class PhotoIndex: Sendable, Observable {
             let job = IndexingSignposts.begin("Read text")
             defer { IndexingSignposts.end(job) }
             do throws(PhotoIndexError) {
-                let summary = try await readText(store, query: query, counts: counts, network: network, publish: publish)
+                let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
+                let (summary, paused) = try await readText(store, query: query, counts: counts, network: network, pause: pause, publish: publish)
                 // Without the network, photos only in iCloud are left unread: the job stays for an opening that may fetch them.
-                if network || summary.unreadable == 0 { intents.end(intent) }
+                if paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
                 return .success(summary)
             } catch PhotoIndexError.index(.cancelled) {
                 return .failure(.indexing(.cancelled))
@@ -394,12 +399,12 @@ public final class PhotoIndex: Sendable, Observable {
 
     private func readText(
         _ store: OpenedIndex, query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool,
-        publish: @escaping IndexWriter.Publish,
-    ) async throws(PhotoIndexError) -> TextSummary {
+        pause: @escaping @Sendable (_ remaining: Int) -> IndexPause?, publish: @escaping IndexWriter.Publish,
+    ) async throws(PhotoIndexError) -> (summary: TextSummary, paused: IndexPause?) {
         if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
         do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
         guard query.people.isEmpty else { throw .notSupported("Filtering by person is not built yet.") }
-        guard let source = config.photoLibrary else { return TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero) }
+        guard let source = config.photoLibrary else { return (TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero), nil) }
         // The job lists nothing: without this, a source that refuses would read as photos that cannot be loaded.
         do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
         let scope: PhotoQuery, unread: Int
@@ -417,17 +422,27 @@ public final class PhotoIndex: Sendable, Observable {
         }
         // A photo at reading size is far larger than at the model's: no more in flight than a pass loads at once.
         let width = config.indexOptions.localWorkers
-        let result = await following(indexer, publish: report) { () async -> Result<TextSummary, PhotoIndexError> in
+        let result = await following(indexer, publish: report) { () async -> Result<(summary: TextSummary, paused: IndexPause?), PhotoIndexError> in
             do throws(IndexingError<PhotoIndexError>) {
-                return .success(try await indexer.readText(source: source, query: scope, width: width, network: network))
+                return .success(try await indexer.readText(source: source, query: scope, width: width, network: network, pause: pause))
             } catch {
                 return .failure(PhotoIndexError(error))
             }
         }
-        let summary = try result.get()
+        let (summary, paused) = try result.get()
         try saveQueuedReads(in: store)
-        do throws(IndexError) { publish(.ready(try store.progress())) } catch { throw .index(error) }
-        return summary
+        do throws(IndexError) {
+            let progress = try store.progress()
+            if let paused {
+                IndexingSignposts.paused(paused, left: max(0, unread - summary.read))
+                publish(.paused(paused, progress))
+            } else {
+                publish(.ready(progress))
+            }
+        } catch {
+            throw .index(error)
+        }
+        return (summary, paused)
     }
 
     /// How many stills of `scope` the text job has left to read, counted by the pages it reads.
