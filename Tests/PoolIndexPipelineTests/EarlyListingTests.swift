@@ -334,4 +334,52 @@ struct EarlyListingTests {
         #expect(summary.progress.isComplete)
         #expect(summary.embedded == 2)
     }
+
+    @Test func theLanesGoOnWithTheListingAfterTheyRanAheadOfItIntoOlderPhotos() async throws {
+        // A first index that was cut short left an old photo in the index, far below where the new listing starts.
+        _ = try store.addListed([record("p1", date: 1)], source: "memory", reach: ListingReach.Open(after: nil, expected: 6))
+        let caughtUp = Mutex<[Int: Bool]>([:])
+        var source = source(Self.newestFirst(6))
+        source.between = { [store] handed in
+            // With the listing held, the lanes embed its run and then the old photo: their place is now below every run to come.
+            let through = handed == 2 ? ["p6", "p5", "p1"] : ["p4", "p3"]
+            let done = await eventually { through.allSatisfy { store.photo(id: $0)?.vector != nil } }
+            caughtUp.withLock { $0[handed] = done }
+            return nil
+        }
+        var options = Indexer<ModelError>.Options()
+        options.localWorkers = 1
+        let summary = try await indexer().update(sources: [source], options: options)
+        // The second run had its vectors while the listing was still held, not only once it had ended.
+        #expect(caughtUp.withLock { $0 } == [2: true, 4: true])
+        #expect(summary.embedded == 6)
+        #expect(summary.progress.isComplete)
+    }
+
+    @Test func aModelThatCannotLoadStillLeavesTheLibraryListed() async throws {
+        struct NoModel: EmbeddingBackend {
+            var imageSide: CGFloat { 64 }
+            func imageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> { throw .loadFailed("no model") }
+            func embed(text: String) async throws(ModelError) -> [Float] { [] }
+        }
+        await #expect(throws: IndexingError<ModelError>.failed(.loadFailed("no model"))) {
+            try await indexer(NoModel()).update(sources: [source(Self.newestFirst(6))])
+        }
+        #expect(store.photos.count == 6)
+        #expect(try store.listingReach(source: "memory") == .whole)
+    }
+
+    @Test func anEmptyLibraryLoadsNoModel() async throws {
+        let loads = LoadingBackend.Loads()
+        let indexer = indexer(LoadingBackend(loads: loads))
+        let heard = Mutex<[IndexStatus]>([])
+        let updates = indexer.updates
+        let watching = Task { for await status in updates { heard.withLock { $0.append(status) } } }
+        let summary = try await indexer.update(sources: [source([])])
+        watching.cancel()
+        #expect(loads.count == 0)
+        #expect((summary.embedded, summary.encoders) == (0, 0))
+        #expect(try store.listingReach(source: "memory") == .whole)
+        #expect(!heard.withLock { $0 }.contains { if case .embedding = $0 { true } else { false } })
+    }
 }

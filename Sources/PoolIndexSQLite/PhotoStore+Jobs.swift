@@ -609,15 +609,17 @@ extension PhotoStore {
 
     public func saveEmbeddings(_ vectors: [(rowID: Int64, vector: [Float])], failures: [(rowID: Int64, reason: String)]) throws(IndexError) {
         try write { db in
-            let insertEmbedding = try db.cachedStatement(sql: "INSERT OR REPLACE INTO embedding (photoID, signature, vector) VALUES (?, ?, ?)")
+            // A photo a listing removed while a lane held it has no row any more: what was made for it is dropped.
+            let held = "WHERE EXISTS (SELECT 1 FROM photo WHERE rowid = ?)"
+            let insertEmbedding = try db.cachedStatement(sql: "INSERT OR REPLACE INTO embedding (photoID, signature, vector) SELECT ?, ?, ? \(held)")
             for (rowID, vector) in vectors {
-                try insertEmbedding.execute(arguments: [rowID, signature, VectorCoding.encode(vector)])
+                try insertEmbedding.execute(arguments: [rowID, signature, VectorCoding.encode(vector), rowID])
             }
             try Self.awaitWatches(vectors.map(\.rowID), db)
             for (rowID, reason) in failures {
                 try db.execute(
-                    sql: "INSERT OR REPLACE INTO embedding_failure (photoID, signature, reason) VALUES (?, ?, ?)",
-                    arguments: [rowID, reason == Self.unavailable ? "" : signature, reason],
+                    sql: "INSERT OR REPLACE INTO embedding_failure (photoID, signature, reason) SELECT ?, ?, ? \(held)",
+                    arguments: [rowID, reason == Self.unavailable ? "" : signature, reason, rowID],
                 )
             }
         }

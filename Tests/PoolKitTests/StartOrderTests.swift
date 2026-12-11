@@ -77,7 +77,7 @@ private final class OrderedLibrary: AssetSource {
         #expect(photos.writer.startingWith == nil)
     }
 
-    @Test func anAlbumCountsOnceItIsSavedAndANameTheIndexDoesNotHoldStartsWithTheNewest() async throws {
+    @Test func anAlbumCountsOnceItIsSaved() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let library = try library()
         var trip = PhotoQuery()
@@ -87,9 +87,15 @@ private final class OrderedLibrary: AssetSource {
         #expect(summary.embedded == 6)
         #expect(library.loaded.withLock { $0 } == ["p2", "p1", "p6", "p5", "p4", "p3"])
 
+    }
+
+    @Test func aNameTheIndexDoesNotHoldStartsWithTheNewest() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = try library()
         var unknown = PhotoQuery()
         unknown.albums = ["No such album"]
-        #expect(try await photos(library).index(startingWith: unknown).embedded == 0)
+        #expect(try await photos(library).index(startingWith: unknown).embedded == 6)
+        #expect(library.loaded.withLock { $0 } == ["p6", "p5", "p4", "p3", "p2", "p1"])
     }
 
     @Test func aStartOrderThatCannotBeAnsweredIsRefusedBeforeAnyPass() async throws {

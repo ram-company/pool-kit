@@ -211,6 +211,7 @@ public struct PhotoLibrarySource: AssetSource {
     /// The newest photos `start` names, up to `ListingStart.limit`, handed over in runs before the listing is read.
     private static func ahead(_ start: ListingStart, reusing stored: [String: StoredDetails], stop: ListingStop, chunk: @escaping @Sendable (ListingChunk) -> Void) {
         let options = listingOptions()
+        if #available(macOS 27, iOS 27, visionOS 27, *), stored.isEmpty { options.prefetchAssetExtendedMetadata = true }
         options.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [options.predicate, predicate(for: start)].compactMap(\.self))
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.fetchLimit = ListingStart.limit
