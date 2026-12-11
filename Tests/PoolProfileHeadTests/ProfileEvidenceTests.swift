@@ -172,4 +172,31 @@ struct ProfileEvidenceTests {
         #expect(IndexCoverage.partial(500, of: 546).covers(0..<78))
         #expect(!IndexCoverage.partial(480, of: 546).covers(0..<78))
     }
+
+    @Test func aWindowTheListingHasNotReachedIsNotCovered() {
+        var coverage = IndexCoverage.partial(364, of: 364)
+        #expect(coverage.share(within: 0..<104) == 1)
+        coverage.listedWeeks = 52
+        #expect(coverage.share(within: 0..<52) == 1)
+        #expect(coverage.share(within: 0..<104) == 0.5)
+        #expect(coverage.covers(0..<52) && !coverage.covers(0..<104))
+        #expect(coverage.share(within: 60..<104) == 0)
+        coverage.listedWeeks = nil
+        #expect(coverage.covers(0..<104))
+    }
+
+    @Test func photosAPassWasToldToStartWithDoNotMakeAnEarlyYes() throws {
+        var album = ProfileEvidence(head: Fixture.head)
+        var coverage = IndexCoverage()
+        for day in 0..<700 { coverage.list(daysAgo: day) }
+        for day in stride(from: 0, to: 700, by: 14) {
+            album.add(["pets.dog"], daysAgo: day)
+            coverage.index(daysAgo: day)
+        }
+        #expect(!coverage.isOneStretch)
+        #expect(album.value(.dog, coverage: coverage) == .unknown(.stillIndexing))
+        #expect(IndexCoverage.partial(90).isOneStretch && IndexCoverage.whole.isOneStretch && IndexCoverage().isOneStretch)
+        coverage.isComplete = true
+        #expect(try #require(probability(album.value(.dog, coverage: coverage))) > 0.95)
+    }
 }
