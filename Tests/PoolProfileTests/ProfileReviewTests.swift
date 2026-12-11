@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 struct ProfileReviewTests {
-    private let draft = ProfileDraft(catalogVersion: "2026.1", entries: [
+    private let draft = ProfileDraft(entries: [
         .init(trait: .dog, answer: .probability(0.913), examples: ["photo-1", "photo-2"]),
         .init(trait: .coffee, answer: .probability(0.999), examples: ["photo-3"]),
         .init(trait: .travelStyle, answer: .choice(["mountains": 0.56, "beach": 0.26, "city": 0.14, "none": 0.04]), examples: []),
@@ -19,7 +19,7 @@ struct ProfileReviewTests {
     }
 
     private func shared(_ trait: ProfileTrait, _ answer: ProfileAnswer) -> ProfileAnswer? {
-        ProfileReview(ProfileDraft(catalogVersion: "2026.1", entries: [.init(trait: trait, answer: answer, examples: [])])).approved().answers[trait.id]?.value
+        ProfileReview(ProfileDraft(entries: [.init(trait: trait, answer: answer, examples: [])])).approved().answers[trait.id]?.value
     }
 
     private func decoded(_ answers: String, approved: String = "true") throws -> SharedProfile {
@@ -113,7 +113,7 @@ struct ProfileReviewTests {
     }
 
     @Test func aTraitGivenTwiceKeepsItsFirstEntry() {
-        let twice = ProfileDraft(catalogVersion: "2026.1", entries: [
+        let twice = ProfileDraft(entries: [
             .init(trait: .dog, answer: .probability(0.9), examples: []), .init(trait: .dog, answer: .probability(0.1), examples: []),
         ])
         #expect(ProfileReview(twice).approved().answers == ["pets.dog": .init(.probability(0.9), statedByPerson: false)])
