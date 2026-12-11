@@ -29,9 +29,11 @@ extension PhotoLibrarySource {
         public var bytes: Int?
     }
 
-    /// The copy on this device when it is large enough, else iCloud's smallest copy that is. The loader
-    /// is not asked to download a picture: it answers small and oddly shaped photos with a stand-in,
-    /// and its own resize of a long page capture is too narrow to read.
+    /// The copy on this device when it is large enough, else one from iCloud. With the internals' smallest server copy,
+    /// that copy. Without them the encoded download would be the photo's own file, so Photos is first asked for a picture
+    /// at the job's size: on a Mac it fetched about twice as many photos a second (4.0 against 2.1 at 10 at once), at
+    /// 1.1 MB each against 2.4–3.6 MB. What it answers too small (a stand-in for a small or oddly shaped photo, a long
+    /// page capture resized too narrow to read) is fetched as the file instead.
     @concurrent
     public func jobImage(for asset: PhotoRecord, side: CGFloat, network: Bool) async -> CGImage? {
         if let photoKit = loader as? PhotoKitImageLoader {
@@ -45,6 +47,11 @@ extension PhotoLibrarySource {
                 return image
             }
             guard network, fetchesFromICloud, !Task.isCancelled else { return nil }
+            if internals == nil,
+               let image = large(await fetch(sized, asset: resolved, photoKit: photoKit, shortSide: side, strategy: .image, network: true, timeout: Self.sizedDownload)) {
+                return image
+            }
+            guard !Task.isCancelled else { return nil }
             return large(await fetch(sized, asset: resolved, photoKit: photoKit, shortSide: side, strategy: .derivative, network: true, timeout: .seconds(60)))
         }
         guard case .success(let asset)? = try? await Self.within(.seconds(5), { [self] in await sized(asset) }) else { return nil }
@@ -54,8 +61,15 @@ extension PhotoLibrarySource {
         }
         if let image = large(await fetch(sized: asset, shortSide: side, strategy: .image, network: false, timeout: .seconds(5))) { return image }
         guard network, fetchesFromICloud, !Task.isCancelled else { return nil }
+        if internals == nil, let image = large(await fetch(sized: asset, shortSide: side, strategy: .image, network: true, timeout: Self.sizedDownload)) {
+            return image
+        }
+        guard !Task.isCancelled else { return nil }
         return large(await fetch(sized: asset, shortSide: side, strategy: .derivative, network: true, timeout: .seconds(60)))
     }
+
+    /// How long a sized download may take before the photo's file is fetched instead: on a Mac 95% came in 6 s, 20 at once.
+    static let sizedDownload = Duration.seconds(30)
 
     /// One photo at `shortSide` through `strategy`, or nil when it is not there, the fetch failed
     /// or the timeout passed. Every strategy reads through the loader; the two encoded ones differ

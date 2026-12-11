@@ -201,12 +201,23 @@ struct ImageLoadingTests {
         #expect((image.width, image.height) == (400, 300))
         #expect(loader.calls == [
             .image("a", ImageRequest(size: CGSize(width: 400, height: 300))),
+            .image("a", ImageRequest(size: CGSize(width: 400, height: 300), allowsNetwork: true)),
             .data("a", ImageDataRequest(copy: .smallest(shortSide: 300), allowsNetwork: true)),
         ])
 
         let offline = FixedImageLoader()
         #expect(await PhotoLibrarySource(images: offline).jobImage(for: Self.record("a"), side: 300, network: false) == nil)
         #expect(offline.calls.count == 1)
+    }
+
+    /// A photo only in iCloud comes as a picture at the job's size, and its file is not fetched.
+    @Test func aJobDownloadsACopyAtItsSizeBeforeThePhotosFile() async throws {
+        let loader = NetworkOnlyLoader(image: try Self.picture(width: 400, height: 300))
+        let source = PhotoLibrarySource(images: loader)
+        let image = try #require(await source.jobImage(for: Self.record("a"), side: 300, network: true))
+        #expect((image.width, image.height) == (400, 300))
+        #expect(loader.requests.withLock { $0 } == [false, true])
+        #expect(loader.dataRequests.withLock { $0 } == 0)
     }
 
     /// Without PhotoKit underneath, the two ways of asking for the encoded photo are one.
@@ -305,4 +316,26 @@ struct ImageLoadingTests {
         cache.insert(["c": 3], revision: 2)
         #expect(cache.get("b", revision: 3) == nil && cache.get("c", revision: 3) == nil)
     }
+}
+
+/// Answers a picture only when the request may use the network, as Photos does for a photo only in iCloud.
+private final class NetworkOnlyLoader: ImageLoading {
+    let image: CGImage
+    let requests = Mutex([Bool]())
+    let dataRequests = Mutex(0)
+
+    init(image: CGImage) { self.image = image }
+
+    func image(for photo: PhotoRecord, request: ImageRequest) async throws(ImageFailure) -> CGImage {
+        requests.withLock { $0.append(request.allowsNetwork) }
+        guard request.allowsNetwork else { throw .missing }
+        return image
+    }
+
+    func data(for photo: PhotoRecord, request: ImageDataRequest) async throws(ImageFailure) -> Data {
+        dataRequests.withLock { $0 += 1 }
+        throw .missing
+    }
+
+    func videoFile(for photo: PhotoRecord, allowsNetwork: Bool) async throws(ImageFailure) -> URL { throw .missing }
 }
