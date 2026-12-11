@@ -205,7 +205,7 @@ public final class PhotoIndex: Sendable, Observable {
     /// favourites name ahead of its listing, up to 4,096 of them, so they are the first to become searchable; a
     /// region counts from the moment the listing, which reads newest first, reaches its photos, and an album, event
     /// or place once the pass has saved them. Asked while a pass of the directory runs, it turns that pass to these
-    /// photos from its next page, about 250 photos on, and then joins the pass after it, as `index()` does. The order
+    /// photos from its next page, at most 256 photos on, and then joins the pass after it, as `index()` does. The order
     /// lasts until the call returns or a later call names another; `IndexOptions.limit` counts in it.
     @discardableResult
     @concurrent public func index(startingWith query: PhotoQuery) async throws(PhotoIndexError) -> IndexSummary {
@@ -242,8 +242,9 @@ public final class PhotoIndex: Sendable, Observable {
     /// `index()`, reporting into `progress` as well: each photo counts once as the library lists it, once as
     /// the listing is saved and once as it is embedded, 30 steps count the model's load, and one unit more, which only a call that succeeds completes, since auto albums
     /// and a second look at a library that changed come after the embedding. A source that cannot count
-    /// its photos ahead counts only the embedding. A second look may raise the total. When the call throws,
-    /// Foundation counts the subprogress as done once it returns.
+    /// its photos ahead counts only the embedding. A first index embeds while its library is still listed: from the
+    /// moment it does, only the embedding counts, after the steps counted until then. A second look may raise the
+    /// total. When the call throws, Foundation counts the subprogress as done once it returns.
     @available(macOS 27, iOS 27, visionOS 27, *)
     @discardableResult
     @concurrent public func index(progress: consuming Subprogress) async throws(PhotoIndexError) -> IndexSummary {

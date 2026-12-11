@@ -263,7 +263,14 @@ import Synchronization
                 if let from = query.from, record.creationDate.map({ $0 >= from }) != true { return false }
                 if let to = query.to, record.creationDate.map({ $0 < to }) != true { return false }
                 if query.favoritesOnly, !record.isFavorite { return false }
-                return query.kinds.isEmpty || query.kinds.contains(record.kind)
+                // As on disk: a screenshot is a photo marked as one, a screen recording a video with the trait.
+                return query.kinds.isEmpty || query.kinds.contains { kind in
+                    switch kind {
+                    case .screenshot: record.isScreenshot
+                    case .screenRecording: record.traits.contains(.screenRecording)
+                    case .photo, .video, .live: record.kind == kind
+                    }
+                }
             }
         }
     }
@@ -301,6 +308,11 @@ import Synchronization
                 state.photos[row]?.framesUnreadable = false
             }
         }
+    }
+
+    /// The photos the index holds that wait for a vector, without those a first listing has still to hand over, as on disk.
+    public func remaining() throws(IndexError) -> Int {
+        try access { state in state.photos.values.count { $0.vector == nil && $0.failure == nil } }
     }
 
     public func progress() throws(IndexError) -> IndexProgress {

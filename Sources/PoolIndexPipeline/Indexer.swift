@@ -131,9 +131,17 @@ import os
         }
 
         private let state = Mutex(State())
-        /// Rows whose pixels the listing found changed, with their signature now. Held across the index's writes of
-        /// both sides, so a vector made from the pixels before is never saved after the listing dropped it.
-        private let repixeled = Mutex([Int64: String]())
+
+        /// What the listing's writes and the lanes' writes agree on, held across the index's writes of both sides.
+        private struct Settling {
+            /// Rows whose pixels the listing found changed, with their signature now: a vector or a failure made from
+            /// the pixels before is never saved after the listing dropped what was read from them.
+            var repixeled = [Int64: String]()
+            /// The pass has let go of the listing: a run it hands over after that is not written.
+            var closed = false
+        }
+
+        private let settling = Mutex(Settling())
 
         init(sources: Set<String>) {
             self.sources = sources
@@ -144,9 +152,11 @@ import os
 
         /// Settles a run of listed photos in the index, then lets the lanes know there is more.
         func settle(_ records: [PhotoRecord], source: String, reach: ListingReach.Open?, in store: any IndexStore<IndexError>) throws(IndexError) -> ListedSummary {
-            let summary = try repixeled.withLock { repixeled throws(IndexError) in
+            let summary = try settling.withLock { settling throws(IndexError) in
+                // A listing a stop left behind reads on for a moment; the pass no longer holds the index for it.
+                guard !settling.closed else { return ListedSummary() }
                 let summary = try store.addListed(records, source: source, reach: reach)
-                repixeled.merge(summary.repixeled) { _, now in now }
+                settling.repixeled.merge(summary.repixeled) { _, now in now }
                 return summary
             }
             // Dropped from the lanes' hands, the photo is handed over again with its pixels of now.
@@ -155,18 +165,39 @@ import os
             return summary
         }
 
-        /// Saves the vectors of the rows whose pixels are still the ones they were made from, and says how many.
-        func save(_ vectors: [(rowID: Int64, vector: [Float], signature: String)], failures: [(rowID: Int64, reason: String)], in store: any IndexStore<IndexError>) throws(IndexError) -> Int {
-            try repixeled.withLock { repixeled throws(IndexError) in
-                let current = vectors.filter { vector in repixeled[vector.rowID].map { $0 == vector.signature } ?? true }
-                try store.saveEmbeddings(current.map { ($0.rowID, $0.vector) }, failures: failures)
-                return current.count
+        /// Saves the vectors and failures of the rows whose pixels are still the ones they were made from, and says how many of each.
+        func save(
+            _ vectors: [(rowID: Int64, vector: [Float], signature: String)], failures: [(rowID: Int64, reason: String, signature: String)],
+            in store: any IndexStore<IndexError>,
+        ) throws(IndexError) -> (vectors: Int, failures: Int) {
+            try settling.withLock { settling throws(IndexError) in
+                let vectors = vectors.filter { vector in settling.repixeled[vector.rowID].map { $0 == vector.signature } ?? true }
+                let failures = failures.filter { failure in settling.repixeled[failure.rowID].map { $0 == failure.signature } ?? true }
+                try store.saveEmbeddings(vectors.map { ($0.rowID, $0.vector) }, failures: failures.map { ($0.rowID, $0.reason) })
+                return (vectors.count, failures.count)
             }
         }
 
-        /// The listing is saved, or has failed: nothing more arrives.
+        /// Runs `write` for a row unless the listing has found its pixels changed since `signature`, and says whether it ran.
+        func unlessRepixeled(_ rowID: Int64, signature: String, _ write: () throws(IndexError) -> Void) throws(IndexError) -> Bool {
+            try settling.withLock { settling throws(IndexError) in
+                guard settling.repixeled[rowID].map({ $0 == signature }) ?? true else { return false }
+                try write()
+                return true
+            }
+        }
+
+        /// The listing is saved, or has failed, or the pass was stopped: nothing more arrives, and nothing more of it is written.
         func close() {
+            // Waits out a run being written, so none is written once the pass has let go of the index.
+            settling.withLock { $0.closed = true }
             wake { $0.closed = true }
+        }
+
+        /// Returns once the listing has ended, or the caller is cancelled.
+        func ended() async {
+            var seen = generation
+            while let next = await arrival(after: seen) { seen = next }
         }
 
         private func wake(_ change: (inout State) -> Void) {
@@ -571,9 +602,12 @@ import os
         let encoderCount = max(1, options.encoders)
         let embedding = embedding
         let gate = StatusGate(state)
-        let load = { Task { await Self.unlessCancelled { await Self.loadEncoders(embedding, count: encoderCount) } } }
+        let load = { @Sendable in Task { await Self.unlessCancelled { await Self.loadEncoders(embedding, count: encoderCount) } } }
         if let early = try earlyListing(of: sources, options: options) {
-            return try await update(sources: sources, options: options, whileListing: early, loading: load(), gate: gate, since: start)
+            // Loaded at once when photos wait or the caller asked; else with the listing's first photos, so an empty library loads nothing.
+            let preloaded = remaining > 0 || options.loadsModelWhileListing ? load() : nil
+            defer { preloaded?.cancel() }
+            return try await update(sources: sources, options: options, whileListing: early, preloaded: preloaded, load: load, gate: gate, since: start)
         }
         // A load a stop leaves behind holds only the backend, so the index closes with the pass.
         let preloaded = try loadsWhileListing(options, remaining: remaining, sources: sources) ? load() : nil
@@ -626,13 +660,15 @@ import os
     /// the lanes and encoders on the other, the lanes starting on the first run of photos. The pass ends when both have.
     private func update(
         sources: [any AssetSource], options: Options, whileListing early: EarlyListing,
-        loading preloaded: Task<Result<[any ImageEncoding<Failure>], Failure>?, Never>, gate: StatusGate, since start: ContinuousClock.Instant,
+        preloaded: Task<Result<[any ImageEncoding<Failure>], Failure>?, Never>?,
+        load: @escaping @Sendable () -> Task<Result<[any ImageEncoding<Failure>], Failure>?, Never>, gate: StatusGate,
+        since start: ContinuousClock.Instant,
     ) async throws(IndexingError<Failure>) -> IndexSummary {
-        defer { preloaded.cancel() }
         if options.retryFailures { try indexed { () throws(IndexError) in try store.clearFailures() } }
         let byID = Dictionary(sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let library = Mutex(Library())
         let embedded = Mutex(Embedded())
+        let store = store
         // Until the listing ends, only what it hands over; then every source that answered.
         let feedable = { @Sendable () -> Set<String> in
             early.isClosed ? Set(byID.keys).subtracting(library.withLock(\.notAnswering)) : early.sources
@@ -646,10 +682,27 @@ import os
                     library.withLock { $0 = synced }
                 }
                 group.addTask {
-                    // The model's wait shows only once the library has nothing more to say.
-                    let encoders = try await self.encoders(preloaded) { if early.isClosed { gate.library(.loadingModel) } }
-                    let done = try await self.embed(byID, from: feedable, options: options, encoders: encoders, early: early, gate: gate)
-                    embedded.withLock { $0 = done }
+                    do {
+                        // Nothing is loaded, counted or said before the listing has handed over a photo to embed; a
+                        // listing that ends without one leaves nothing to do.
+                        var seen = 0
+                        while true {
+                            let arrival = await early.arrival(after: seen)
+                            try Task.checkCancellation()
+                            if try preloaded != nil || !store.pendingEmbeddings(from: nil, after: nil, limit: 1).isEmpty { break }
+                            guard let arrival else { return }
+                            seen = arrival
+                        }
+                        // The model's wait shows only once the library has nothing more to say.
+                        let encoders = try await self.encoders(preloaded ?? load()) { if early.isClosed { gate.library(.loadingModel) } }
+                        let done = try await self.embed(byID, from: feedable, options: options, encoders: encoders, early: early, gate: gate)
+                        embedded.withLock { $0 = done }
+                    } catch {
+                        // A model that cannot load must not take the listing with it: the library is saved first, as it
+                        // was when the listing came before the model. A stop goes straight through.
+                        if !Task.isCancelled { await early.ended() }
+                        throw error
+                    }
                 }
                 // The first error leaves and cancels the other side.
                 while try await group.next() != nil { }
@@ -687,6 +740,9 @@ import os
         )
     }
 
+    /// How long the lanes may bring no photo, beside a listing, before a batch held short is embedded as it is.
+    private static var idleTick: Duration { .milliseconds(100) }
+
     /// The photos a page hands to the lanes while a pass may be asked where to start, or embeds beside its listing:
     /// short, so the pass turns to the photos asked for, or just listed, within a couple of seconds.
     private static var shortPage: Int { 256 }
@@ -698,8 +754,6 @@ import os
         _ byID: [String: any AssetSource], from sources: @escaping @Sendable () -> Set<String>, options: Options,
         encoders: [any ImageEncoding<Failure>], early: EarlyListing?, gate: StatusGate,
     ) async throws(IndexingError<Failure>) -> Embedded {
-        // Nothing is counted or said before the listing has handed over its first photos.
-        if let early { _ = await early.arrival(after: 0) }
         if Task.isCancelled { throw .cancelled }
         let base = try indexed { () throws(IndexError) in try store.progress() }
         let counters = Mutex(Counters())
@@ -709,7 +763,9 @@ import os
             if pausedFor.withLock({ $0 }) != nil { return true }
             guard let pause = options.pause else { return false }
             let done = counters.withLock { $0.embedded + $0.failed + $0.unloadable }
-            guard let reason = pause(max(0, base.remaining - done)) else { return false }
+            // A listing still open has more to hand over than a source that cannot count ahead let the index know.
+            let left = max(early.map { $0.isClosed ? 0 : 1 } ?? 0, base.remaining - done)
+            guard let reason = pause(left) else { return false }
             pausedFor.withLock { $0 = $0 ?? reason }
             return true
         }
@@ -721,7 +777,8 @@ import os
         let records = AsyncChannel<(rowID: Int64, record: PhotoRecord)>()
         // Unbounded: a local miss must never wait for a busy remote lane. Records are a few hundred bytes.
         let remoteQueue = WorkQueue<(rowID: Int64, record: PhotoRecord)>()
-        let units = AsyncChannel<Unit>()
+        // Nil is a tick, sent while the lanes may be waiting for a listing: it lets a batch held short go out.
+        let units = AsyncChannel<Unit?>()
         let batches = AsyncChannel<[Unit]>()
         let job = options.job
         let scheduled = early?.scheduled ?? Scheduled()
@@ -746,7 +803,13 @@ import os
         @Sendable func recordUnavailable(_ item: (rowID: Int64, record: PhotoRecord)) throws(IndexError) {
             guard !Task.isCancelled else { return }
             switch job {
-            case .stills: try store.markUnavailable(item.rowID)
+            case .stills:
+                // Pixels the listing has since found changed may load: the photo is handed over again.
+                if let early {
+                    guard try early.unlessRepixeled(item.rowID, signature: item.record.contentSignature, { () throws(IndexError) in try store.markUnavailable(item.rowID) }) else { return }
+                } else {
+                    try store.markUnavailable(item.rowID)
+                }
             case .videoFrames: try store.markFramesUnreadable(item.rowID)
             }
             counters.withLock {
@@ -787,7 +850,7 @@ import os
                                 guard room > 0 else { break }
                                 let asked = job.isStills ? options.startingWith?() : nil
                                 if asked != start { (start, first, firstEnded) = (asked, nil, nil) }
-                                let limit = min(early != nil || start != nil ? Self.shortPage : Self.page, room)
+                                let limit = min(early != nil || options.startingWith != nil ? Self.shortPage : Self.page, room)
                                 let sourceIDs = sources()
                                 // Read before the page: photos that arrive while it is read are looked for next time.
                                 let arrival = early?.generation ?? 0
@@ -817,12 +880,15 @@ import os
                                 guard let page else {
                                     // Nothing is pending at either place. Beside a listing, more may come.
                                     guard let early, !lookedAgain else { break }
+                                    // From the top either way: the places may stand among older photos the index
+                                    // already held, below everything the listing hands over next.
                                     if let next = await early.arrival(after: seen) {
                                         seen = next
                                     } else {
-                                        // The listing has ended: once more from the top, for what was saved out of order.
-                                        (lookedAgain, first, rest, firstEnded) = (true, nil, nil, nil)
+                                        // The listing has ended: once more, for what was saved out of order.
+                                        lookedAgain = true
                                     }
+                                    (first, rest, firstEnded) = (nil, nil, nil)
                                     continue
                                 }
                                 let wanted = scheduled.rows.withLock { rows in page.filter { rows.insert($0.rowID).inserted } }
@@ -907,17 +973,33 @@ import os
                                 while try await workers.next() != nil { }
                             }
                         }
+                        if let early {
+                            lanes.addTask {
+                                while !early.isClosed, (try? await Task.sleep(for: Self.idleTick)) != nil { await units.send(nil) }
+                            }
+                        }
                         // The first error cancels the other lanes instead of waiting for them.
                         while try await lanes.next() != nil { }
                     }
                 }
                 // Collector: whole units in arrival order, up to one model batch of images; a full batch goes out at
-                // once, since the lanes may be waiting for a listing, and a short one when they are done. A unit is
-                // never split, so a video commits at once.
+                // once, and a short one when the lanes are done, or when a whole tick passed without a photo: they wait
+                // for the listing then. A unit is never split, so a video commits at once.
                 group.addTask {
                     var batch = [Unit]()
                     var count = 0
+                    var quiet = false
                     for await unit in units {
+                        guard let unit else {
+                            if quiet, !batch.isEmpty {
+                                await batches.send(batch)
+                                batch.removeAll(keepingCapacity: true)
+                                count = 0
+                            }
+                            quiet = true
+                            continue
+                        }
+                        quiet = false
                         if count + unit.frames.count > batchSize, !batch.isEmpty {
                             await batches.send(batch)
                             batch.removeAll(keepingCapacity: true)
@@ -940,7 +1022,7 @@ import os
                         var lastReport = ContinuousClock.now
                         for await batch in batches {
                             let vectors = try await encoder.embed(batch.flatMap { $0.frames.map(\.image) })
-                            var saved = [(rowID: Int64, vector: [Float], signature: String)](), failures = [(rowID: Int64, reason: String)]()
+                            var saved = [(rowID: Int64, vector: [Float], signature: String)](), failures = [(rowID: Int64, reason: String, signature: String)]()
                             var frames = [(rowID: Int64, frames: [(time: Double, vector: [Float])])]()
                             var offset = 0
                             for unit in batch {
@@ -949,7 +1031,7 @@ import os
                                 switch job {
                                 case .stills:
                                     if let vector = unitVectors.first ?? nil { saved.append((unit.rowID, vector, unit.signature)) }
-                                    else { failures.append((unit.rowID, "embedding failed")) }
+                                    else { failures.append((unit.rowID, "embedding failed", unit.signature)) }
                                 case .videoFrames:
                                     frames.append((unit.rowID, zip(unit.frames, unitVectors).compactMap { frame, vector in
                                         vector.map { (frame.time ?? 0, $0) }
@@ -958,19 +1040,19 @@ import os
                             }
                             // An encoder that finishes after the pass was stopped writes nothing.
                             try Task.checkCancellation()
-                            var kept = saved.count
+                            var kept = (vectors: saved.count, failures: failures.count)
                             switch job {
                             case .stills:
                                 if let early {
                                     kept = try early.save(saved, failures: failures, in: store)
                                 } else {
-                                    try store.saveEmbeddings(saved.map { ($0.rowID, $0.vector) }, failures: failures)
+                                    try store.saveEmbeddings(saved.map { ($0.rowID, $0.vector) }, failures: failures.map { ($0.rowID, $0.reason) })
                                 }
                             case .videoFrames: try store.saveFrames(frames)
                             }
                             counters.withLock {
-                                $0.embedded += kept + frames.count
-                                $0.failed += failures.count
+                                $0.embedded += kept.vectors + frames.count
+                                $0.failed += kept.failures
                             }
                             options.heard?()
                             if ContinuousClock.now - lastReport > .milliseconds(250) {

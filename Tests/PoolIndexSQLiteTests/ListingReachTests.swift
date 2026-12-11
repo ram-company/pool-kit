@@ -34,6 +34,19 @@ import Testing
         #expect(try store.pendingEmbeddings(after: nil, limit: 10).map(\.record.id) == ["edited", "new"])
     }
 
+    @Test func whatALaneMadeForAPhotoTheListingRemovedIsDropped() throws {
+        _ = try store.addListed([record("kept"), record("gone")], source: "a", reach: nil)
+        let rows = try store.rowIDs()
+        let (kept, gone) = (try #require(rows["kept"]), try #require(rows["gone"]))
+        try store.saveWatches([Watch(id: "w", text: "anything", sensitivity: .standard, since: .distantPast)])
+        // The whole listing no longer names `gone`, while a lane still holds its picture.
+        _ = try store.sync([record("kept")], source: "a")
+        try store.saveEmbeddings([(kept, [1, 0]), (gone, [0, 1])], failures: [(gone, "embedding failed")])
+        try store.markUnavailable(gone)
+        #expect(try store.progress() == IndexProgress(total: 1, embedded: 1, failed: 0, located: 0))
+        #expect(try store.photosAwaitingWatches(limit: 10).map(\.record.id) == ["kept"])
+    }
+
     @Test func theReachIsKeptAcrossOpeningsUntilAWholeListingIsSaved() throws {
         #expect(try store.listingReach(source: "a") == .none)
         let open = ListingReach.Open(after: Self.at(2), expected: 5)
