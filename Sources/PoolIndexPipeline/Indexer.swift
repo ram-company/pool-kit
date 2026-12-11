@@ -8,6 +8,9 @@ import Foundation
 public import PoolSearch
 @_spi(PoolCLI) public import PoolSources
 import Synchronization
+#if os(iOS) || os(visionOS)
+import os
+#endif
 
 /// Indexing as a streaming pipeline, so the encoder never waits on the slowest download:
 /// a feeder walks pending photos newest first; a local lane reads thumbnails on the Mac in
@@ -817,18 +820,34 @@ extension Indexer {
     /// Mac when there is one, else iCloud unless the source fetches nothing remote. `width` photos are
     /// in flight at once, each held at reading size.
     /// Without `network`, only images on the device are read; the rest stay unread for a later job.
+    /// How many photos the text reader reads at once. A reader such as Vision works on the caller's thread and waits on
+    /// its own locks there, so with every thread of the shared pool reading, nothing else on the pool (downloads handing
+    /// over, timeouts, saving) got a turn and reading slowed until it stopped.
+    /// - A Mac (`availableMemory` nil) keeps four threads free: 8 at once read 36 photos a second where 32 read 50.
+    /// - A phone keeps one free and reads with the rest while its memory allows a read per 200 MB: an iPhone 17 Pro Max
+    ///   read 31 photos a second 6 at once and 19 at 2 at once, where cores less four left it 2.
+    static func textReaders(cores: Int, availableMemory: UInt64?) -> Int {
+        guard let availableMemory else { return max(2, cores - 4) }
+        return min(max(2, cores - 1), max(2, Int(availableMemory / (200 << 20))))
+    }
+
+    /// What the system lets this process still allocate, where it says (iOS and visionOS); nil on a Mac.
+    static var availableMemory: UInt64? {
+        #if os(iOS) || os(visionOS)
+        UInt64(os_proc_available_memory())
+        #else
+        nil
+        #endif
+    }
+
     public func readText(source: any AssetSource, query: PhotoQuery, width: Int = 32, network: Bool = true) async throws(IndexingError<Failure>) -> TextSummary {
         let start = ContinuousClock.now
         var read = 0, withText = 0
         guard let scoped = Self.scope(query, to: source) else { return TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero) }
         defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
         let reader = text
-        // A reader such as Vision works on the caller's thread and waits on its own locks there, so with
-        // every thread of the shared pool reading, nothing else on the pool (downloads handing over,
-        // timeouts, saving) got a turn and reading slowed until it stopped. Four threads stay free;
-        // 8 at once read 36 photos a second where 32 read 50.
         let turns = WorkQueue<Void>()
-        for _ in 0..<max(2, ProcessInfo.processInfo.activeProcessorCount - 4) { turns.push(()) }
+        for _ in 0..<Self.textReaders(cores: ProcessInfo.processInfo.activeProcessorCount, availableMemory: Self.availableMemory) { turns.push(()) }
         let unreadable = try await runJob(
             // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
             width: max(1, width), batch: 32,

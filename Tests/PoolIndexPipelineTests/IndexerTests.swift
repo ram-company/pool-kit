@@ -344,6 +344,16 @@ struct IndexerTests {
         #expect(Indexer<ModelError>.photoHeadLabel(isScreenshot: false, label("Food", inPool: true))?.category == "Food")
     }
 
+    /// A Mac leaves four threads to the pool; a phone reads with all but one while it has the memory, and two at least.
+    @Test func textReadsAsManyAtOnceAsThePlatformAllows() {
+        let gigabyte: UInt64 = 1 << 30
+        #expect(Indexer<ModelError>.textReaders(cores: 12, availableMemory: nil) == 8)
+        #expect(Indexer<ModelError>.textReaders(cores: 6, availableMemory: nil) == 2)
+        #expect(Indexer<ModelError>.textReaders(cores: 6, availableMemory: 3 * gigabyte) == 5)
+        #expect(Indexer<ModelError>.textReaders(cores: 6, availableMemory: 600 << 20) == 3)
+        #expect(Indexer<ModelError>.textReaders(cores: 6, availableMemory: 100 << 20) == 2)
+    }
+
     @Test func passesPrefetchPagesAndClearWhenDone() async throws {
         final class PrefetchingSource: BatchAssetLookup {
             let backing: InMemoryAssetSource
