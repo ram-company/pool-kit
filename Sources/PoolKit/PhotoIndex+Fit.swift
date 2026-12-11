@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import PoolLicensingURLSession
 @_spi(PoolCLI) import PoolModels
@@ -27,20 +28,10 @@ extension PhotoIndex {
         guard config.model.id == SearchModel.siglip2.id else {
             throw .notSupported("Fits are measured for SigLIP 2 only, not \(config.model.id).")
         }
+        guard !items.isEmpty else { return FitDraft(entries: []) }
         license.noteUse()
-        var vectors = [[Float]]()
-        var bars = [FitBars]()
-        for item in items {
-            switch item.content {
-            case .text(let text):
-                vectors.append(try await embedding(of: text).values)
-                bars.append(.siglip2Text)
-            case .image(let image):
-                vectors.append(try await embedding(of: image).values)
-                bars.append(.siglip2Image)
-            }
-        }
-        let tally = try await ownPhotos(now: now, calendar: calendar, { FitTally(items: vectors) }) { tally, _, daysAgo, vector in
+        let bars = items.map { item in if case .text = item.content { FitBars.siglip2Text } else { FitBars.siglip2Image } }
+        let tally = try await ownPhotos(now: now, calendar: calendar, { () async throws(PhotoIndexError) in FitTally(items: try await self.vectors(of: items)) }) { tally, _, daysAgo, vector in
             tally.add(daysAgo: daysAgo, vector: vector)
         }
         let unsure = { (reason: ProfileUnknown) in FitDraft(entries: items.map { .init(id: $0.id, fit: 0.5) }, unknown: reason) }
@@ -48,5 +39,19 @@ extension PhotoIndex {
         guard tally.days >= 30 else { return unsure(.tooFewPhotos) }
         let scores = tally.scores()
         return FitDraft(entries: items.indices.map { .init(id: items[$0].id, fit: bars[$0].fit(scores[$0])) })
+    }
+
+    /// Each item's vector, in order: the pictures in the encoder's batches, the texts one by one.
+    private func vectors(of items: [FitItem]) async throws(PhotoIndexError) -> [[Float]] {
+        var vectors = [[Float]](repeating: [], count: items.count)
+        var pictures = [(index: Int, image: CGImage)]()
+        for (index, item) in items.enumerated() {
+            switch item.content {
+            case .text(let text): vectors[index] = try await embedding(of: text).values
+            case .image(let image): pictures.append((index, image))
+            }
+        }
+        for (picture, embedding) in zip(pictures, try await embeddings(of: pictures.map(\.image))) { vectors[picture.index] = embedding.values }
+        return vectors
     }
 }
