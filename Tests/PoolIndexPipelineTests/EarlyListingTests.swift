@@ -6,68 +6,9 @@ import Foundation
 @_spi(PoolCLI) import PoolModels
 import PoolSearch
 @_spi(PoolCLI) import PoolSources
+import PoolSourcesTesting
 import Synchronization
 import Testing
-
-/// A source that hands its listing over in runs, newest first, and can be held or failed between two runs.
-struct RunsSource: ChunkedListing {
-    final class Log: Sendable {
-        /// The photos whose image was asked for, in order.
-        let loaded = Mutex<[String]>([])
-        /// What each listing was asked to read ahead.
-        let starts = Mutex<[ListingStart?]>([])
-        let images: Mutex<[String: CGImage]>
-
-        init(images: [String: CGImage]) {
-            self.images = Mutex(images)
-        }
-    }
-
-    let id = "memory"
-    /// Newest first.
-    var records: [PhotoRecord]
-    var run = 2
-    let log: Log
-    /// Asked before each run but the first, with the photos handed over so far; an error ends the listing there.
-    var between: @Sendable (_ handed: Int) async -> SourceError? = { _ in nil }
-    /// Told after each run is handed over.
-    var after: @Sendable (_ handed: Int) -> Void = { _ in }
-
-    func requireAccess() throws(SourceError) { }
-    func assets() async throws(SourceError) -> [PhotoRecord] { records }
-    func listingCount() async -> Int { records.count }
-    func assets(reusing stored: [String: StoredDetails], listed: @escaping @Sendable (Int) -> Void) async throws(SourceError) -> [PhotoRecord] { records }
-
-    func assets(
-        reusing stored: [String: StoredDetails], listed: @escaping @Sendable (Int) -> Void, startingWith start: ListingStart?,
-        chunk: @escaping @Sendable (ListingChunk) -> Void,
-    ) async throws(SourceError) -> [PhotoRecord] {
-        log.starts.withLock { $0.append(start) }
-        if let start {
-            let ahead = records.filter { record in
-                guard let date = record.creationDate else { return false }
-                return start.from.map { date >= $0 } ?? true && start.to.map { date < $0 } ?? true
-            }
-            chunk(ListingChunk(records: ahead, isAhead: true))
-        }
-        var handed = 0
-        while handed < records.count {
-            if handed > 0, let failure = await between(handed) { throw failure }
-            let next = Array(records[handed..<min(handed + run, records.count)])
-            chunk(ListingChunk(records: next, isAhead: false))
-            handed += next.count
-            listed(handed)
-            after(handed)
-        }
-        return records
-    }
-
-    func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage {
-        log.loaded.withLock { $0.append(asset.id) }
-        guard let image = log.images.withLock({ $0[asset.id] }) else { throw .missing }
-        return image
-    }
-}
 
 /// A plain source that notes the order its images are asked for in.
 final class LoadOrderSource: AssetSource {
@@ -165,7 +106,7 @@ struct EarlyListingTests {
     }
 
     func source(_ records: [PhotoRecord], run: Int = 2) -> RunsSource {
-        RunsSource(records: records, run: run, log: RunsSource.Log(images: Dictionary(uniqueKeysWithValues: records.map { ($0.id, red) })))
+        RunsSource(records: records, run: run, images: Dictionary(uniqueKeysWithValues: records.map { ($0.id, red) }))
     }
 
     func indexer(_ backend: some EmbeddingBackend<ModelError> = ColorBackend()) -> Indexer<ModelError> {
