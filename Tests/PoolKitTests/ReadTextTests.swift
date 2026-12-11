@@ -150,12 +150,16 @@ private struct OneCity: PlaceLookupLoading {
         defer { try? FileManager.default.removeItem(at: directory) }
         let config = try config()
         let index = PhotoIndex(config: config)
+        let records = try await #require(config.photoLibrary).assets()
         let empty = try config.openIndex(config.model.signature, config.people, .writing)
-        #expect(await index.likelyScores(empty, scope: PhotoQuery(), prompts: LikelyOrder.text) == nil)
+        #expect(await index.likelyScores(empty, scope: PhotoQuery(), candidates: records, prompts: LikelyOrder.text) == nil)
         try await index.index()
         let store = try config.openIndex(config.model.signature, config.people, .writing)
-        let scores = try #require(await index.likelyScores(store, scope: PhotoQuery(), prompts: LikelyOrder.text))
+        let scores = try #require(await index.likelyScores(store, scope: PhotoQuery(), candidates: records, prompts: LikelyOrder.text))
         #expect(Set(scores.keys) == ["pass", "receipt", "beach"])
+        // Only the photos left to download are scored.
+        let some = try #require(await index.likelyScores(store, scope: PhotoQuery(), candidates: records.filter { $0.id == "pass" }, prompts: LikelyOrder.text))
+        #expect(Set(some.keys) == ["pass"])
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aQueryNarrowsTheJobAndCoverageCountsWhatIsLeft() async throws {

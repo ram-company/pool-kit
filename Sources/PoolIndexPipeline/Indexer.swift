@@ -848,7 +848,7 @@ extension Indexer {
     /// a reason ends the job after the photos in flight and comes back with what it read.
     package func readText(
         source: any AssetSource, query: PhotoQuery, width: Int, network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?,
-        likely: (@Sendable (PhotoRecord) -> Float?)? = nil,
+        likely: Likely? = nil,
     ) async throws(IndexingError<Failure>) -> (summary: TextSummary, paused: IndexPause?) {
         let start = ContinuousClock.now
         var paused: IndexPause?
@@ -868,7 +868,16 @@ extension Indexer {
             var scheduled = 0, paged = 0
             // The downloads go in a fixed order made once, so photos read meanwhile cannot shift the pages.
             var plan: [(rowID: Int64, record: PhotoRecord)]?
-            if downloads, let likely { plan = Self.likelyFirst(try allPending(pending), score: likely) }
+            if downloads, let likely {
+                // Not when the power setting says stop: neither the plan nor the scoring runs on a hot device.
+                if let pause, let reason = pause(1) {
+                    paused = reason
+                    break
+                }
+                let candidates = try allPending(pending)
+                let scores = candidates.isEmpty ? nil : await likely(candidates.map(\.record))
+                plan = Self.likelyFirst(candidates) { scores?[$0.id] }
+            }
             unreadable = try await runJob(
                 // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
                 width: max(1, width), batch: 32,
@@ -904,6 +913,10 @@ extension Indexer {
         return (TextSummary(read: read, withText: withText, unreadable: unreadable, duration: ContinuousClock.now - start, paused: paused), paused)
     }
 }
+
+/// Scores, by photo id, for the photos a job is about to download, asked once when its download round starts; nil keeps
+/// the newest-first order.
+package typealias Likely = @Sendable (_ candidates: [PhotoRecord]) async -> [String: Float]?
 
 /// Where a job's paging stands: in the store's newest-first order, or at a place in a fixed order made for its downloads.
 enum JobCursor: Sendable {

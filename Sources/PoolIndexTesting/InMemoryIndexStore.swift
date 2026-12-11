@@ -94,7 +94,8 @@ import Synchronization
     }
 
     private static func sortKey(_ photo: StoredPhoto) -> PendingCursor {
-        PendingCursor(creationDate: photo.record.creationDate?.timeIntervalSince1970 ?? -1, rowID: photo.rowID)
+        // Undated photos last, as SQLite pages them.
+        PendingCursor(creationDate: photo.record.creationDate?.timeIntervalSince1970 ?? -.infinity, rowID: photo.rowID)
     }
 
     /// Newest first, then by row, after `cursor`.

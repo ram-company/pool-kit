@@ -432,8 +432,7 @@ public final class PhotoIndex: Sendable, Observable {
         // A photo at reading size is far larger than at the model's: no more in flight than a pass loads at once.
         let width = config.indexOptions.localWorkers
         // Photos only in iCloud go in the order of how likely they are to hold text.
-        let scores = network ? await likelyScores(store, scope: scope, prompts: LikelyOrder.text) : nil
-        let likely = scores.map { scores in { @Sendable (record: PhotoRecord) -> Float? in scores[record.id] } }
+        let likely: Likely = { [self] candidates in await likelyScores(store, scope: scope, candidates: candidates, prompts: LikelyOrder.text) }
         let result = await following(indexer, publish: report) { () async -> Result<(summary: TextSummary, paused: IndexPause?), PhotoIndexError> in
             do throws(IndexingError<PhotoIndexError>) {
                 return .success(try await indexer.readText(source: source, query: scope, width: width, network: network, pause: pause, likely: likely))

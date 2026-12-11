@@ -288,8 +288,8 @@ extension PhotoIndex {
         // The power setting weighs the photos this job has left, as a pass's check weighs its own.
         let left = pause.map { pause in { @Sendable (_: Int) in pause(max(0, unread - done.withLock { $0 })) } }
         // Photos only in iCloud go in the order of how likely they are to show a person, or text when it rides along.
-        let scores = network ? await likelyScores(store, scope: scope, prompts: LikelyOrder.person + (alsoText ? LikelyOrder.text : [])) : nil
-        let likely = scores.map { scores in { @Sendable (record: PhotoRecord) -> Float? in scores[record.id] } }
+        let prompts = LikelyOrder.person + (alsoText ? LikelyOrder.text : [])
+        let likely: Likely = { [self] candidates in await likelyScores(store, scope: scope, candidates: candidates, prompts: prompts) }
         let result = await following(indexer, publish: report) { [writer] () async -> Result<FaceSummary, PhotoIndexError> in
             do throws(IndexingError<PhotoIndexError>) {
                 return .success(try await indexer.readFaces(

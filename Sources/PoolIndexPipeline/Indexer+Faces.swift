@@ -34,11 +34,11 @@ extension Indexer {
     /// The face job. Photos on the device are read first and, with `network`, the ones only in iCloud after, so a library
     /// whose newest photos are on the device has their faces before the first download. With `alsoText`, each photo whose
     /// text is unread has it read from the same picture, so a photo only in iCloud is downloaded once for both. With
-    /// `likely`, the downloads go in the order of its score (`likelyFirst`).
+    /// `likely`, the downloads go in the order of the scores it gives the photos left for them (`likelyFirst`).
     package func readFaces(
         source: any AssetSource, query: PhotoQuery, reader: any FaceReading, width: Int, side: CGFloat,
         network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?, heard: (@Sendable () -> Void)?, alsoText: Bool,
-        likely: (@Sendable (PhotoRecord) -> Float?)?,
+        likely: Likely?,
     ) async throws(IndexingError<Failure>) -> (faces: FaceSummary, textRead: Int) {
         let start = ContinuousClock.now
         var read = 0, faces = 0, textRead = 0, unreadable = 0
@@ -58,7 +58,16 @@ extension Indexer {
             var scheduled = 0, paged = 0
             // The downloads go in a fixed order made once, so photos read meanwhile cannot shift the pages.
             var plan: [(rowID: Int64, record: PhotoRecord)]?
-            if downloads, let likely { plan = Self.likelyFirst(try allPending(pending), score: likely) }
+            if downloads, let likely {
+                // Not when the power setting says stop: neither the plan nor the scoring runs on a hot device.
+                if let pause, let reason = pause(1) {
+                    paused = reason
+                    break
+                }
+                let candidates = try allPending(pending)
+                let scores = candidates.isEmpty ? nil : await likely(candidates.map(\.record))
+                plan = Self.likelyFirst(candidates) { scores?[$0.id] }
+            }
             unreadable = try await runJob(
                 // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
                 width: max(1, width), batch: 32,

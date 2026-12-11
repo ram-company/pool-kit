@@ -372,12 +372,12 @@ struct IndexerTests {
         let scores: [String: Float] = ["green": 0.1, "located": 0.9]
         _ = try await indexer().readFaces(
             source: cloud, query: PhotoQuery(), reader: FixedFaceReader { _ in [] }, width: 1, side: 64, network: true, pause: nil, heard: nil,
-            alsoText: false, likely: { scores[$0.id] })
+            alsoText: false, likely: { _ in scores })
         #expect(cloud.loads.withLock { $0 } == ["red", "located", "green"])
 
         let unscored = CloudSource(backing: source, remote: ["red", "green", "located"])
         let text = try await indexer(text: FixedTextReader(text: "x")).readText(
-            source: unscored, query: PhotoQuery(), width: 1, network: true, pause: nil, likely: { $0.id == "located" ? 0.5 : nil })
+            source: unscored, query: PhotoQuery(), width: 1, network: true, pause: nil, likely: { _ in ["located": 0.5] })
         #expect(text.summary.read == 3)
         // `located` is the only one scored; the others keep newest first after it.
         #expect(unscored.loads.withLock { $0 } == ["located", "red", "green"])
