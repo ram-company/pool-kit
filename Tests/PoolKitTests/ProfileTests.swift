@@ -7,6 +7,7 @@ import PoolDownloadsTesting
 @_spi(PoolCLI) import PoolPeopleTesting
 @_spi(PoolCLI) @testable import PoolProfileHead
 import PoolSourcesTesting
+import Synchronization
 import Testing
 
 @Suite struct ProfileTests {
@@ -33,6 +34,11 @@ import Testing
 
     /// A green photo every third day for 200 days, and a red one every `redEvery` days.
     private func library(redEvery: Int = 14, redsAreScreenshots: Bool = false) throws -> SharingSource {
+        let (records, images) = try pictures(redEvery: redEvery, redsAreScreenshots: redsAreScreenshots)
+        return SharingSource(records: records, images: images)
+    }
+
+    private func pictures(redEvery: Int = 14, redsAreScreenshots: Bool = false) throws -> (records: [PhotoRecord], images: [String: CGImage]) {
         var images = [String: CGImage]()
         var records = [PhotoRecord]()
         func add(_ id: String, daysAgo: Int, red: Bool, screenshot: Bool = false) throws {
@@ -48,10 +54,10 @@ import Testing
         }
         for day in 0..<200 { try add("green-\(day)", daysAgo: day * 3, red: false) }
         for week in 0..<40 { try add("red-\(week)", daysAgo: week * redEvery, red: true, screenshot: redsAreScreenshots) }
-        return SharingSource(records: records, images: images)
+        return (records, images)
     }
 
-    @available(macOS 26, iOS 26, visionOS 26, *) private func index(_ source: SharingSource, head: ProfileHead? = ProfileTests.head, limit: Int? = nil) -> PhotoIndex {
+    @available(macOS 26, iOS 26, visionOS 26, *) private func index(_ source: any AssetSource, head: ProfileHead? = ProfileTests.head, limit: Int? = nil) -> PhotoIndex {
         var config = PoolConfig.testing(directory: directory)
         config.indexOptions.limit = limit
         config.photoLibrary = source
@@ -177,5 +183,44 @@ import Testing
         #expect(profile.entries.map(\.value) == [.unknown(.tooFewPhotos), .unknown(.tooFewPhotos)])
         #expect(profile.entries.map(\.coverage) == [1, 1])
         #expect(try await photos.fit(of: [FitItem(id: "r", text: "red")], now: now, calendar: calendar).unknown == .tooFewPhotos)
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func whileTheLibraryIsStillListedAWindowCountsOnlyAsFarAsTheListingHasReached() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (records, images) = try pictures()
+        let newestFirst = records.sorted { ($0.creationDate ?? .distantPast, $0.id) > ($1.creationDate ?? .distantPast, $1.id) }
+        var source = RunsSource(id: "photos", records: newestFirst, run: 120, images: images)
+        let index = Mutex<PhotoIndex?>(nil)
+        let midway = Mutex<(profile: PhotoProfile, fit: PhotoFit)?>(nil)
+        source.between = { [now, calendar] _ in
+            guard let photos = index.withLock({ $0 }) else { return nil }
+            // The listing goes no further until its first run has its vectors and a profile has been read from them.
+            for _ in 0..<500 {
+                if let profile = try? await photos.profile([.dog, .houseplants], now: now, calendar: calendar), profile.library?.photos == 120,
+                   let fit = try? await photos.fit(of: [FitItem(id: "r", text: "red")], now: now, calendar: calendar) {
+                    midway.withLock { $0 = (profile, fit) }
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return nil
+        }
+        let photos = self.index(source)
+        index.withLock { $0 = photos }
+        try await photos.index()
+
+        let read = try #require(midway.withLock { $0 })
+        let reached = try #require(newestFirst[119].creationDate)
+        let listedDays = try #require(calendar.dateComponents([.day], from: reached, to: now).day)
+        #expect(try #require(dog(read.profile)) > 0.9)
+        #expect(read.profile.entries[1].value == .unknown(.stillIndexing))
+        #expect(read.profile.entries[0].coverage < 1)
+        #expect(abs(read.profile.entries[0].coverage - Double(listedDays / 7) / 104) < 0.02)
+        #expect(read.fit.coverage == read.profile.entries[0].coverage)
+        #expect(read.fit.likely == ["r"])
+
+        let whole = try await photos.profile([.dog, .houseplants], now: now, calendar: calendar)
+        #expect(whole.entries.map(\.coverage) == [1, 1])
+        #expect(whole.entries[1].value == .unknown(.noEvidence))
     }
 }
