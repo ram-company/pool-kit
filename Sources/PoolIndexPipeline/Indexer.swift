@@ -847,7 +847,7 @@ extension Indexer {
     /// `readText(source:query:width:network:)`, asking `pause` before each photo starts with the photos left in its page;
     /// a reason ends the job after the photos in flight and comes back with what it read. With `oldest`, only stills at that
     /// place in the newest-first order or newer are read (`oldest(ofNewest:in:_:)`). With the network, the stills are read a
-    /// run of `jobRun` at a time, newest run first (`runs(of:through:downloading:_:)`).
+    /// run of `jobRun` unread ones at a time, newest run first (`runs(of:through:downloading:pending:_:)`).
     package func readText(
         source: any AssetSource, query: PhotoQuery, width: Int, network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?,
         likely: Likely? = nil, through oldest: PendingCursor? = nil,
@@ -861,8 +861,9 @@ extension Indexer {
         let turns = WorkQueue<Void>()
         for _ in 0..<Self.textReaders(cores: ProcessInfo.processInfo.activeProcessorCount, availableMemory: Self.availableMemory) { turns.push(()) }
         var unreadable = 0
-        // A run of the newest stills at a time: in each, photos on the device first, then the ones only in iCloud.
-        try await runs(of: scoped, through: oldest, downloading: network) { (run: Run) async throws(IndexingError<Failure>) in
+        // A run of the newest unread stills at a time: in each, photos on the device first, then the ones only in iCloud.
+        let unread = { [store] (cursor: PendingCursor?) throws(IndexError) in try store.pendingTextNewestFirst(scoped, after: cursor, limit: 256) }
+        try await runs(of: scoped, through: oldest, downloading: network, pending: unread) { (run: Run) async throws(IndexingError<Failure>) in
             func pending(after cursor: PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?) {
                 let (rows, last) = Self.through(run.through, try store.pendingTextNewestFirst(scoped, after: cursor ?? run.after, limit: 256))
                 return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, last)
@@ -950,14 +951,8 @@ extension Indexer {
     /// Where the newest `count` stills of `scoped` end, read or not: the last one's place in the newest-first order, or nil
     /// when `scoped` holds no more than `count`, so a job reads them all.
     package static func oldest(ofNewest count: Int, in scoped: PhotoQuery, _ store: any IndexStore<IndexError>) throws(IndexError) -> PendingCursor? {
-        try end(ofNext: count, after: nil, in: scoped, store)
-    }
-
-    /// Where the `count` stills of `scoped` that come after `after` in the newest-first order end, read or not: the last
-    /// one's place, or nil when no more than `count` are left.
-    static func end(ofNext count: Int, after: PendingCursor?, in scoped: PhotoQuery, _ store: any IndexStore<IndexError>) throws(IndexError) -> PendingCursor? {
         var seen = 0
-        var cursor = after
+        var cursor: PendingCursor?
         while true {
             if Task.isCancelled { throw .cancelled }
             let rows = try store.stillsNewestFirst(scoped, after: cursor, limit: 1024)
@@ -970,22 +965,48 @@ extension Indexer {
         }
     }
 
-    /// How many stills a job that downloads reads before it goes on to older ones. Inside a run the photos on the device
-    /// come first and the downloads after, so with one run over a whole library every old photo on the device would be
-    /// read before the first recent one that needs a download.
+    /// How many unread stills a job that downloads reads before it goes on to older ones. Inside a run the photos on the
+    /// device come first and the downloads after, so with one run over a whole library every old photo on the device
+    /// would be read before the first recent one that needs a download.
     package static var jobRun: Int { 1_000 }
 
-    /// A stretch of a job's stills in the newest-first order: those after `after`, down to `through`; nil is the newest
-    /// still, and the oldest.
+    /// A stretch of a job's unread stills in the newest-first order: those after `after`, down to `through`; nil is the
+    /// newest still, and the oldest.
     struct Run {
         var after: PendingCursor?
         var through: PendingCursor?
     }
 
-    /// Gives `body` the stills of `scoped` down to `oldest`, a run of `jobRun` at a time, newest run first, until it
-    /// answers false. A job that downloads nothing reads them in one run: its order is newest first either way.
+    /// Where the run of `jobRun` unread stills after `after` ends: its last still's place, or nil when no more than
+    /// that are left down to `oldest`, so the run takes them all. `pending` pages the job's unread stills newest first.
+    static func end(
+        ofRunAfter after: PendingCursor?, through oldest: PendingCursor?, in scoped: PhotoQuery,
+        _ pending: (PendingCursor?) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)],
+    ) throws(IndexError) -> PendingCursor? {
+        var seen = 0
+        var cursor = after
+        var end: PendingCursor?
+        while true {
+            if Task.isCancelled { throw .cancelled }
+            let (rows, last) = through(oldest, try pending(cursor))
+            for row in rows where scoped.containsRegion(row.record) {
+                // One more than a run holds: the run before it ends at its own last still.
+                if seen == jobRun { return end }
+                seen += 1
+                end = row.cursor
+            }
+            guard let last else { return nil }
+            cursor = last
+        }
+    }
+
+    /// Gives `body` the job's unread stills down to `oldest`, a run of `jobRun` at a time, newest run first, until it
+    /// answers false; `pending` pages them newest first. A still a run could not read stays behind it, for the next
+    /// job. A job that downloads nothing reads them in one run: its order is newest first either way.
     func runs(
-        of scoped: PhotoQuery, through oldest: PendingCursor?, downloading: Bool, _ body: (Run) async throws(IndexingError<Failure>) -> Bool,
+        of scoped: PhotoQuery, through oldest: PendingCursor?, downloading: Bool,
+        pending: (PendingCursor?) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)],
+        _ body: (Run) async throws(IndexingError<Failure>) -> Bool,
     ) async throws(IndexingError<Failure>) {
         guard downloading else {
             _ = try await body(Run(after: nil, through: oldest))
@@ -993,10 +1014,8 @@ extension Indexer {
         }
         var after: PendingCursor?
         while true {
-            let end = try indexed { () throws(IndexError) in try Self.end(ofNext: Self.jobRun, after: after, in: scoped, store) }
-            // The run that reaches `oldest`, or the last still, is the last one.
-            let isLast = end.map { end in oldest.map { (end.creationDate, end.rowID) <= ($0.creationDate, $0.rowID) } ?? false } ?? true
-            guard try await body(Run(after: after, through: isLast ? oldest : end)), !isLast else { return }
+            let end = try indexed { () throws(IndexError) in try Self.end(ofRunAfter: after, through: oldest, in: scoped, pending) }
+            guard try await body(Run(after: after, through: end ?? oldest)), let end else { return }
             after = end
         }
     }
