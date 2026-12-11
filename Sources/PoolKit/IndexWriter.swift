@@ -154,6 +154,28 @@ final class IndexWriter: Sendable, Observable {
         var revision = 0
     }
 
+    /// The photos the directory's passes embed first, with the ask that named them: the last one still waiting for its pass.
+    private let start = Mutex<(query: PhotoQuery?, ask: Int)>((nil, 0))
+
+    /// Where a pass of the directory starts now; nil for the newest photos. A running pass reads it before each page.
+    var startingWith: PhotoQuery? { start.withLock { $0.query } }
+
+    /// Makes `query` where the directory's passes start, the running one from its next page, and gives the ask's
+    /// number for `endStart(_:)`.
+    func start(with query: PhotoQuery) -> Int {
+        start.withLock { start in
+            start = (query, start.ask + 1)
+            return start.ask
+        }
+    }
+
+    /// The call that asked has its pass: passes start with the newest again, unless a later call asked meanwhile.
+    func endStart(_ ask: Int) {
+        start.withLock { start in
+            if start.ask == ask { start.query = nil }
+        }
+    }
+
     /// How many times a running pass said something new or did work in this process; it only grows.
     var heard: Int { state.withLock { $0.heard } }
 

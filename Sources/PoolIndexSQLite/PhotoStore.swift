@@ -326,7 +326,7 @@ extension String {
             for (index, record) in records.enumerated() {
                 switch try Self.settle(record, held: existing[record.id], firstStored: firstStored, db: db) {
                 case .inserted: inserted += 1
-                case .updated: updated += 1
+                case .updated, .repixeled: updated += 1
                 case .unchanged: break
                 }
                 saved.row(index + 1, of: total)
@@ -336,10 +336,55 @@ extension String {
                 saved.row(records.count + index + 1, of: total)
             }
             try Self.savePosition(position, source: source, db: db)
+            try db.execute(sql: "DELETE FROM listing_reach WHERE source = ?", arguments: [source])
             return SyncSummary(inserted: inserted, updated: updated, deleted: gone.count, total: records.count)
         }
         saved.row(rows, of: rows)
         return summary
+    }
+
+    /// Settles photos a first listing has read before it ends, with how far it has got. Nothing is removed, and a
+    /// source whose whole listing is saved keeps no reach: it is whole.
+    public func addListed(_ records: [PhotoRecord], source: String, reach: ListingReach.Open?) throws(IndexError) -> ListedSummary {
+        try write { db in
+            let existing = try Self.held(db, source: source, ids: records.map(\.id))
+            var summary = ListedSummary()
+            for record in records {
+                switch try Self.settle(record, held: existing[record.id], firstStored: nil, db: db) {
+                case .inserted: summary.inserted += 1
+                case .updated: summary.updated += 1
+                case .repixeled(let rowID):
+                    summary.updated += 1
+                    summary.repixeled[rowID] = record.contentSignature
+                case .unchanged: break
+                }
+            }
+            if let reach, try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM source_listed WHERE source = ?)", arguments: [source]) != true {
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO listing_reach (source, after, expected) VALUES (?, ?, ?)",
+                    arguments: [source, reach.after?.timeIntervalSince1970, reach.expected])
+            }
+            return summary
+        }
+    }
+
+    public func listingReach(source: String) throws(IndexError) -> ListingReach {
+        try read { db in
+            if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM source_listed WHERE source = ?)", arguments: [source]) == true { return .whole }
+            guard let row = try Row.fetchOne(db, sql: "SELECT after, expected FROM listing_reach WHERE source = ?", arguments: [source]) else { return .none }
+            return .open(ListingReach.Open(after: (row["after"] as Double?).map(Date.init(timeIntervalSince1970:)), expected: row["expected"]))
+        }
+    }
+
+    /// The photos first listings still under way have counted and not yet handed over. At least one for each, also
+    /// when its source cannot count ahead or has grown since: an index is not complete before its listing is whole.
+    static func unlisted(_ db: Database) throws -> Int {
+        var unlisted = 0
+        for row in try Row.fetchAll(db, sql: "SELECT source, expected FROM listing_reach") {
+            let held = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo WHERE source = ?", arguments: [row["source"] as String]) ?? 0
+            unlisted += max(1, ((row["expected"] as Int?) ?? 0) - held)
+        }
+        return unlisted
     }
 
     public func changePosition(source: String) throws(IndexError) -> Data? {
@@ -360,7 +405,7 @@ extension String {
             for record in changes.changed {
                 switch try Self.settle(record, held: existing[record.id], firstStored: firstStored, db: db) {
                 case .inserted: inserted += 1
-                case .updated: updated += 1
+                case .updated, .repixeled: updated += 1
                 case .unchanged: break
                 }
             }
@@ -409,7 +454,7 @@ extension String {
 
     private static func marks(_ count: Int) -> String { Array(repeating: "?", count: count).joined(separator: ", ") }
 
-    private enum Settled { case inserted, updated, unchanged }
+    private enum Settled { case inserted, updated, repixeled(Int64), unchanged }
 
     /// One listed photo against its row: the vector and what was read from the pixels stay unless the pixels changed.
     private static func settle(_ record: PhotoRecord, held current: Held?, firstStored: Date?, db: Database) throws -> Settled {
@@ -426,6 +471,7 @@ extension String {
             try db.execute(sql: "DELETE FROM photo_text WHERE rowid = ?", arguments: [current.rowID])
             try db.execute(sql: "DELETE FROM face WHERE photoID = ?", arguments: [current.rowID])
             try db.execute(sql: "DELETE FROM face_pass WHERE photoID = ?", arguments: [current.rowID])
+            return .repixeled(current.rowID)
         }
         return .updated
     }
@@ -524,6 +570,7 @@ extension String {
             try db.execute(sql: "DELETE FROM source WHERE id = ?", arguments: [id])
             try db.execute(sql: "DELETE FROM source_position WHERE source = ?", arguments: [id])
             try db.execute(sql: "DELETE FROM source_listed WHERE source = ?", arguments: [id])
+            try db.execute(sql: "DELETE FROM listing_reach WHERE source = ?", arguments: [id])
             try db.execute(sql: "DELETE FROM photo WHERE source = ?", arguments: [id])
             return db.changesCount
         }
@@ -597,6 +644,27 @@ extension String {
         let arguments: StatementArguments = [signature, signature, sourceList, sourceList]
         return try read { db in
             try Self.newestFirst(in: db, from: join, clauses: clauses, arguments: arguments, after: cursor, limit: limit)
+        }
+    }
+
+    /// `pendingEmbeddings(from:after:limit:)` among the photos `query`'s SQL filters leave in.
+    public func pendingEmbeddings(
+        matching query: PhotoQuery, from sources: Set<String>?, after cursor: PendingCursor?, limit: Int,
+    ) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
+        let sourceList = try Self.sourceList(sources)
+        let signature = signature
+        let join = "photo LEFT JOIN embedding ON embedding.photoID = photo.rowid AND embedding.signature = ?"
+        let filters = Self.filters(for: query, preferDateOrder: true)
+        let clauses = [
+            "embedding.photoID IS NULL",
+            "NOT EXISTS (SELECT 1 FROM embedding_failure WHERE photoID = photo.rowid AND signature IN ('', ?))",
+            "(? IS NULL OR +photo.source IN (SELECT value FROM json_each(?)))",
+        ] + filters.clauses
+        var arguments: StatementArguments = [signature, signature, sourceList, sourceList]
+        _ = arguments.append(contentsOf: filters.arguments)
+        let statementArguments = arguments
+        return try read { db in
+            try Self.newestFirst(in: db, from: join, clauses: clauses, arguments: statementArguments, after: cursor, limit: limit)
         }
     }
 

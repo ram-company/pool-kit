@@ -198,6 +198,46 @@ public final class PhotoIndex: Sendable, Observable {
         try await index(options: config.indexOptions, origin: .app)
     }
 
+    /// `index()`, starting with the photos `query`'s filters leave in: they are embedded first, newest first, then
+    /// every other photo, newest first, so it says where a pass starts and never what it covers. Its texts, order and
+    /// paging are not used; a filter by person is refused, and filters that cancel each other out are refused as
+    /// `.search(.invalidQuery(…))`. On a first index the Photos library reads the photos its dates, kinds and
+    /// favourites name ahead of its listing, up to 4,096 of them, so they are the first to become searchable; a
+    /// region counts from the moment the listing, which reads newest first, reaches its photos, and an album, event
+    /// or place once the pass has saved them. Asked while a pass of the directory runs, it turns that pass to these
+    /// photos from its next page, about 250 photos on, and then joins the pass after it, as `index()` does. The order
+    /// lasts until the call returns or a later call names another; `IndexOptions.limit` counts in it.
+    @discardableResult
+    @concurrent public func index(startingWith query: PhotoQuery) async throws(PhotoIndexError) -> IndexSummary {
+        try await starting(with: query) { () async throws(PhotoIndexError) in try await index() }
+    }
+
+    /// Runs `pass` with `query` as where the directory's passes start, until it returns.
+    func starting(with query: PhotoQuery, _ pass: () async throws(PhotoIndexError) -> IndexSummary) async throws(PhotoIndexError) -> IndexSummary {
+        do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
+        guard query.people.isEmpty else { throw .notSupported("Starting with a person's photos is not built yet.") }
+        let ask = writer.start(with: query)
+        defer { writer.endStart(ask) }
+        return try await pass()
+    }
+
+    /// Where a pass over `store` starts, asked before each of its pages: the directory's start order, with the names it
+    /// filters by settled against the index. Nil while there is none, or while the index does not hold a name yet
+    /// (an album before the first listing is saved): the pass then takes the newest, and asks again at its next page.
+    private func startOrder(in store: OpenedIndex) -> @Sendable () -> PhotoQuery? {
+        let settled = Mutex<(asked: PhotoQuery, listed: Bool, query: PhotoQuery)?>(nil)
+        let source = config.photoLibrary?.id
+        return { [writer] in
+            guard let asked = writer.startingWith else { return nil }
+            // A name may resolve to more once the whole library is listed.
+            let listed = source.map { (try? store.listingReach(source: $0)) == .whole } ?? true
+            if let known = settled.withLock({ $0 }), known.asked == asked, known.listed == listed { return known.query }
+            guard let query = try? store.settled(asked) else { return nil }
+            settled.withLock { $0 = (asked, listed, query) }
+            return query
+        }
+    }
+
     #if compiler(>=6.4) && canImport(Foundation, _version: 5027)
     /// `index()`, reporting into `progress` as well: each photo counts once as the library lists it, once as
     /// the listing is saved and once as it is embedded, 30 steps count the model's load, and one unit more, which only a call that succeeds completes, since auto albums
@@ -293,6 +333,7 @@ public final class PhotoIndex: Sendable, Observable {
         var options = options
         options.pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
         options.heard = { [writer] in writer.heardWork() }
+        options.startingWith = startOrder(in: store)
         try saveRegisteredWatches(in: store)
         let indexer = try indexer(on: store)
         let summary = try await following(indexer, publish: publish) { await self.pass(indexer, options: options) }.get()
@@ -890,6 +931,8 @@ struct IndexSteps {
     private var waited = 0
     private var embedding = false
     private var completed = 0
+    /// The steps counted before the embedding, fixed when it starts.
+    private var ahead = 0
 
     /// The steps done and in all after `status`; nil when it gives nothing to count.
     mutating func after(_ status: IndexStatus) -> (completed: Int, total: Int)? {
@@ -905,8 +948,12 @@ struct IndexSteps {
             waited = min(waited + 1, Self.modelSteps - 1)
             return counted(2 * library + waited, of: before)
         case .embedding(let photos, _) where photos.total > 0:
-            embedding = true
-            let ahead = library > 0 || waited > 0 ? 2 * library + Self.modelSteps : 0
+            if !embedding {
+                embedding = true
+                // A first index embeds while the library is still listed: only the steps it had counted come before.
+                let listed = completed >= 2 * library
+                ahead = !listed ? completed : library > 0 || waited > 0 ? 2 * library + Self.modelSteps : 0
+            }
             return counted(ahead + photos.total - photos.remaining, of: ahead + photos.total)
         default:
             return nil

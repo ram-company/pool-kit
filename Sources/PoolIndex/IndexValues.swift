@@ -106,6 +106,11 @@ public struct IndexOptions: Sendable {
     /// left to embed: a reason stops the pass after the loads and batches in flight, and it returns with
     /// `IndexSummary.paused` set. Nil never pauses.
     @_spi(PoolCLI) public var pause: (@Sendable (_ remaining: Int) -> IndexPause?)?
+    /// The photos a pass embeds first, asked before each page it hands to its lanes, so an answer that changes
+    /// re-aims a pass under way: those `PhotoQuery`'s filters leave in, newest first, then every other photo, newest
+    /// first. The query is settled for the index it is asked of; its texts, order and paging are not used. Nil, or
+    /// a nil answer, starts with the newest.
+    package var startingWith: (@Sendable () -> PhotoQuery?)?
     /// Loads the model while the library is listed, for a pass the person asked for: a pass with nothing
     /// to embed then loads it for nothing.
     package var loadsModelWhileListing = false

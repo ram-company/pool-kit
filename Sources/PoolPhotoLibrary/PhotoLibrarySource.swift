@@ -176,20 +176,75 @@ public struct PhotoLibrarySource: AssetSource {
     /// Photos named between two counts a listing reports.
     static var countEvery: Int { 500 }
 
-    private static func records(reusing stored: [String: StoredDetails], stop: ListingStop, listed: (@Sendable (Int) -> Void)? = nil) -> [PhotoRecord] {
+    /// With `chunk`, newest first, each run of photos handed over as it is read: a short first run, so a pass has
+    /// photos to start on at once, then longer ones.
+    private static func records(
+        reusing stored: [String: StoredDetails], stop: ListingStop, listed: (@Sendable (Int) -> Void)? = nil,
+        chunk: (@Sendable (ListingChunk) -> Void)? = nil,
+    ) -> [PhotoRecord] {
         let options = listingOptions()
         // A first sync reads every photo's caption and keywords: one fetch for all, not one per photo.
         if #available(macOS 27, iOS 27, visionOS 27, *), stored.isEmpty { options.prefetchAssetExtendedMetadata = true }
+        if chunk != nil { options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)] }
         let assets = PHAsset.fetchAssets(with: options)
         var records = [PhotoRecord]()
         records.reserveCapacity(assets.count)
+        var handed = 0, run = firstChunk
         assets.enumerateObjects { asset, _, halt in
             guard !stop.ends(halt) else { return }
             records.append(PhotoRecord(asset, stored: stored[asset.localIdentifier]))
             if records.count.isMultiple(of: countEvery) { listed?(records.count) }
+            if let chunk, records.count - handed == run {
+                chunk(ListingChunk(records: Array(records[handed...]), isAhead: false))
+                (handed, run) = (records.count, laterChunks)
+            }
         }
+        if let chunk, handed < records.count, !stop.isSet { chunk(ListingChunk(records: Array(records[handed...]), isAhead: false)) }
         listed?(records.count)
         return records
+    }
+
+    /// The photos of a chunked listing's first run and of each later one.
+    static var firstChunk: Int { 256 }
+    static var laterChunks: Int { 1_024 }
+
+    /// The newest photos `start` names, up to `ListingStart.limit`, handed over in runs before the listing is read.
+    private static func ahead(_ start: ListingStart, reusing stored: [String: StoredDetails], stop: ListingStop, chunk: @escaping @Sendable (ListingChunk) -> Void) {
+        let options = listingOptions()
+        options.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [options.predicate, predicate(for: start)].compactMap(\.self))
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.fetchLimit = ListingStart.limit
+        var run = [PhotoRecord]()
+        PHAsset.fetchAssets(with: options).enumerateObjects { asset, _, halt in
+            guard !stop.ends(halt) else { return }
+            run.append(PhotoRecord(asset, stored: stored[asset.localIdentifier]))
+            if run.count == firstChunk {
+                chunk(ListingChunk(records: run, isAhead: true))
+                run.removeAll(keepingCapacity: true)
+            }
+        }
+        if !run.isEmpty, !stop.isSet { chunk(ListingChunk(records: run, isAhead: true)) }
+    }
+
+    /// `start` in the keys a fetch of assets may filter by: `creationDate`, `isFavorite`, `mediaType` and `mediaSubtypes`.
+    static func predicate(for start: ListingStart) -> NSPredicate {
+        var parts = [NSPredicate]()
+        if let from = start.from { parts.append(NSPredicate(format: "creationDate >= %@", from as NSDate)) }
+        if let to = start.to { parts.append(NSPredicate(format: "creationDate < %@", to as NSDate)) }
+        if start.favoritesOnly { parts.append(NSPredicate(format: "isFavorite == YES")) }
+        let live = PHAssetMediaSubtype.photoLive.rawValue, screenshot = PHAssetMediaSubtype.photoScreenshot.rawValue
+        if start.excludesScreenshots { parts.append(NSPredicate(format: "(mediaSubtypes & %d) == 0", screenshot)) }
+        let kinds = start.kinds.sorted { $0.rawValue < $1.rawValue }.map { kind in
+            switch kind {
+            case .photo: NSPredicate(format: "mediaType == %d AND (mediaSubtypes & %d) == 0", PHAssetMediaType.image.rawValue, live)
+            case .live: NSPredicate(format: "mediaType == %d AND (mediaSubtypes & %d) != 0", PHAssetMediaType.image.rawValue, live)
+            case .video: NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
+            case .screenshot: NSPredicate(format: "(mediaSubtypes & %d) != 0", screenshot)
+            case .screenRecording: NSPredicate(format: "(mediaSubtypes & %d) != 0", PHAssetMediaSubtype.videoScreenRecording.rawValue)
+            }
+        }
+        if !kinds.isEmpty { parts.append(NSCompoundPredicate(orPredicateWithSubpredicates: kinds)) }
+        return NSCompoundPredicate(andPredicateWithSubpredicates: parts)
     }
 
     public func albums() async throws(SourceError) -> [PhotoAlbum] {
@@ -799,6 +854,22 @@ extension PhotoLibrarySource: CountedListing {
         try requireAccess()
         let isAvailable = library.isAvailable
         return try await Self.listing { stop in Self.whileAvailable(isAvailable) { Self.records(reusing: stored, stop: stop, listed: listed) } }.get()
+    }
+}
+
+extension PhotoLibrarySource: ChunkedListing {
+    package func assets(
+        reusing stored: [String: StoredDetails], listed: @escaping @Sendable (Int) -> Void, startingWith start: ListingStart?,
+        chunk: @escaping @Sendable (ListingChunk) -> Void,
+    ) async throws(SourceError) -> [PhotoRecord] {
+        try requireAccess()
+        let isAvailable = library.isAvailable
+        return try await Self.listing { stop in
+            Self.whileAvailable(isAvailable) {
+                if let start, !start.isEmpty { Self.ahead(start, reusing: stored, stop: stop, chunk: chunk) }
+                return Self.records(reusing: stored, stop: stop, listed: listed, chunk: chunk)
+            }
+        }.get()
     }
 }
 

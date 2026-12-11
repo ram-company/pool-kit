@@ -93,6 +93,8 @@ import Testing
             "table photo_first_stored: CREATE TABLE photo_first_stored (photoID INTEGER PRIMARY KEY REFERENCES photo(rowid) ON DELETE CASCADE, at REAL NOT NULL)",
             "table source_listed: CREATE TABLE source_listed (source TEXT PRIMARY KEY) WITHOUT ROWID",
             "v19 photo first stored",
+            "table listing_reach: CREATE TABLE listing_reach (source TEXT PRIMARY KEY, after REAL, expected INTEGER) WITHOUT ROWID",
+            "v20 listing reach",
         ])
     }
 

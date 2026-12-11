@@ -51,6 +51,58 @@ public import PoolSources
     func syncNamedFaces(_ faces: [NamedFace], source: String) throws(Failure)
     /// Regroups every dated photo into events. `grouped` hears the photos done and in all, as `sync` does.
     func rebuildEvents(grouped: LibrarySaving) throws(Failure)
+    /// Settles photos a first listing has read before it ends: inserts those the index lacks and updates those that
+    /// changed, as `sync` does, and removes nothing, since only a whole listing says what is gone. `reach`, when
+    /// given, is saved in the same commit as how far the listing has got.
+    func addListed(_ records: [PhotoRecord], source: String, reach: ListingReach.Open?) throws(Failure) -> ListedSummary
+    /// How much of a source's photos the index has been told of.
+    func listingReach(source: String) throws(Failure) -> ListingReach
+}
+
+/// How far the listing of a source has got into the index.
+@_spi(PoolCLI) public enum ListingReach: Sendable, Hashable {
+    /// No listing of the source has saved anything.
+    case none
+    /// A first listing is under way, or was cut short: the index holds what it read so far.
+    case open(Open)
+    /// A whole listing has been saved: the index held every photo of the source then, and passes keep it so.
+    case whole
+
+    /// Where a first listing that reads newest first stands.
+    public struct Open: Sendable, Hashable {
+        /// Every photo taken after this is in the index; nil when the listing cannot say, which reads as none yet.
+        public var after: Date?
+        /// How many photos the source counted before it listed them; nil when it cannot count ahead.
+        public var expected: Int?
+
+        public init(after: Date?, expected: Int?) {
+            self.after = after
+            self.expected = expected
+        }
+    }
+
+    /// Whether the index holds every photo of the source taken on or after `date`, as of the listing.
+    public func covers(from date: Date) -> Bool {
+        switch self {
+        case .none: false
+        case .open(let open): open.after.map { $0 < date } ?? false
+        case .whole: true
+        }
+    }
+}
+
+/// What `addListed` did.
+@_spi(PoolCLI) public struct ListedSummary: Sendable, Hashable {
+    public var inserted: Int
+    public var updated: Int
+    /// The rows whose pixels changed, with the signature they have now: a vector made from the pixels before is not theirs.
+    public var repixeled: [Int64: String]
+
+    public init(inserted: Int = 0, updated: Int = 0, repixeled: [Int64: String] = [:]) {
+        self.inserted = inserted
+        self.updated = updated
+        self.repixeled = repixeled
+    }
 }
 
 /// Hears how far a save is: rows done and in all.
@@ -84,6 +136,9 @@ public import PoolSources
     associatedtype Failure: Error
     /// Photos of `sources` (every source when nil) without a vector, newest first, after `cursor`.
     func pendingEmbeddings(from sources: Set<String>?, after cursor: PendingCursor?, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]
+    /// `pendingEmbeddings(from:after:limit:)` among the photos `query`'s filters leave in. Only the box of a region
+    /// is tested: the caller checks the region itself.
+    func pendingEmbeddings(matching query: PhotoQuery, from sources: Set<String>?, after cursor: PendingCursor?, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]
     /// Videos of `sources` (every source when nil) matching `query` whose frames are not indexed yet,
     /// newest first. Only the box of a region is tested: the caller checks the region itself.
     func pendingFrames(_ query: PhotoQuery, from sources: Set<String>?, after cursor: PendingCursor?, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]
@@ -111,6 +166,11 @@ public import PoolSources
 
     public func pendingEmbeddings(after cursor: PendingCursor?, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
         try pendingEmbeddings(from: nil, after: cursor, limit: limit)
+    }
+
+    /// A store that cannot filter its pending photos has none to put first: a pass then starts with the newest.
+    public func pendingEmbeddings(matching query: PhotoQuery, from sources: Set<String>?, after cursor: PendingCursor?, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
+        []
     }
 
     public func pendingFrames(_ query: PhotoQuery, after cursor: PendingCursor?, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {

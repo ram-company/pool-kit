@@ -262,6 +262,10 @@ extension PhotoStore {
             try db.execute(sql: "CREATE TABLE source_position (source TEXT PRIMARY KEY, position BLOB NOT NULL) WITHOUT ROWID")
         }
         registerWatches(in: &migrator)
+        // Where a first listing that hands its photos over as it reads them has got to; gone once a whole listing is saved.
+        migrator.registerMigration("v20 listing reach") { db in
+            try db.execute(sql: "CREATE TABLE listing_reach (source TEXT PRIMARY KEY, after REAL, expected INTEGER) WITHOUT ROWID")
+        }
         return migrator
     }
 }

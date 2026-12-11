@@ -8,8 +8,8 @@ public import Foundation
 import Synchronization
 
 /// An index in memory, for a pass's tests: it keeps what each job writes, by row, and gives each job
-/// its pending photos as an index on disk does. Of a query's filters it applies `sources` alone; a
-/// region is the caller's to test, as on disk.
+/// its pending photos as an index on disk does. Of a query's filters it applies `sources` alone, and for the photos
+/// a pass embeds first also dates, favourites and kinds; a region is the caller's to test, as on disk.
 @_spi(PoolCLI) public final class InMemoryIndexStore: IndexStore {
     /// A photo and what the jobs wrote about it.
     public struct StoredPhoto: Sendable {
@@ -47,6 +47,7 @@ import Synchronization
         var namedFaces: [String: [NamedFace]] = [:]
         var positions: [String: Data] = [:]
         var listed: Set<String> = []
+        var reaches: [String: ListingReach.Open] = [:]
         var failure: IndexError?
         var watches: [String: Watch] = [:]
         var awaitingWatches: Set<Int64> = []
@@ -129,7 +130,33 @@ import Synchronization
             let gone = state.photos.values.filter { $0.record.source == source && !listed.contains($0.record.id) }.map(\.rowID)
             for row in gone { state.photos[row] = nil }
             state.positions[source] = position
+            state.reaches[source] = nil
             return SyncSummary(inserted: inserted, updated: updated, deleted: gone.count, total: records.count)
+        }
+    }
+
+    public func addListed(_ records: [PhotoRecord], source: String, reach: ListingReach.Open?) throws(IndexError) -> ListedSummary {
+        try access { state in
+            var summary = ListedSummary()
+            for record in records {
+                let before = state.photos.values.first { $0.record.id == record.id }
+                switch Self.settle(record, source: source, firstStored: nil, in: &state) {
+                case .inserted: summary.inserted += 1
+                case .updated:
+                    summary.updated += 1
+                    if let before, before.record.contentSignature != record.contentSignature { summary.repixeled[before.rowID] = record.contentSignature }
+                case .unchanged: break
+                }
+            }
+            if let reach, !state.listed.contains(source) { state.reaches[source] = reach }
+            return summary
+        }
+    }
+
+    public func listingReach(source: String) throws(IndexError) -> ListingReach {
+        try access { state in
+            if state.listed.contains(source) { return .whole }
+            return state.reaches[source].map(ListingReach.open) ?? .none
         }
     }
 
@@ -227,6 +254,20 @@ import Synchronization
         }
     }
 
+    /// Of `query`'s filters, its dates, favourites and kinds, beside its sources.
+    public func pendingEmbeddings(matching query: PhotoQuery, from sources: Set<String>?, after cursor: PendingCursor?, limit: Int) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
+        try access { state in
+            Self.newestFirst(state, after: cursor, limit: limit) { photo in
+                let record = photo.record
+                guard photo.vector == nil, photo.failure == nil, sources?.contains(record.source) != false, Self.matches(photo, query) else { return false }
+                if let from = query.from, record.creationDate.map({ $0 >= from }) != true { return false }
+                if let to = query.to, record.creationDate.map({ $0 < to }) != true { return false }
+                if query.favoritesOnly, !record.isFavorite { return false }
+                return query.kinds.isEmpty || query.kinds.contains(record.kind)
+            }
+        }
+    }
+
     public func pendingFrames(_ query: PhotoQuery, from sources: Set<String>?, after cursor: PendingCursor?, limit: Int) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
         try access { state in
             Self.newestFirst(state, after: cursor, limit: limit) {
@@ -265,8 +306,11 @@ import Synchronization
     public func progress() throws(IndexError) -> IndexProgress {
         try access { state in
             let photos = state.photos.values
+            let unlisted = state.reaches.reduce(0) { sum, reach in
+                sum + max(1, (reach.value.expected ?? 0) - photos.count { $0.record.source == reach.key })
+            }
             return IndexProgress(
-                total: photos.count, embedded: photos.count { $0.vector != nil }, failed: photos.count { $0.failure != nil },
+                total: photos.count + unlisted, embedded: photos.count { $0.vector != nil }, failed: photos.count { $0.failure != nil },
                 located: photos.count { $0.record.location != nil })
         }
     }

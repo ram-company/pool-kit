@@ -41,6 +41,19 @@ extension PhotoIndex {
         try await indexContinuingInBackground(title: title, subtitle: subtitle, through: config.continuedProcessing)
     }
 
+    /// `indexContinuingInBackground(title:subtitle:)`, starting with the photos `query` names, as `index(startingWith:)` does.
+    @available(iOS 26, *)
+    @available(macOS, unavailable)
+    @available(visionOS, unavailable)
+    @discardableResult
+    @concurrent public func indexContinuingInBackground(
+        title: String, subtitle: String? = nil, startingWith query: PhotoQuery,
+    ) async throws(PhotoIndexError) -> IndexSummary {
+        try await starting(with: query) { () async throws(PhotoIndexError) in
+            try await indexContinuingInBackground(title: title, subtitle: subtitle, through: config.continuedProcessing)
+        }
+    }
+
     /// How far a pass is, in no language: "1,200 / 8,000" with the person's own digits and separators.
     static func progressLine(done: Int, of total: Int) -> String {
         "\(done.formatted()) / \(total.formatted())"

@@ -290,6 +290,12 @@ import Testing
         #expect(uncounted.after(.listingLibrary(.people)) == nil)
         #expect(bar(&uncounted, .embedding(IndexProgress(total: 16, embedded: 0, failed: 0, located: 0), photosPerSecond: 0)) == [0, 16])
         #expect(uncounted.after(.embedding(IndexProgress(total: 0, embedded: 0, failed: 0, located: 0), photosPerSecond: 0)) == nil)
+        // A first index embeds while its library is still listed: the bar goes on from the steps it had counted, and never jumps past the listing.
+        var early = IndexSteps()
+        #expect(bar(&early, .readingLibrary(IndexProgress(total: 100, embedded: 0, failed: 0, located: 0))) == [0, 330])
+        #expect(bar(&early, .readingLibrary(IndexProgress(total: 100, embedded: 10, failed: 0, located: 0))) == [6, 330])
+        #expect(bar(&early, .embedding(IndexProgress(total: 100, embedded: 0, failed: 0, located: 0), photosPerSecond: 0)) == [6, 106])
+        #expect(bar(&early, .embedding(IndexProgress(total: 100, embedded: 100, failed: 0, located: 0), photosPerSecond: 0)) == [106, 106])
         // A pass that counted no library, as one that reads only the library's changes, still moves through the model's wait.
         var waiting = IndexSteps()
         #expect(bar(&waiting, .loadingModel) == [1, 30])
