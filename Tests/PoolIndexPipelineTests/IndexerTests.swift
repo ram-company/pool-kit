@@ -391,6 +391,22 @@ struct IndexerTests {
         #expect(cloud.loads.withLock { $0 } == ["red", "green", "located"])
     }
 
+    @Test func theNewestCountEndsAmongUndatedPhotosLastAndCutsPagesThere() throws {
+        var undated = [record("u1", date: 0), record("u2", date: 0)]
+        for index in undated.indices { undated[index].creationDate = nil }
+        _ = try store.sync([record("old", date: 1), record("new", date: 2)] + undated, source: "memory", position: nil)
+        typealias Job = Indexer<ModelError>
+        #expect(try Job.oldest(ofNewest: 5, in: PhotoQuery(), store) == nil)
+        let oldest = try #require(try Job.oldest(ofNewest: 3, in: PhotoQuery(), store))
+        let all = try store.stillsNewestFirst(PhotoQuery(), after: nil, limit: 10)
+        let cut = Job.through(oldest, all)
+        #expect(cut.rows.map(\.record.id) == ["new", "old", all[2].record.id] && cut.last == nil)
+        #expect(Job.through(oldest, Array(all.prefix(2))).last == all[1].cursor)
+        #expect(try Job.count(through: oldest, in: PhotoQuery()) { cursor throws(IndexError) in
+            try store.stillsNewestFirst(PhotoQuery(), after: cursor, limit: 1)
+        } == 3)
+    }
+
     @Test func aMixedBatchKeepsEachPhotosOwnLabel() async throws {
         let food = CategoryLabel(category: "Food", inPool: true, confidence: 0.9, margin: 0.5, zeroShotCategory: nil)
         let screen = CategoryLabel(category: "Screenshot", inPool: true, confidence: 0.9, margin: 0.5, zeroShotCategory: nil)

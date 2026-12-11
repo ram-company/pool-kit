@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 @_spi(PoolCLI) import PoolFaceGrouping
 import PoolFacesTesting
-import PoolIndexTesting
+@_spi(PoolCLI) import PoolIndexTesting
 @_spi(PoolCLI) @testable import PoolKit
 import PoolSourcesTesting
 import Synchronization
@@ -477,6 +477,58 @@ import Testing
         #expect(noted.scope == PhotoQuery())
         try await PhotoIndex(config: try config()).readFaces()
         #expect(PhotoIndex(config: broken).unfinished.contains { $0.kind == .faces } == false)
+    }
+
+    /// The photos, of the sixteen, whose faces and whose text the index holds as read.
+    @available(macOS 26, iOS 26, visionOS 26, *)
+    private func read(_ index: PhotoIndex) throws -> (faces: Set<Int>, text: Set<Int>) {
+        let store = try index.config.openIndex(index.config.model.signature, index.config.people, .writing)
+        // Sixteen photos fit one page.
+        let unreadFaces = try store.pendingFaces(PhotoQuery(), source: "made-up", revision: "1", after: nil, limit: 64)
+        let unreadText = try store.pendingTextNewestFirst(PhotoQuery(), after: nil, limit: 64)
+        func numbers(_ rows: [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]) -> Set<Int> {
+            Set(0..<16).subtracting(rows.compactMap { Int($0.record.id.dropFirst("photo-".count)) })
+        }
+        return (numbers(unreadFaces), numbers(unreadText))
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func theNewestPhotosFacesAreReadWithTheirTextAndALargerCountReadsOnlyThoseItAdds() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        config.textReader = FixedTextReader { image in "sign \(image.width)" }
+        let index = PhotoIndex(config: config)
+        #expect(try await index.readFaces(newest: 4).read == 4)
+        // Once the app reads text, the face job reads it too, only from the photos it reads.
+        #expect(try await index.readText(newest: 1).read == 1)
+        #expect(try await index.readFaces(newest: 6).read == 2)
+        let first = try read(index)
+        #expect(first.faces == [10, 11, 12, 13, 14, 15] && first.text == [10, 11, 15])
+        // A smaller count reads nothing; one inside dates counts the newest of those dates.
+        #expect(try await index.readFaces(newest: 3).read == 0)
+        var range = PhotoQuery()
+        range.to = Date(timeIntervalSince1970: 8)
+        #expect(try await index.readFaces(in: range, newest: 2).read == 2)
+        let second = try read(index)
+        #expect(second.faces == [6, 7, 10, 11, 12, 13, 14, 15] && second.text == [6, 7, 10, 11, 15])
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFaceCountIsNotedUntilTheJobEndsWellAndACountBelowOneIsRefused() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var broken = try config()
+        broken.faces = FaceSetup(source: "made-up", makeReader: { () throws(FaceModelError) -> any FaceReading in throw .unreadable("gone") }) { _ in
+            PoolFaceGrouper.tuned(for: "made-up")
+        }
+        await #expect(throws: PhotoIndexError.self) { try await PhotoIndex(config: broken).readFaces(newest: 3) }
+        let noted = try #require(PhotoIndex(config: broken).unfinished.first { $0.kind == .faces })
+        #expect(noted.scope == PhotoQuery() && noted.newest == 3)
+        // The next opening goes on with the same count.
+        var config = try config()
+        config.resumesUnfinishedWork = true
+        let index = PhotoIndex(config: config)
+        await Resumption.task(for: index)?.value
+        #expect(try read(index).faces == [13, 14, 15])
+        #expect(index.unfinished.isEmpty)
+        await #expect { try await index.readFaces(newest: 0) } throws: { ($0 as? PhotoIndexError)?.code == "search.invalid_query" }
     }
 
     @Test func anAppBuildsPeopleAndFacesForItsOwnTests() {

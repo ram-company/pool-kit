@@ -13,6 +13,8 @@ public import PoolSources
     /// Ends this store's writing for good, at once: a write under way is rolled back, a wait for
     /// another writer ends, and every later write fails as cancelled. A pass told to stop calls it.
     func stopWriting()
+    /// Stills matching `query`, read or not, newest first, after `cursor`: what a job asked for the newest photos counts.
+    func stillsNewestFirst(_ query: PhotoQuery, after cursor: PendingCursor?, limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)]
 }
 
 @_spi(PoolCLI) extension IndexStore {

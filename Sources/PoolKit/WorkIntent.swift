@@ -8,27 +8,30 @@ public struct UnfinishedWork: Sendable, Hashable, Codable {
     public enum Kind: String, Sendable, Hashable, Codable {
         /// `index()` or `indexContinuingInBackground(title:subtitle:)`; `keepsCurrent`'s passes, which skip iCloud, write none.
         case index
-        /// `readText(in:)`, over `scope`.
+        /// `readText(in:)` or `readText(in:newest:)`, over `scope`.
         case text
-        /// `readFaces(in:)`, over `scope`.
+        /// `readFaces(in:)` or `readFaces(in:newest:)`, over `scope`.
         case faces
     }
 
     public var kind: Kind
     /// The photos the job covers; nil for a pass, which covers the library.
     public var scope: PhotoQuery?
+    /// How many of `scope`'s newest photos the job reads, as the call asked; nil for all of them.
+    public var newest: Int?
     public var started: Date
 
-    public init(kind: Kind, scope: PhotoQuery? = nil, started: Date) {
+    public init(kind: Kind, scope: PhotoQuery? = nil, newest: Int? = nil, started: Date) {
         self.kind = kind
         self.scope = scope
+        self.newest = newest
         self.started = started
     }
 }
 
 extension UnfinishedWork {
     /// Whether it covers the whole library.
-    var coversLibrary: Bool { (scope ?? PhotoQuery()) == PhotoQuery() }
+    var coversLibrary: Bool { (scope ?? PhotoQuery()) == PhotoQuery() && newest == nil }
 }
 
 /// The unfinished work of one index directory, one entry per kind. Each job keeps its own small file beside the

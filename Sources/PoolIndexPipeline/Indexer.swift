@@ -845,10 +845,11 @@ extension Indexer {
     }
 
     /// `readText(source:query:width:network:)`, asking `pause` before each photo starts with the photos left in its page;
-    /// a reason ends the job after the photos in flight and comes back with what it read.
+    /// a reason ends the job after the photos in flight and comes back with what it read. With `oldest`, only stills at that
+    /// place in the newest-first order or newer are read (`oldest(ofNewest:in:_:)`).
     package func readText(
         source: any AssetSource, query: PhotoQuery, width: Int, network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?,
-        likely: Likely? = nil,
+        likely: Likely? = nil, through oldest: PendingCursor? = nil,
     ) async throws(IndexingError<Failure>) -> (summary: TextSummary, paused: IndexPause?) {
         let start = ContinuousClock.now
         var paused: IndexPause?
@@ -861,8 +862,8 @@ extension Indexer {
         var unreadable = 0
         // Photos on the device first; with the network, the ones only in iCloud after.
         func pending(after cursor: PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?) {
-            let rows = try store.pendingTextNewestFirst(scoped, after: cursor, limit: 256)
-            return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, rows.last?.cursor)
+            let (rows, last) = Self.through(oldest, try store.pendingTextNewestFirst(scoped, after: cursor, limit: 256))
+            return (rows.filter { scoped.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, last)
         }
         for downloads in network ? [false, true] : [false] {
             var scheduled = 0, paged = 0
@@ -936,6 +937,48 @@ extension Indexer {
             let next = try indexed { () throws(IndexError) in try pending(cursor) }
             all += next.rows
             guard let last = next.last else { return all }
+            cursor = last
+        }
+    }
+
+    /// Where the newest `count` stills of `scoped` end, read or not: the last one's place in the newest-first order, or nil
+    /// when `scoped` holds no more than `count`, so a job reads them all.
+    package static func oldest(ofNewest count: Int, in scoped: PhotoQuery, _ store: any IndexStore<IndexError>) throws(IndexError) -> PendingCursor? {
+        var seen = 0
+        var cursor: PendingCursor?
+        while true {
+            if Task.isCancelled { throw .cancelled }
+            let rows = try store.stillsNewestFirst(scoped, after: cursor, limit: 1024)
+            guard let last = rows.last else { return nil }
+            for row in rows where scoped.containsRegion(row.record) {
+                seen += 1
+                if seen >= count { return row.cursor }
+            }
+            cursor = last.cursor
+        }
+    }
+
+    /// A page of rows that come newest first, cut at `oldest`, and where paging goes on from: nowhere once a row is older.
+    package static func through(
+        _ oldest: PendingCursor?, _ rows: [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)],
+    ) -> (rows: [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)], last: PendingCursor?) {
+        guard let oldest else { return (rows, rows.last?.cursor) }
+        let kept = rows.prefix { ($0.cursor.creationDate, $0.cursor.rowID) >= (oldest.creationDate, oldest.rowID) }
+        return (Array(kept), kept.count == rows.count ? rows.last?.cursor : nil)
+    }
+
+    /// How many rows `pending` pages, newest first, at `oldest` or newer and inside `scoped`'s region.
+    package static func count(
+        through oldest: PendingCursor?, in scoped: PhotoQuery,
+        _ pending: (PendingCursor?) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)],
+    ) throws(IndexError) -> Int {
+        var count = 0
+        var cursor: PendingCursor?
+        while true {
+            if Task.isCancelled { throw .cancelled }
+            let (rows, last) = through(oldest, try pending(cursor))
+            count += rows.count { scoped.containsRegion($0.record) }
+            guard let last else { return count }
             cursor = last
         }
     }

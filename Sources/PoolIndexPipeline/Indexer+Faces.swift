@@ -34,25 +34,24 @@ extension Indexer {
     /// The face job. Photos on the device are read first and, with `network`, the ones only in iCloud after, so a library
     /// whose newest photos are on the device has their faces before the first download. With `alsoText`, each photo whose
     /// text is unread has it read from the same picture, so a photo only in iCloud is downloaded once for both. With
-    /// `likely`, the downloads go in the order of the scores it gives the photos left for them (`likelyFirst`).
+    /// `likely`, the downloads go in the order of the scores it gives the photos left for them (`likelyFirst`). With `oldest`,
+    /// only stills at that place in the newest-first order or newer are read (`oldest(ofNewest:in:_:)` over `faceScope`).
     package func readFaces(
         source: any AssetSource, query: PhotoQuery, reader: any FaceReading, width: Int, side: CGFloat,
         network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?, heard: (@Sendable () -> Void)?, alsoText: Bool,
-        likely: Likely?,
+        likely: Likely?, through oldest: PendingCursor? = nil,
     ) async throws(IndexingError<Failure>) -> (faces: FaceSummary, textRead: Int) {
         let start = ContinuousClock.now
         var read = 0, faces = 0, textRead = 0, unreadable = 0
         var paused: IndexPause?
-        guard var scoped = Self.scope(query, to: source) else { return (FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil), 0) }
-        if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
-        let scope = scoped
+        guard let scope = Self.faceScope(query, to: source) else { return (FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil), 0) }
         let textReader = text
         let turns = WorkQueue<Void>()
         for _ in 0..<Self.textReaders(cores: ProcessInfo.processInfo.activeProcessorCount, availableMemory: Self.availableMemory) { turns.push(()) }
         defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
         func pending(after cursor: PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?) {
-            let rows = try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256)
-            return (rows.filter { scope.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, rows.last?.cursor)
+            let (rows, last) = Self.through(oldest, try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256))
+            return (rows.filter { scope.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, last)
         }
         for downloads in network ? [false, true] : [false] {
             var scheduled = 0, paged = 0
@@ -112,6 +111,15 @@ extension Indexer {
         }
         let summary = FaceSummary(read: read, faces: faces, unreadable: unreadable, duration: ContinuousClock.now - start, source: reader.source, groups: nil, paused: paused)
         return (summary, textRead)
+    }
+}
+
+extension Indexer {
+    /// The face job's query for one source: `scope(_:to:)`, without screenshots unless the query asks for them.
+    package static func faceScope(_ query: PhotoQuery, to source: any AssetSource) -> PhotoQuery? {
+        guard var scoped = scope(query, to: source) else { return nil }
+        if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
+        return scoped
     }
 }
 

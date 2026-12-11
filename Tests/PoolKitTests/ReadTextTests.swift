@@ -178,6 +178,37 @@ private struct OneCity: PlaceLookupLoading {
         #expect(try await index.search(words(["total"])).matches.map(\.photo.id) == ["receipt"])
     }
 
+    /// The photos whose text the index holds as read.
+    @available(macOS 26, iOS 26, visionOS 26, *)
+    private func textRead(_ index: PhotoIndex) throws -> Set<String> {
+        let store = try index.config.openIndex(index.config.model.signature, index.config.people, .reading)
+        return try Set(Self.texts.map(\.id).filter { try store.text(of: $0) != nil })
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func theNewestPhotosOfADateRangeAreReadAndALargerCountReadsOnlyThoseItAdds() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        try await index.index()
+        var range = PhotoQuery()
+        range.to = Date(timeIntervalSince1970: 2)
+        #expect(try await index.readText(in: range, newest: 1).read == 1)
+        #expect(try textRead(index) == ["receipt"])
+        #expect(try await index.readText(in: range, newest: 5).read == 1)
+        #expect(try textRead(index) == ["receipt", "pass"])
+    }
+
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aCountSmallerThanWhatIsReadReadsNothingAndLeavesOlderPhotosUnread() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        try await index.index()
+        #expect(try await index.readText(newest: 2).read == 2)
+        #expect(try await index.readText(newest: 1).read == 0)
+        #expect(try textRead(index) == ["beach", "receipt"])
+        #expect(try await index.readText(newest: 3).read == 1)
+        #expect(index.unfinished.isEmpty)
+        await #expect { try await index.readText(newest: 0) } throws: { ($0 as? PhotoIndexError)?.code == "search.invalid_query" }
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aPhotoTheReaderCannotReadStaysUnreadForTheNextJob() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let fails = Mutex(true)

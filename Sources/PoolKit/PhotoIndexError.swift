@@ -199,7 +199,7 @@ extension QueryError {
     fileprivate var details: Details {
         switch self {
         case .empty: Details("invalid_query", false, "Give the search text, a photo to search like, or a filter; blank text searches nothing.")
-        case .limitOutOfRange: Details("invalid_query", false, "Set the query's limit from 1 to 10,000.")
+        case .limitOutOfRange: Details("invalid_query", false, "Set the query's limit from 1 to 10,000, and a job's newest to 1 or more.")
         case .offsetOutOfRange: Details("invalid_query", false, "Set the query's offset from 0 to 100,000.")
         case .conflict: Details("invalid_query", false, "Drop one of the filters that rule each other out.")
         case .fromNotBeforeTo: Details("invalid_query", false, "Set the query's from before its to, which is exclusive.")

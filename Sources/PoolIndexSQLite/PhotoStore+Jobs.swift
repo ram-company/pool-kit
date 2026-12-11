@@ -479,6 +479,17 @@ extension PhotoStore {
         }
     }
 
+    public func stillsNewestFirst(
+        _ query: PhotoQuery, after cursor: PendingCursor?, limit: Int,
+    ) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, cursor: PendingCursor)] {
+        var (clauses, arguments) = Self.filters(for: query, preferDateOrder: true)
+        clauses.append("photo.kind != 'video'")
+        let statementArguments = arguments
+        return try read { db in
+            try Self.newestFirst(in: db, clauses: clauses, arguments: statementArguments, after: cursor, limit: limit)
+        }
+    }
+
     public func hasReadText() throws(IndexError) -> Bool {
         try read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM photo WHERE textRead = 1)") == true }
     }

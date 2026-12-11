@@ -61,6 +61,13 @@ public struct PersonFace: Sendable, Hashable {
     var anchor: FaceAnchor { FaceAnchor(photo: photo, box: box) }
 }
 
+/// The photos a face stage reads: `scope` through `indexer`, only those at `oldest` or newer when it is set.
+struct FaceReadingScope {
+    let indexer: Indexer<PhotoIndexError>
+    let scope: PhotoQuery
+    let oldest: PendingCursor?
+}
+
 extension PhotoIndex {
     /// Reads the faces in the library's stills with `config.faces` and groups them into people, so
     /// `people()` lists them and `PhotoQuery.people` finds them; `status` follows it as it lists the
@@ -87,6 +94,16 @@ extension PhotoIndex {
         try await readFaces(in: query, counts: nil)
     }
 
+    /// `readFaces(in:)` over only the `newest` stills of those it would read, by date, read or not: a later call with a
+    /// larger `newest` reads only those not read yet. Inside them the order is `readFaces(in:)`'s, and the text riding
+    /// along is read from those photos alone; grouping covers every face read, as before. A `newest` below 1 is refused as
+    /// `.search(.invalidQuery(.limitOutOfRange))`. Until it ends well, `unfinished` holds a `.faces` entry with `query`
+    /// and `newest`, so the same photos are read again from the same count.
+    @discardableResult
+    @concurrent public func readFaces(in query: PhotoQuery = PhotoQuery(), newest: Int) async throws(PhotoIndexError) -> FaceSummary {
+        try await readFaces(in: query, newest: newest, counts: nil)
+    }
+
     #if compiler(>=6.4) && canImport(Foundation, _version: 5027)
     /// `readFaces(in:)`, reporting into `progress` as well: it has no count while the library is listed, then its
     /// counts are the photos read of those the job found unread, and it finishes when the call succeeds, grouping included. Photos that could not be
@@ -111,11 +128,13 @@ extension PhotoIndex {
     /// the power setting for `origin` (the app's own call pauses only for heat), and `network` off reads only what is on the
     /// device; its entry stays while it is paused or left photos only in iCloud unread.
     func readFaces(
-        in query: PhotoQuery, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, origin: PowerConditions.Origin = .app, network: Bool = true,
+        in query: PhotoQuery, newest: Int? = nil, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, origin: PowerConditions.Origin = .app,
+        network: Bool = true,
     ) async throws(PhotoIndexError) -> FaceSummary {
         guard let setup = config.faces else { throw .notSupported("Reading faces needs a face model: set config.faces.") }
         // A refused query must not replace the unfinished pass it would have saved over.
         do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
+        if let newest, newest < 1 { throw .search(.invalidQuery(.limitOutOfRange(newest))) }
         guard query.people.isEmpty else { throw .notSupported("Reading the faces of photos chosen by person is not built yet.") }
         license.noteUse()
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
@@ -125,12 +144,13 @@ extension PhotoIndex {
                 started.withLock { $0 = true }
                 writer.facesAre(.listingLibrary)
                 let intents = WorkIntents(directory: config.directory)
-                let intent = UnfinishedWork(kind: .faces, scope: query, started: .now)
+                let intent = UnfinishedWork(kind: .faces, scope: query, newest: newest, started: .now)
                 intents.begin(intent)
                 let result: Result<FaceSummary, PhotoIndexError>
                 do throws(PhotoIndexError) {
                     let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
-                    let summary = try await readFaces(store, query: query, setup: setup, counts: counts, network: network, pause: pause, publish: publish)
+                    let summary = try await readFaces(
+                        store, query: query, newest: newest, setup: setup, counts: counts, network: network, pause: pause, publish: publish)
                     if summary.paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
                     result = .success(summary)
                 } catch PhotoIndexError.index(.cancelled) {
@@ -151,11 +171,11 @@ extension PhotoIndex {
     }
 
     private func readFaces(
-        _ store: OpenedIndex, query: PhotoQuery, setup: FaceSetup, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?,
+        _ store: OpenedIndex, query: PhotoQuery, newest: Int?, setup: FaceSetup, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?,
         network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?, publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> FaceSummary {
         if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
-        var reading: (indexer: Indexer<PhotoIndexError>, scope: PhotoQuery)?
+        var reading: FaceReadingScope?
         if let source = config.photoLibrary {
             do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
             let indexer = try indexer(on: store)
@@ -177,7 +197,12 @@ extension PhotoIndex {
             guard scope.sources.isEmpty || scope.sources.contains(source.id) else {
                 throw .notSupported("Reading the faces of a source other than the config's photo library is not built yet.")
             }
-            reading = (indexer, scope)
+            // Counted once the library is listed, so the newest photos include those it just found.
+            var oldest: PendingCursor?
+            if let newest, let scoped = Indexer<PhotoIndexError>.faceScope(scope, to: source) {
+                do throws(IndexError) { oldest = try Indexer<PhotoIndexError>.oldest(ofNewest: newest, in: scoped, store) } catch { throw .index(error) }
+            }
+            reading = FaceReadingScope(indexer: indexer, scope: scope, oldest: oldest)
         }
         return try await faceStage(store, reading: reading, setup: setup, counts: counts, network: network, pause: pause, publish: publish)
     }
@@ -187,7 +212,7 @@ extension PhotoIndex {
     /// The reader loads only when a photo is unread; a model replaced while the app runs is read from its next launch. A
     /// run `pause` stops leaves the grouping to the run that reads the rest.
     func faceStage(
-        _ store: OpenedIndex, reading: (indexer: Indexer<PhotoIndexError>, scope: PhotoQuery)?, setup: FaceSetup,
+        _ store: OpenedIndex, reading: FaceReadingScope?, setup: FaceSetup,
         counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool = true,
         pause: (@Sendable (_ remaining: Int) -> IndexPause?)? = nil, unloadable: (@Sendable (FaceModelError) -> Void)? = nil,
         publish: @escaping IndexWriter.Publish,
@@ -195,11 +220,12 @@ extension PhotoIndex {
         let index = try Self.peopleIndex(store)
         var summary = FaceSummary(read: 0, faces: 0, unreadable: 0, duration: .zero, source: nil)
         var model: (source: String, revision: String)?
-        if let source = config.photoLibrary, let (indexer, scope) = reading {
+        if let source = config.photoLibrary, let reading {
+            let (indexer, scope, oldest) = (reading.indexer, reading.scope, reading.oldest)
             let known = faceRevisions.withLock { $0[setup.source] }
             var unread = 0
             do throws(IndexError) {
-                if let known { unread = try Self.unreadFaces(in: scope, of: source, model: (setup.source, known), store) }
+                if let known { unread = try Self.unreadFaces(in: scope, through: oldest, of: source, model: (setup.source, known), store) }
             } catch {
                 throw .index(error)
             }
@@ -218,7 +244,7 @@ extension PhotoIndex {
                 faceRevisions.withLock { $0[reader.source] = reader.revision }
                 model = (reader.source, reader.revision)
                 do throws(IndexError) {
-                    unread = try Self.unreadFaces(in: scope, of: source, model: (reader.source, reader.revision), store)
+                    unread = try Self.unreadFaces(in: scope, through: oldest, of: source, model: (reader.source, reader.revision), store)
                 } catch {
                     throw .index(error)
                 }
@@ -226,8 +252,8 @@ extension PhotoIndex {
                 // downloaded once for both (on a phone, 93% of an optimized library's photos are).
                 let alsoText = (try? store.hasReadText()) == true || WorkIntents(directory: config.directory).all.contains { $0.kind == .text }
                 summary = try await readFaces(
-                    store, unread: unread, of: source, in: scope, indexer: indexer, reader: reader, counts: counts, network: network, pause: pause,
-                    alsoText: alsoText, publish: publish)
+                    store, unread: unread, of: source, in: scope, through: oldest, indexer: indexer, reader: reader, counts: counts, network: network,
+                    pause: pause, alsoText: alsoText, publish: publish)
             }
             // Grouping waits for the run that reads the rest: it uses the device as reading does.
             if let reason = summary.paused {
@@ -268,7 +294,8 @@ extension PhotoIndex {
 
     /// The face job over `unread` photos, with `faces` and `counts` following it.
     private func readFaces(
-        _ store: OpenedIndex, unread: Int, of source: any AssetSource, in scope: PhotoQuery, indexer: Indexer<PhotoIndexError>, reader: any FaceReading,
+        _ store: OpenedIndex, unread: Int, of source: any AssetSource, in scope: PhotoQuery, through oldest: PendingCursor?,
+        indexer: Indexer<PhotoIndexError>, reader: any FaceReading,
         counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?,
         alsoText: Bool, publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> FaceSummary {
@@ -294,7 +321,7 @@ extension PhotoIndex {
             do throws(IndexingError<PhotoIndexError>) {
                 return .success(try await indexer.readFaces(
                     source: source, query: scope, reader: reader, width: width, side: 1200, network: network, pause: left,
-                    heard: { writer.heardWork() }, alsoText: alsoText, likely: likely).faces)
+                    heard: { writer.heardWork() }, alsoText: alsoText, likely: likely, through: oldest).faces)
             } catch {
                 return .failure(PhotoIndexError(error))
             }
@@ -334,7 +361,7 @@ extension PhotoIndex {
             // A model that cannot load yet (not downloaded, an adapter's own install) leaves the faces owed, not the pass failed.
             let unloadable = Mutex(false)
             let summary = try await faceStage(
-                store, reading: (try indexer(on: store), scope), setup: setup, counts: nil, network: network, pause: pause,
+                store, reading: FaceReadingScope(indexer: try indexer(on: store), scope: scope, oldest: nil), setup: setup, counts: nil, network: network, pause: pause,
                 unloadable: { _ in unloadable.withLock { $0 = true } }, publish: publish)
             if unloadable.withLock({ $0 }) {
                 IndexingSignposts.facesOwed()
@@ -354,13 +381,15 @@ extension PhotoIndex {
         }
     }
 
-    /// The stills `scope` leaves in that the model has not read.
+    /// The stills `scope` leaves in, at `oldest` or newer, that the model has not read.
     private static func unreadFaces(
-        in scope: PhotoQuery, of source: any AssetSource, model: (source: String, revision: String), _ store: OpenedIndex,
+        in scope: PhotoQuery, through oldest: PendingCursor?, of source: any AssetSource, model: (source: String, revision: String), _ store: OpenedIndex,
     ) throws(IndexError) -> Int {
-        guard var scoped = Indexer<PhotoIndexError>.scope(scope, to: source) else { return 0 }
-        if !scoped.kinds.contains(.screenshot) { scoped.excludeScreenshots = true }
-        return try store.pendingFaceCount(scoped, source: model.source, revision: model.revision)
+        guard let scoped = Indexer<PhotoIndexError>.faceScope(scope, to: source) else { return 0 }
+        guard oldest != nil else { return try store.pendingFaceCount(scoped, source: model.source, revision: model.revision) }
+        return try Indexer<PhotoIndexError>.count(through: oldest, in: scoped) { cursor throws(IndexError) in
+            try store.pendingFaces(scoped, source: model.source, revision: model.revision, after: cursor, limit: 1024)
+        }
     }
 
     /// Everyone in the photos: the people the app named, most photos first, then the groups nobody has

@@ -82,7 +82,7 @@ extension PhotoIndex {
         if let text = work.first(where: { $0.kind == .text }) {
             do throws(PhotoIndexError) {
                 let origin: PowerConditions.Origin = time.isWake ? .backgroundWake : .poolKit
-                if try await readTextJob(in: text.scope ?? PhotoQuery(), counts: nil, time: time, origin: origin).paused != nil { return .paused }
+                if try await readTextJob(in: text.scope ?? PhotoQuery(), newest: text.newest, counts: nil, time: time, origin: origin).paused != nil { return .paused }
             } catch {
                 if error.stopped { return .stopped }
             }
@@ -95,7 +95,7 @@ extension PhotoIndex {
         // Not before the model is there; PoolKit's run follows the power setting as a pass does.
         guard config.faces?.isInstalled() == true else { return .went }
         do throws(PhotoIndexError) {
-            if try await readFaces(in: faces.scope ?? PhotoQuery(), counts: nil, origin: .poolKit).paused != nil { return .paused }
+            if try await readFaces(in: faces.scope ?? PhotoQuery(), newest: faces.newest, counts: nil, origin: .poolKit).paused != nil { return .paused }
         } catch {
             return error.stopped ? .stopped : .went
         }
