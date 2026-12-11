@@ -5,7 +5,7 @@ import PoolDownloadsTesting
 @_spi(PoolCLI) import PoolIndexTesting
 @_spi(PoolCLI) @testable import PoolKit
 @_spi(PoolCLI) import PoolPeopleTesting
-import PoolProfileHead
+@_spi(PoolCLI) @testable import PoolProfileHead
 import PoolSourcesTesting
 import Testing
 
@@ -19,20 +19,17 @@ import Testing
     }()
 
     /// A head over ColorBackend's vectors: a red photo shows a dog, and nothing shows anything else.
-    private static let head: ProfileHead = {
-        let signals = ProfileCatalog.current.traits.flatMap { trait -> [String] in
-            switch trait.id {
-            case "pets.new", "travel.abroad": []
-            default: trait.kind.options.isEmpty || trait.id == "lifestyle.nature" ? [trait.id] : trait.kind.options.map { "\(trait.id).\($0.id)" }
-            }
-        }
+    private static let head = head(for: "siglip2")
+
+    private static func head(for model: String) -> ProfileHead {
+        let signals = ProfileRecipe.signals(of: .current)
         let rows = signals.flatMap { signal -> [Float16] in [signal == "pets.dog" ? 10 : 0, 0, 0, -5] }
         return try! ProfileHead(json: try! JSONSerialization.data(withJSONObject: [
-            "revision": 1, "catalog": ProfileCatalog.current.version, "model": "siglip2", "dimension": 3,
+            "revision": 1, "catalog": ProfileCatalog.current.version, "model": model, "dimension": 3,
             "signals": signals.map { ["name": $0, "bar": 0, "photos": 1, "prior": 0.3, "holder": ["a": 6, "b": 12], "other": ["a": 1, "b": 99]] },
             "weights": rows.withUnsafeBufferPointer { Data(buffer: $0) }.base64EncodedString(),
         ]))
-    }()
+    }
 
     /// A green photo every third day for 200 days, and a red one every `redEvery` days.
     private func library(redEvery: Int = 14, redsAreScreenshots: Bool = false) throws -> SharingSource {
@@ -112,7 +109,13 @@ import Testing
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aConfigWithoutScorersSaysSo() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
-        let photos = index(try library(), head: nil)
-        await #expect(throws: PhotoIndexError.self) { try await photos.profile() }
+        let none = index(try library(), head: nil)
+        await #expect { try await none.profile() } throws: { error in
+            if case PhotoIndexError.notSupported = error { true } else { false }
+        }
+        let another = index(try library(), head: Self.head(for: "another-model"))
+        await #expect { try await another.profile() } throws: { error in
+            if case PhotoIndexError.notSupported = error { true } else { false }
+        }
     }
 }

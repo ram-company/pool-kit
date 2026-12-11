@@ -1,6 +1,6 @@
 import Foundation
 import PoolProfile
-@testable import PoolProfileHead
+@_spi(PoolCLI) @testable import PoolProfileHead
 import Testing
 
 struct ProfileHeadTests {
@@ -8,6 +8,8 @@ struct ProfileHeadTests {
         #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Fixture.json(catalog: "1999.1")) }
         #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Fixture.json(signals: Array(Fixture.signals.dropLast()))) }
         #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Data("{}".utf8)) }
+        #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Fixture.json(signals: Fixture.signals + ["pets.dog"])) }
+        #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Fixture.json(photos: 0)) }
         #expect(Fixture.head.revision == "profile1")
         #expect(Fixture.head.model == "siglip2")
     }
