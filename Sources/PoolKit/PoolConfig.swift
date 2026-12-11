@@ -14,6 +14,7 @@ import PoolDownloadsURLSession
 @_spi(PoolCLI) import PoolPeopleFile
 import PoolPhotoLibrary
 @_spi(PoolCLI) public import PoolPlaces
+public import PoolProfileHead
 @_spi(PoolCLI) public import PoolScheduling
 #if os(iOS) || os(visionOS)
 @_spi(PoolCLI) import PoolSchedulingBackgroundTasks
@@ -79,6 +80,8 @@ public struct PoolConfig: Sendable {
     /// Keeps a first index the person starts running after they leave the app (`indexContinuingInBackground(title:subtitle:)`);
     /// nil where the system has none: before iOS 26, on visionOS and on a Mac.
     @_spi(PoolCLI) public var continuedProcessing: (any ContinuedProcessing)?
+    /// Loads the scorers `PhotoIndex.profile(_:)` reads the index's vectors with, on each call; nil when the config has none.
+    @_spi(PoolCLI) public var makeProfileHead: @Sendable () -> ProfileHead? = { nil }
     /// Work a call started and did not finish (`PhotoIndex.unfinished`) goes on by itself the first time the app
     /// is active after a launch, and at each later activation while work is left, as a pass while it is open;
     /// without a scheduler, as on a Mac, as soon as the `PhotoIndex` is made. With `keepsCurrent` on, text waits

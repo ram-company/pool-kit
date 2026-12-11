@@ -1,0 +1,42 @@
+import Foundation
+import PoolProfile
+@testable import PoolProfileHead
+
+/// A head over one dimension per signal: a photo whose vector is 1 in a signal's dimension shows that signal and
+/// no other. Holders show a signal in about a third of their weeks, everyone else in about one in a hundred.
+enum Fixture {
+    static let signals = ProfileRecipe.signals(of: .current)
+
+    static func json(catalog: String = ProfileCatalog.current.version, signals: [String] = signals, dimension: Int? = nil, photos: Int = 1) -> Data {
+        let dimension = dimension ?? signals.count
+        var rows = [Float16]()
+        for index in signals.indices {
+            rows += (0..<dimension).map { $0 == index ? 10 : 0 } + [-5]
+        }
+        return try! JSONSerialization.data(withJSONObject: [
+            "revision": 1, "catalog": catalog, "model": "siglip2", "dimension": dimension,
+            "signals": signals.map { ["name": $0, "bar": 0, "photos": photos, "prior": 0.3, "holder": ["a": 6, "b": 12], "other": ["a": 1, "b": 99]] },
+            "weights": rows.withUnsafeBufferPointer { Data(buffer: $0) }.base64EncodedString(),
+        ])
+    }
+
+    static let head = try! ProfileHead(json: json())
+}
+
+extension ProfileEvidence {
+    /// Adds one photo a day that shows `signals` (none: a photo of nothing the head knows).
+    mutating func add(_ signals: [String] = [], daysAgo: Int, country: String? = nil, id: String? = nil, strength: Float16 = 1) {
+        var vector = [Float16](repeating: 0, count: Fixture.signals.count)
+        for signal in signals { vector[Fixture.signals.firstIndex(of: signal)!] = strength }
+        vector.withUnsafeBufferPointer { add(id: id ?? "photo-\(daysAgo)-\(signals.joined())", daysAgo: daysAgo, country: country, vector: $0) }
+    }
+
+    /// A library with a photo of nothing on each of `days` days, one every `step` days from today.
+    static func library(days: Int = 200, every step: Int = 3) -> ProfileEvidence {
+        var evidence = ProfileEvidence(head: Fixture.head)
+        for day in 0..<days { evidence.add(daysAgo: day * step) }
+        return evidence
+    }
+
+    func answer(_ trait: ProfileTrait) -> ProfileAnswer { answers(to: [trait])[0].answer }
+}
