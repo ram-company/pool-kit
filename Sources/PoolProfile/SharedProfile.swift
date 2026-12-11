@@ -51,7 +51,8 @@ public struct SharedProfile: Sendable, Hashable, Codable {
         case catalogVersion = "catalog", approvedByPerson, facts, inferred
     }
 
-    /// Reads a shared profile back. JSON whose `approvedByPerson` is not true is refused.
+    /// Reads a shared profile back. JSON whose `approvedByPerson` is not true is refused, and so is a trait in
+    /// both groups or, for this build's catalog, in the wrong one.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard try container.decode(Bool.self, forKey: .approvedByPerson) else {
@@ -60,6 +61,12 @@ public struct SharedProfile: Sendable, Hashable, Codable {
         catalogVersion = try container.decode(String.self, forKey: .catalogVersion)
         facts = try container.decode([String: Entry].self, forKey: .facts)
         inferred = try container.decode([String: Entry].self, forKey: .inferred)
+        let current = catalogVersion == ProfileCatalog.current.version ? ProfileCatalog.current : nil
+        let misplaced = facts.keys.first { inferred[$0] != nil || current?.trait($0)?.group == .inferred }
+            ?? inferred.keys.first { current?.trait($0)?.group == .facts }
+        if let misplaced {
+            throw DecodingError.dataCorruptedError(forKey: .facts, in: container, debugDescription: "\(misplaced) is in the wrong group, or in both.")
+        }
     }
 
     /// Writes `catalog`, `approvedByPerson` (always true: the value exists only once the person approved it),
