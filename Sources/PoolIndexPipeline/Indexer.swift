@@ -816,19 +816,15 @@ extension Indexer {
 extension Indexer {
     public typealias TextSummary = PoolIndex.TextSummary
 
-    /// Reads the text in each still matching `query`, through the indexing lanes: the copy on this
-    /// Mac when there is one, else iCloud unless the source fetches nothing remote. `width` photos are
-    /// in flight at once, each held at reading size.
-    /// Without `network`, only images on the device are read; the rest stay unread for a later job.
     /// How many photos the text reader reads at once. A reader such as Vision works on the caller's thread and waits on
     /// its own locks there, so with every thread of the shared pool reading, nothing else on the pool (downloads handing
-    /// over, timeouts, saving) got a turn and reading slowed until it stopped.
+    /// over, timeouts, saving, the app's searches) got a turn and reading slowed until it stopped.
     /// - A Mac (`availableMemory` nil) keeps four threads free: 8 at once read 36 photos a second where 32 read 50.
-    /// - A phone keeps one free and reads with the rest while its memory allows a read per 200 MB: an iPhone 17 Pro Max
-    ///   read 31 photos a second 6 at once and 19 at 2 at once, where cores less four left it 2.
+    /// - A phone keeps two free and reads with the rest while its memory allows a read per 200 MB: on an iPhone 17 Pro
+    ///   Max, Vision read 19 photos a second 2 at once and 31 at 6, where cores less four left it 2.
     static func textReaders(cores: Int, availableMemory: UInt64?) -> Int {
         guard let availableMemory else { return max(2, cores - 4) }
-        return min(max(2, cores - 1), max(2, Int(availableMemory / (200 << 20))))
+        return min(max(2, cores - 2), max(2, Int(availableMemory / (200 << 20))))
     }
 
     /// What the system lets this process still allocate, where it says (iOS and visionOS); nil on a Mac.
@@ -840,6 +836,10 @@ extension Indexer {
         #endif
     }
 
+    /// Reads the text in each still matching `query`, through the indexing lanes: the copy on this
+    /// Mac when there is one, else iCloud unless the source fetches nothing remote. `width` photos are
+    /// in flight at once, each held at reading size.
+    /// Without `network`, only images on the device are read; the rest stay unread for a later job.
     public func readText(source: any AssetSource, query: PhotoQuery, width: Int = 32, network: Bool = true) async throws(IndexingError<Failure>) -> TextSummary {
         let start = ContinuousClock.now
         var read = 0, withText = 0
