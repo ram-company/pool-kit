@@ -31,8 +31,9 @@ extension Indexer {
         ).faces
     }
 
-    /// The face job. Photos on the device are read first and, with `network`, the ones only in iCloud after, so a library
-    /// whose newest photos are on the device has their faces before the first download. With `alsoText`, each photo whose
+    /// The face job. With `network`, the stills are read a run of `jobRun` unread ones at a time, newest run first; in each, photos on
+    /// the device are read first and the ones only in iCloud after, so a library whose newest photos are on the device has
+    /// their faces before the first download, and its old photos on the device wait for the recent ones in iCloud. With `alsoText`, each photo whose
     /// text is unread has it read from the same picture, so a photo only in iCloud is downloaded once for both. With
     /// `likely`, the downloads go in the order of the scores it gives the photos left for them (`likelyFirst`). With `oldest`,
     /// only stills at that place in the newest-first order or newer are read (`oldest(ofNewest:in:_:)` over `faceScope`).
@@ -49,65 +50,74 @@ extension Indexer {
         let turns = WorkQueue<Void>()
         for _ in 0..<Self.textReaders(cores: ProcessInfo.processInfo.activeProcessorCount, availableMemory: Self.availableMemory) { turns.push(()) }
         defer { (source as? any BatchAssetLookup)?.clearPrefetchedAssets() }
-        func pending(after cursor: PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?) {
-            let (rows, last) = Self.through(oldest, try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256))
-            return (rows.filter { scope.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, last)
+        let unread = { [store] (cursor: PendingCursor?) throws(IndexError) in
+            try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor, limit: 256)
         }
-        for downloads in network ? [false, true] : [false] {
-            var scheduled = 0, paged = 0
-            // The downloads go in a fixed order made once, so photos read meanwhile cannot shift the pages.
-            var plan: [(rowID: Int64, record: PhotoRecord)]?
-            if downloads, let likely {
-                // Not when the power setting says stop: neither the plan nor the scoring runs on a hot device.
-                if let pause, let reason = pause(1) {
-                    paused = reason
-                    break
-                }
-                let candidates = try allPending(pending)
-                let scores = candidates.isEmpty ? nil : await likely(candidates.map(\.record))
-                plan = Self.likelyFirst(candidates) { scores?[$0.id] }
+        try await runs(of: scope, through: oldest, downloading: network, pending: unread) { (run: Run) async throws(IndexingError<Failure>) in
+            func pending(after cursor: PendingCursor?) throws(IndexError) -> (rows: [(rowID: Int64, record: PhotoRecord)], last: PendingCursor?) {
+                let (rows, last) = Self.through(
+                    run.through, try store.pendingFaces(scope, source: reader.source, revision: reader.revision, after: cursor ?? run.after, limit: 256))
+                return (rows.filter { scope.containsRegion($0.record) }.map { ($0.rowID, $0.record) }, last)
             }
-            unreadable = try await runJob(
-                // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
-                width: max(1, width), batch: 32,
-                preparePage: { items in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: items.map(\.record.id), for: .job) },
-                // Asked before each photo starts, so a pause stops within the photos in flight; the check samples the device itself.
-                shouldStop: pause.map { pause in
-                    {
-                        if paused != nil { return true }
-                        defer { scheduled += 1 }
-                        paused = pause(max(1, paged - scheduled))
-                        return paused != nil
+            var left = 0
+            for downloads in network ? [false, true] : [false] {
+                var scheduled = 0, paged = 0
+                // The downloads go in a fixed order made once, so photos read meanwhile cannot shift the pages.
+                var plan: [(rowID: Int64, record: PhotoRecord)]?
+                if downloads, let likely {
+                    // Not when the power setting says stop: neither the plan nor the scoring runs on a hot device.
+                    if let pause, let reason = pause(1) {
+                        paused = reason
+                        break
                     }
-                },
-                page: { (cursor: JobCursor?) throws(IndexError) in
-                    let (kept, next) = try Self.page(plan, after: cursor, pending)
-                    let unreadText = alsoText ? try store.unreadText(among: kept.map(\.rowID)) : []
-                    (scheduled, paged) = (0, kept.count)
-                    return (kept.map { ($0.rowID, FaceJobItem(record: $0.record, readsText: unreadText.contains($0.rowID))) }, next)
-                },
-                work: { (item: FaceJobItem) -> Result<(faces: [FoundFace], text: String?), Failure>? in
-                    defer { heard?() }
-                    // The text reader's size when it asks for more than the face reader.
-                    let size = item.readsText ? max(side, textReader.shortSide) : side
-                    guard let image = await source.jobImage(for: item.record, side: size, network: downloads) else { return nil }
-                    guard let found = try? await reader.faces(in: image) else { return nil }
-                    guard item.readsText, await turns.next() != nil else { return .success((found, nil)) }
-                    defer { turns.push(()) }
-                    return .success((found, await textReader.text(in: image)))
-                },
-                save: { answers throws(IndexError) in
-                    // Text first: a stop between the two leaves the faces pending, so the next face run reads both again.
-                    let texts = answers.compactMap { answer in answer.output.text.map { (answer.rowID, $0) } }
-                    if !texts.isEmpty { try store.saveText(texts) }
-                    try store.saveFaces(answers.map { ($0.rowID, $0.output.faces) }, source: reader.source, revision: reader.revision)
-                    read += answers.count
-                    faces += answers.reduce(0) { $0 + $1.output.faces.count }
-                    textRead += texts.count
-                    state.send(.readingFaces(read: read, faces: faces))
-                },
-            )
-            if paused != nil { break }
+                    let candidates = try allPending(pending)
+                    let scores = candidates.isEmpty ? nil : await likely(candidates.map(\.record))
+                    plan = Self.likelyFirst(candidates) { scores?[$0.id] }
+                }
+                left = try await runJob(
+                    // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
+                    width: max(1, width), batch: 32,
+                    preparePage: { items in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: items.map(\.record.id), for: .job) },
+                    // Asked before each photo starts, so a pause stops within the photos in flight; the check samples the device itself.
+                    shouldStop: pause.map { pause in
+                        {
+                            if paused != nil { return true }
+                            defer { scheduled += 1 }
+                            paused = pause(max(1, paged - scheduled))
+                            return paused != nil
+                        }
+                    },
+                    page: { (cursor: JobCursor?) throws(IndexError) in
+                        let (kept, next) = try Self.page(plan, after: cursor, pending)
+                        let unreadText = alsoText ? try store.unreadText(among: kept.map(\.rowID)) : []
+                        (scheduled, paged) = (0, kept.count)
+                        return (kept.map { ($0.rowID, FaceJobItem(record: $0.record, readsText: unreadText.contains($0.rowID))) }, next)
+                    },
+                    work: { (item: FaceJobItem) -> Result<(faces: [FoundFace], text: String?), Failure>? in
+                        defer { heard?() }
+                        // The text reader's size when it asks for more than the face reader.
+                        let size = item.readsText ? max(side, textReader.shortSide) : side
+                        guard let image = await source.jobImage(for: item.record, side: size, network: downloads) else { return nil }
+                        guard let found = try? await reader.faces(in: image) else { return nil }
+                        guard item.readsText, await turns.next() != nil else { return .success((found, nil)) }
+                        defer { turns.push(()) }
+                        return .success((found, await textReader.text(in: image)))
+                    },
+                    save: { answers throws(IndexError) in
+                        // Text first: a stop between the two leaves the faces pending, so the next face run reads both again.
+                        let texts = answers.compactMap { answer in answer.output.text.map { (answer.rowID, $0) } }
+                        if !texts.isEmpty { try store.saveText(texts) }
+                        try store.saveFaces(answers.map { ($0.rowID, $0.output.faces) }, source: reader.source, revision: reader.revision)
+                        read += answers.count
+                        faces += answers.reduce(0) { $0 + $1.output.faces.count }
+                        textRead += texts.count
+                        state.send(.readingFaces(read: read, faces: faces))
+                    },
+                )
+                if paused != nil { break }
+            }
+            unreadable += left
+            return paused == nil
         }
         let summary = FaceSummary(read: read, faces: faces, unreadable: unreadable, duration: ContinuousClock.now - start, source: reader.source, groups: nil, paused: paused)
         return (summary, textRead)
