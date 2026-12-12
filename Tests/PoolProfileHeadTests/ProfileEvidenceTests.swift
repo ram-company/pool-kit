@@ -154,7 +154,11 @@ struct ProfileEvidenceTests {
         #expect(abs(rough[0].coverage - 90.0 / 728) < 1e-9)
         #expect(early.photos == 90 && early.dayCount == 90)
 
-        let covered = early.entries(for: [.cat, .houseplants, .activities], coverage: .partial(700))
+        let halfAYear = early.entries(for: [.cat, .houseplants], coverage: .partial(200))
+        #expect(halfAYear.map(\.value) == [.unknown(.stillIndexing), .unknown(.stillIndexing)])
+        let covered = early.entries(for: [.cat, .houseplants, .activities], coverage: .partial(340))
+        #expect(abs(covered[0].coverage - 340.0 / 728) < 1e-9)
+        #expect(early.value(.travelsAbroad, coverage: .partial(340)) == .unknown(.stillIndexing))
         #expect(try #require(probability(covered[0].value)) < 0.1)
         #expect(covered.dropFirst().map(\.value) == [.unknown(.noEvidence), .unknown(.noEvidence)])
 
