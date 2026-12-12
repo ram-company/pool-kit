@@ -25,6 +25,9 @@ extension PhotoIndex {
     /// until nine tenths of the most recent year is indexed (of the whole window for travel abroad and a new pet); after that the reasons are `tooFewPhotos` under 30 days with
     /// photos, `needsLocation` and `noEvidence`.
     ///
+    /// While a pass is paused (heat, power) the values that wait stay `stillIndexing` with the coverage reached;
+    /// `status` says that it is paused and why.
+    ///
     /// As for a search, photos the person no longer shares leave the index first, and while the library cannot
     /// say what it shares this throws that source error. A config without profile scorers for its search model
     /// throws `notSupported`: the standard one has none until trained scorers ship with the package, which is why
