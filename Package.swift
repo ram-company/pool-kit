@@ -73,6 +73,8 @@ let package = Package(
         .library(name: "PoolCategories", targets: ["PoolCategories"]),
         .library(name: "PoolCategoriesHead", targets: ["PoolCategoriesHead"]),
         .library(name: "PoolCategoriesTesting", targets: ["PoolCategoriesTesting"]),
+        // Profile: the catalog of traits, their answers, and the draft, review and shared profile an answer passes through.
+        .library(name: "PoolProfile", targets: ["PoolProfile"]),
         // Places: what a place is and how names compare, the offline GeoNames places and outlines, and a fixed lookup for tests.
         .library(name: "PoolPlaces", targets: ["PoolPlaces"]),
         .library(name: "PoolPlacesGeoNames", targets: ["PoolPlacesGeoNames"]),
@@ -169,6 +171,7 @@ let package = Package(
         .target(name: "PoolCategories", swiftSettings: strict),
         .target(name: "PoolCategoriesHead", dependencies: ["PoolCategories", "PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolCategoriesTesting", dependencies: ["PoolCategories"], swiftSettings: strict),
+        .target(name: "PoolProfile", swiftSettings: strict),
         .target(name: "PoolPlaces", dependencies: ["PoolSources", "PoolSearch", "PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolPlacesGeoNames", dependencies: ["PoolPlaces", "PoolSources", "PoolSearch", "PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolPlacesTesting", dependencies: ["PoolPlaces", "PoolSources"], swiftSettings: strict),
@@ -240,6 +243,7 @@ let package = Package(
         .testTarget(name: "PoolModelsSigLIPTests", dependencies: ["PoolModelsSigLIP", "PoolModels", "PoolDownloads", "PoolDownloadsTesting", "SearchEngineKit"], swiftSettings: strict),
         .testTarget(name: "PoolModelsCoreMLTests", dependencies: ["PoolModelsCoreML", "PoolModels", "PoolDownloads"], swiftSettings: strict),
         .testTarget(name: "PoolCategoriesHeadTests", dependencies: ["PoolCategoriesHead", "PoolCategories", "PoolDownloads", "PoolDownloadsTesting"], swiftSettings: strict),
+        .testTarget(name: "PoolProfileTests", dependencies: ["PoolProfile"], swiftSettings: strict),
         .testTarget(name: "PoolPlacesTests", dependencies: ["PoolPlaces", "PoolPlacesTesting", "PoolSources"], swiftSettings: strict),
         .testTarget(
             name: "PoolIndexPipelineTests",
