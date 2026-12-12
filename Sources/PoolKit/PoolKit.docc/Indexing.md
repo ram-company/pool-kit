@@ -8,6 +8,8 @@ How PhotoIndex indexes the Photos library and reads the text in photos, what eac
 let summary = try await photos.index()
 ```
 
+The first time, the pass does not wait for the whole library. It lists the newest photos first and embeds them while it lists the rest, so the first photos are searchable within a second or two. On an iPhone 17 Pro Max with about 50,650 photos and the model already compiled, the first photos were searchable after 0.8 to 1.6 seconds and the newest 1,000 after 8.4 to 9.1 seconds, where PoolKit 0.5.6, which listed the whole library first, took 15.3 to 17.7 and 21.9 to 24.2. The whole library takes as long as before. `status` goes from `.readingLibrary` to `.embedding` and stays there until `.ready`.
+
 ## Show progress
 
 `PhotoIndex` is `Observable`, and `photos.status` is the pass's latest `IndexStatus`. A SwiftUI view that reads it redraws when it changes:
@@ -69,6 +71,8 @@ try await photos.prepare(progress: overall.subprogress(assigningCount: 1))
 try await photos.index(progress: overall.subprogress(assigningCount: 1))
 ```
 
+On a first index the embedding starts while the library is still listed; from then on only the embedding counts.
+
 - Each photo counts three times, as the library lists it, as the listing is saved and as it is embedded, so it moves while the library is listed and saved. The total holds 30 steps for loading the model from the first count: each second of the wait moves one, and the rest complete when embedding starts. With a source that cannot count its photos ahead it counts only the embedding. A pass that looks at a changed library again may raise the total.
 - It finishes when the call returns, not at `.ready`, because auto albums run after `.ready`.
 - Auto albums run after the last photo, so it stays short of full until the call returns.
@@ -80,11 +84,11 @@ try await photos.index(progress: overall.subprogress(assigningCount: 1))
 
 | Status | Meaning |
 |---|---|
-| `.readingLibrary(IndexProgress?)` | Listing the photo library. `total` is the photos in the library and `remaining` those not listed yet. Nil at the start of every pass, and throughout for a source that cannot count its photos ahead; the Photos library can. |
-| `.listingLibrary(LibraryStep)` | Listing the rest of the library once its photos are listed: its people, its albums, then the faces it names. |
-| `.savingLibrary(LibraryStep, done:, total:)` | Saving what the listing found, one step after another: the photos and the rows of photos gone, their albums, every dated photo grouped into events, then the located photos given their places. `done` of `total` counts that step's rows and moves every 1,000 of them. |
+| `.readingLibrary(IndexProgress?)` | Listing the photo library. `total` is the photos in the library and `remaining` those not listed yet. Nil at the start of every pass, and throughout for a source that cannot count its photos ahead; the Photos library can. On a first index it ends when the first photos are listed: the pass embeds them while it lists the rest. |
+| `.listingLibrary(LibraryStep)` | Listing the rest of the library once its photos are listed: its people, its albums, then the faces it names. Not reported on a first index once the embedding has started. |
+| `.savingLibrary(LibraryStep, done:, total:)` | Saving what the listing found, one step after another: the photos and the rows of photos gone, their albums, every dated photo grouped into events, then the located photos given their places. `done` of `total` counts that step's rows and moves every 1,000 of them. Not reported on a first index once the embedding has started. |
 | `.loadingModel` | Loading SigLIP 2. Told again every second while the pass waits for it. |
-| `.embedding(IndexProgress, photosPerSecond:)` | Embedding photos. `IndexProgress` has `total`, `embedded`, `failed`, `located`, `remaining` and `isComplete`. |
+| `.embedding(IndexProgress, photosPerSecond:)` | Embedding photos. `IndexProgress` has `total`, `embedded`, `failed`, `located`, `remaining` and `isComplete`. On a first index `total` is the library's count from the first photos listed, the count Photos gives ahead, so the bar does not start full, and `isComplete` stays false until the whole library is listed and embedded. |
 | `.ready(IndexProgress)` | The embedding is done. It is not the end of the pass: photos go into their auto albums after it, then, with `config.faces`, the pass reads faces (`.readingFaces`) and reports `.ready` again, or `.paused` when the power setting holds it. `index()` returns after that. `readText` ends with it too. |
 | `.readingText(read:withText:)` | `readText` is reading: the photos read so far in this call, and how many of them have text. |
 | `.readingFaces(read:faces:)` | Reading faces, in `readFaces()` or in a pass with `config.faces` once it has embedded: the photos read so far in this run, and the faces found in them. See [People](doc:People#Read-faces). |
@@ -96,6 +100,35 @@ The other cases (`readingCreators`, `describing`) belong to opt-in jobs that `Ph
 ## Search while it runs
 
 A search does not wait for the pass to finish. `search(_ text:limit:)` returns what is indexed so far, and a `PhotoQuery` does the same with `allowPartial = true`. `SearchResults.partial` says whether the answer is partial and `coverage` how far the index has got.
+
+## Start where the person is looking
+
+`index(startingWith:)` takes a `PhotoQuery` and embeds the photos its filters leave in first, newest first, then every other photo, newest first. It says where a pass starts, never what it covers: the whole library is indexed either way.
+
+```swift
+// The trip the person just opened.
+var trip = PhotoQuery()
+trip.from = tripStart
+trip.to = tripEnd
+try await photos.index(startingWith: trip)
+
+// The part of the map on screen.
+var onScreen = PhotoQuery()
+onScreen.areas = [Area(shape: .circle(center: Coordinate(latitude: 41.69, longitude: 44.80), radius: 5_000))]
+try await photos.index(startingWith: onScreen)
+
+// Favourites first.
+var favourites = PhotoQuery()
+favourites.favoritesOnly = true
+try await photos.index(startingWith: favourites)
+```
+
+- Call it while a pass is running and that pass turns to these photos within 256 photos; the call then returns with the pass after it, as `index()` does. The order lasts until the call returns, or until a later call names another.
+- On a first index, Photos reads the photos a query's dates, kinds and favourites name ahead of the listing, up to 4,096 of them, so they are the first to be searchable. A region counts from the moment the listing, which reads newest first, reaches its photos. An album, event or place counts once the pass has saved them, which on a first index is when the listing ends: an album's photos are not read ahead.
+- `IndexOptions.limit` counts in this order: with a limit of 500, the first 500 photos in it.
+- The query's texts, order and paging are not used. A filter by person throws `not_supported`; filters that cancel each other out throw `search.invalid_query`.
+- `indexContinuingInBackground(title:subtitle:startingWith:)` does the same for a first index the person starts (iOS 26).
+- The order is not kept on disk: after a kill, the work PoolKit goes on with starts newest first again.
 
 ## Stop and resume
 
