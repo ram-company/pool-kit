@@ -3,38 +3,38 @@ import PoolProfile
 import Testing
 
 struct ProfileEvidenceTests {
-    private func probability(_ answer: ProfileAnswer) -> Double? {
+    private func probability(_ answer: ProfileValue) -> Double? {
         if case .probability(let value) = answer { value } else { nil }
     }
 
     @Test func aDogAcrossManyWeeksIsVeryLikelyAndOneAfternoonOfSixtyPhotosIsNot() throws {
         var owner = ProfileEvidence.library()
         for week in 0..<40 { owner.add(["pets.dog"], daysAgo: week * 14) }
-        #expect(try #require(probability(owner.answer(.dog))) > 0.95)
+        #expect(try #require(probability(owner.value(.dog))) > 0.95)
 
         var visitor = ProfileEvidence.library()
         for photo in 0..<60 { visitor.add(["pets.dog"], daysAgo: 100, id: "cafe-\(photo)") }
-        #expect(try #require(probability(visitor.answer(.dog))) < 0.2)
+        #expect(try #require(probability(visitor.value(.dog))) < 0.2)
     }
 
     @Test func aLibraryThatNeverShowsTheThingIsANoOnlyWhereAbsenceCounts() throws {
         let library = ProfileEvidence.library()
-        #expect(try #require(probability(library.answer(.dog))) < 0.1)
-        #expect(try #require(probability(library.answer(.coffee))) < 0.1)
-        #expect(library.answer(.houseplants) == .unknown(.noEvidence))
-        #expect(library.answer(.liveMusic) == .unknown(.noEvidence))
-        #expect(library.answer(.travelStyle) == .unknown(.noEvidence))
-        #expect(library.answer(.cuisines) == .unknown(.noEvidence))
-        #expect(library.answer(.activities) == .unknown(.noEvidence))
-        #expect(library.answer(.cultureOutings) == .unknown(.noEvidence))
+        #expect(try #require(probability(library.value(.dog))) < 0.1)
+        #expect(try #require(probability(library.value(.coffee))) < 0.1)
+        #expect(library.value(.houseplants) == .unknown(.noEvidence))
+        #expect(library.value(.liveMusic) == .unknown(.noEvidence))
+        #expect(library.value(.travelStyle) == .unknown(.noEvidence))
+        #expect(library.value(.cuisines) == .unknown(.noEvidence))
+        #expect(library.value(.activities) == .unknown(.noEvidence))
+        #expect(library.value(.cultureOutings) == .unknown(.noEvidence))
     }
 
     @Test func tooFewDaysWithPhotosSayNothing() {
         var library = ProfileEvidence.library(days: 29)
         for day in 0..<29 { library.add(["pets.dog"], daysAgo: day * 3) }
-        #expect(library.answer(.dog) == .unknown(.tooFewPhotos))
-        #expect(library.answer(.timeInNature) == .unknown(.tooFewPhotos))
-        #expect(library.answer(.activities) == .unknown(.tooFewPhotos))
+        #expect(library.value(.dog) == .unknown(.tooFewPhotos))
+        #expect(library.value(.timeInNature) == .unknown(.tooFewPhotos))
+        #expect(library.value(.activities) == .unknown(.tooFewPhotos))
     }
 
     @Test func photosOlderThanTheWindowAreNotRead() {
@@ -49,22 +49,22 @@ struct ProfileEvidenceTests {
         var library = ProfileEvidence(head: try ProfileHead(json: Fixture.json(photos: 2)))
         for day in 0..<200 { library.add(daysAgo: day * 3) }
         for week in 0..<40 { library.add(["hobbies.live_music"], daysAgo: week * 14) }
-        #expect(library.answer(.liveMusic) == .unknown(.noEvidence))
+        #expect(library.value(.liveMusic) == .unknown(.noEvidence))
         for week in 0..<40 { library.add(["hobbies.live_music"], daysAgo: week * 14, id: "second-\(week)") }
-        #expect(try #require(probability(library.answer(.liveMusic))) > 0.95)
+        #expect(try #require(probability(library.value(.liveMusic))) > 0.95)
     }
 
     @Test func oneDishAloneIsNotAnsweredAndTheThreeClearestAre() {
         var library = ProfileEvidence.library()
         for week in 0..<30 { library.add(["food.cuisines.tacos"], daysAgo: week * 14) }
-        #expect(library.answer(.cuisines) == .unknown(.noEvidence))
+        #expect(library.value(.cuisines) == .unknown(.noEvidence))
         for week in 0..<20 { library.add(["food.cuisines.curry"], daysAgo: week * 14 + 1) }
-        guard case .selection(let two) = library.answer(.cuisines) else { Issue.record("not a selection"); return }
+        guard case .selection(let two) = library.value(.cuisines) else { Issue.record("not a selection"); return }
         #expect(Set(two.keys) == ["tacos", "curry"])
         for (offset, dish) in ["pho", "burgers"].enumerated() {
             for week in 0..<(10 - offset * 3) { library.add(["food.cuisines.\(dish)"], daysAgo: week * 14 + 2 + offset) }
         }
-        guard case .selection(let three) = library.answer(.cuisines) else { Issue.record("not a selection"); return }
+        guard case .selection(let three) = library.value(.cuisines) else { Issue.record("not a selection"); return }
         #expect(Set(three.keys) == ["tacos", "curry", "pho"])
     }
 
@@ -72,49 +72,49 @@ struct ProfileEvidenceTests {
         var library = ProfileEvidence.library()
         for week in 0..<30 { library.add(["travel.style.mountains"], daysAgo: week * 21) }
         for week in 0..<10 { library.add(["travel.style.beach"], daysAgo: week * 21 + 7) }
-        guard case .choice(let choice) = library.answer(.travelStyle) else { Issue.record("not a choice"); return }
+        guard case .choice(let choice) = library.value(.travelStyle) else { Issue.record("not a choice"); return }
         #expect(abs(choice.values.reduce(0, +) - 1) < 1e-9)
         #expect(try #require(choice["mountains"]) > 0.6)
         #expect(abs(try #require(choice["mountains"]) / (try #require(choice["beach"])) - 3) < 1e-6)
-        #expect(try #require(choice[ProfileAnswer.noneKey]) < 0.1)
+        #expect(try #require(choice[ProfileValue.noneKey]) < 0.1)
     }
 
     @Test(arguments: [(10, "rare"), (40, "some"), (100, "often"), (150, "mostly")])
     func timeInNatureIsTheShareOfDaysThatShowIt(days: Int, level: String) {
         var library = ProfileEvidence.library()
         for day in 0..<days { library.add(["lifestyle.nature"], daysAgo: day * 3) }
-        #expect(library.answer(.timeInNature) == .level(level))
+        #expect(library.value(.timeInNature) == .level(level))
     }
 
     @Test func aPetIsNewOnlyWhenTheYearBeforeDidNotShowOne() throws {
         var library = ProfileEvidence.library()
         for week in 0..<20 { library.add(["pets.cat"], daysAgo: week * 7) }
-        #expect(try #require(probability(library.answer(.newPet))) > 0.9)
+        #expect(try #require(probability(library.value(.newPet))) > 0.9)
         for week in 30..<60 { library.add(["pets.cat"], daysAgo: week * 7) }
-        #expect(try #require(probability(library.answer(.newPet))) < 0.1)
+        #expect(try #require(probability(library.value(.newPet))) < 0.1)
         for week in 0..<60 { library.add(["pets.dog"], daysAgo: week * 7 + 2) }
-        #expect(library.answer(.newPet) == .probability(0.05))
-        #expect(ProfileEvidence.library(days: 60, every: 1).answer(.newPet) == .unknown(.tooFewPhotos))
+        #expect(library.value(.newPet) == .probability(0.05))
+        #expect(ProfileEvidence.library(days: 60, every: 1).value(.newPet) == .unknown(.tooFewPhotos))
 
         var quietLately = ProfileEvidence(head: Fixture.head)
         for day in 0..<120 { quietLately.add(daysAgo: 200 + day * 3) }
-        #expect(quietLately.answer(.newPet) == .unknown(.tooFewPhotos))
+        #expect(quietLately.value(.newPet) == .unknown(.tooFewPhotos))
 
         var secondPet = ProfileEvidence.library()
         for week in 0..<100 { secondPet.add(["pets.dog"], daysAgo: week * 7) }
         for week in 0..<20 { secondPet.add(["pets.cat"], daysAgo: week * 7 + 1) }
-        #expect(try #require(probability(secondPet.answer(.newPet))) > 0.9)
+        #expect(try #require(probability(secondPet.value(.newPet))) > 0.9)
     }
 
     @Test func abroadReadsOnlyHowManyCountriesThereAre() {
-        #expect(ProfileEvidence.library().answer(.travelsAbroad) == .unknown(.needsLocation))
+        #expect(ProfileEvidence.library().value(.travelsAbroad) == .unknown(.needsLocation))
         var library = ProfileEvidence(head: Fixture.head)
         for day in 0..<60 { library.add(daysAgo: day * 3, country: "Georgia") }
-        #expect(library.answer(.travelsAbroad) == .probability(0.1))
+        #expect(library.value(.travelsAbroad) == .probability(0.1))
         library.add(daysAgo: 400, country: "Japan")
-        #expect(library.answer(.travelsAbroad) == .probability(0.5))
+        #expect(library.value(.travelsAbroad) == .probability(0.5))
         library.add(daysAgo: 420, country: "Japan")
-        #expect(library.answer(.travelsAbroad) == .probability(0.95))
+        #expect(library.value(.travelsAbroad) == .probability(0.95))
     }
 
     @Test func examplesAreTheClearestPhotosOfDifferentDays() {
@@ -123,7 +123,84 @@ struct ProfileEvidenceTests {
             library.add(["pets.dog"], daysAgo: week * 14, id: "weak-\(week)", strength: 0.6)
             library.add(["pets.dog"], daysAgo: week * 14, id: "strong-\(week)", strength: Float16(1 + Float(week) / 10))
         }
-        let examples = library.answers(to: [.dog])[0].examples
+        let examples = library.entries(for: [.dog], coverage: .whole)[0].examples
         #expect(examples == ["strong-9", "strong-8", "strong-7", "strong-6", "strong-5", "strong-4"])
+    }
+
+    @Test func coverageIsTheShareOfAWindowsListedPhotosThatHaveAVector() {
+        let half = IndexCoverage.partial(364)
+        #expect(half.share(within: 0..<52) == 1)
+        #expect(half.share(within: 0..<104) == 0.5)
+        #expect(abs(half.share(within: 0..<156) - 1.0 / 3) < 1e-9)
+        #expect(half.share(within: 52..<104) == 0)
+        #expect(IndexCoverage().share(within: 0..<104) == 1)
+        #expect(IndexCoverage.whole.share(within: 0..<104) == 1)
+    }
+
+    @Test func whatShowsIsSaidAtOnceAndWhatDoesNotShowWaitsForItsWindow() throws {
+        var early = ProfileEvidence(head: Fixture.head)
+        for day in 0..<20 { early.add(["pets.dog"], daysAgo: day, country: "Georgia") }
+        let few = early.entries(for: [.dog, .newPet, .travelsAbroad], coverage: .partial(20))
+        #expect(few.map(\.value) == [.unknown(.stillIndexing), .unknown(.stillIndexing), .unknown(.stillIndexing)])
+        #expect(abs(few[0].coverage - 20.0 / 728) < 1e-9)
+        #expect(abs(few[2].coverage - 20.0 / 1092) < 1e-9)
+        #expect(early.value(.dog) == .unknown(.tooFewPhotos))
+
+        for day in 20..<90 { early.add(["pets.dog"], daysAgo: day) }
+        let rough = early.entries(for: [.dog, .cat, .houseplants, .activities, .timeInNature], coverage: .partial(90))
+        #expect(try #require(probability(rough[0].value)) > 0.95)
+        #expect(rough[0].examples.count == 6)
+        #expect(rough.dropFirst().map(\.value) == [.unknown(.stillIndexing), .unknown(.stillIndexing), .unknown(.stillIndexing), .level("rare")])
+        #expect(abs(rough[0].coverage - 90.0 / 728) < 1e-9)
+        #expect(early.photos == 90 && early.dayCount == 90)
+
+        let halfAYear = early.entries(for: [.cat, .houseplants], coverage: .partial(200))
+        #expect(halfAYear.map(\.value) == [.unknown(.stillIndexing), .unknown(.stillIndexing)])
+        let covered = early.entries(for: [.cat, .houseplants, .activities], coverage: .partial(340))
+        #expect(abs(covered[0].coverage - 340.0 / 728) < 1e-9)
+        #expect(early.value(.travelsAbroad, coverage: .partial(340)) == .unknown(.stillIndexing))
+        #expect(try #require(probability(covered[0].value)) < 0.1)
+        #expect(covered.dropFirst().map(\.value) == [.unknown(.noEvidence), .unknown(.noEvidence)])
+
+        early.add(daysAgo: 60, country: "Japan")
+        early.add(daysAgo: 80, country: "Japan")
+        #expect(early.value(.travelsAbroad, coverage: .partial(90)) == .probability(0.95))
+    }
+
+    @Test func aPetIsNotCalledNewWhileTheYearBeforeIsStillBeingRead() throws {
+        var library = ProfileEvidence(head: Fixture.head)
+        for day in 0..<280 { library.add(daysAgo: day) }
+        for week in 0..<20 { library.add(["pets.dog"], daysAgo: week * 7) }
+        #expect(library.value(.newPet, coverage: .partial(280)) == .unknown(.stillIndexing))
+        #expect(try #require(probability(library.value(.newPet, coverage: .partial(78 * 7)))) > 0.9)
+        #expect(IndexCoverage.partial(500, of: 546).covers(0..<78))
+        #expect(!IndexCoverage.partial(480, of: 546).covers(0..<78))
+    }
+
+    @Test func aWindowTheListingHasNotReachedIsNotCovered() {
+        var coverage = IndexCoverage.partial(364, of: 364)
+        #expect(coverage.share(within: 0..<104) == 1)
+        coverage.listedWeeks = 52
+        #expect(coverage.share(within: 0..<52) == 1)
+        #expect(coverage.share(within: 0..<104) == 0.5)
+        #expect(coverage.covers(0..<52) && !coverage.covers(0..<104))
+        #expect(coverage.share(within: 60..<104) == 0)
+        coverage.listedWeeks = nil
+        #expect(coverage.covers(0..<104))
+    }
+
+    @Test func photosAPassWasToldToStartWithDoNotMakeAnEarlyYes() throws {
+        var album = ProfileEvidence(head: Fixture.head)
+        var coverage = IndexCoverage()
+        for day in 0..<700 { coverage.list(daysAgo: day) }
+        for day in stride(from: 0, to: 700, by: 14) {
+            album.add(["pets.dog"], daysAgo: day)
+            coverage.index(daysAgo: day)
+        }
+        #expect(!coverage.isOneStretch)
+        #expect(album.value(.dog, coverage: coverage) == .unknown(.stillIndexing))
+        #expect(IndexCoverage.partial(90).isOneStretch && IndexCoverage.whole.isOneStretch && IndexCoverage().isOneStretch)
+        coverage.isComplete = true
+        #expect(try #require(probability(album.value(.dog, coverage: coverage))) > 0.95)
     }
 }

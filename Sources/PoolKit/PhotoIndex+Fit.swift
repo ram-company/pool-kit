@@ -6,39 +6,46 @@ public import PoolProfile
 @_spi(PoolCLI) import PoolProfileHead
 
 extension PhotoIndex {
-    /// How well each of the app's own items fits the person, read from their photos on the device: a catalog comes
-    /// back ordered by fit, and a quiz's options come back with the likely ones to tick (`FitDraft.likely`) and an
-    /// `unsure` where the photos do not say.
+    /// How well each of the app's own items fits the person, read from their photos on the device, at once: a
+    /// catalog comes back ordered by fit, and the options of the app's own form come back with the likely ones to
+    /// select in advance (`PhotoFit.likely`) and an `unsure` where the photos do not say. Nobody is asked anything.
     ///
-    /// Bring 20 to 500 items, each a few words or a picture. Each is embedded by the search model (it must be
-    /// installed: `prepare()`), and the index's vectors are read once: an item fits when many days of the last two
-    /// years hold a photo like it. The same photos count as for a profile: the person's own photos and Live Photos,
-    /// never screenshots or videos, each day once. Fits of text items and of picture items are measured apart and
-    /// brought to one scale, 0 to 1; the bars were measured for SigLIP 2 on public photos, so another search model
-    /// throws `notSupported`.
+    /// Bring 20 to 500 items, each a few words or a picture. Each is embedded on the device by the search model
+    /// (it must be installed: `prepare()`), and the index's vectors are read once: an item fits when many days of
+    /// the last two years hold a photo like it. The same photos count as for a profile: the person's own photos
+    /// and Live Photos, never screenshots or videos, each day once. Fits of text items and of picture items are
+    /// measured apart and brought to one scale, 0 to 1; the bars were measured for SigLIP 2 on public photos, so
+    /// another search model throws `notSupported`.
     ///
-    /// The draft is for use on the device and cannot be encoded. To send any of it, show it to the person as a
-    /// `FitReview` and send the `SharedFit` they approve. While under four fifths of the library is indexed, or
-    /// with under 30 days of photos, every item is `unsure` and `FitDraft.unknown` says why.
-    @concurrent public func fit(of items: [FitItem]) async throws(PhotoIndexError) -> FitDraft {
+    /// It does not wait for indexing: the fits are read from the most recent stretch the index holds, and
+    /// `PhotoFit.coverage` says how much of the two years that is. With under 30 days of photos indexed every item
+    /// is `unsure` and `PhotoFit.unknown` says why: `stillIndexing` until nine tenths of the two years is indexed,
+    /// `tooFewPhotos` after. An item reads `unlikely` early and may rise as more is indexed; `likely` does not fall.
+    ///
+    /// The fits are for use on the device and cannot be encoded. Only to send any of them, show them to the person
+    /// as a `FitReview` and send the `SharedFit` they approve.
+    @concurrent public func fit(of items: [FitItem]) async throws(PhotoIndexError) -> PhotoFit {
         try await fit(of: items, now: Date(), calendar: .current)
     }
 
-    @concurrent func fit(of items: [FitItem], now: Date, calendar: Calendar) async throws(PhotoIndexError) -> FitDraft {
+    @concurrent func fit(of items: [FitItem], now: Date, calendar: Calendar) async throws(PhotoIndexError) -> PhotoFit {
         guard config.model.id == SearchModel.siglip2.id else {
             throw .notSupported("Fits are measured for SigLIP 2 only, not \(config.model.id).")
         }
-        guard !items.isEmpty else { return FitDraft(entries: []) }
+        guard !items.isEmpty else { return PhotoFit(entries: []) }
         license.noteUse()
         let bars = items.map { item in if case .text = item.content { FitBars.siglip2Text } else { FitBars.siglip2Image } }
-        let tally = try await ownPhotos(now: now, calendar: calendar, { () async throws(PhotoIndexError) in FitTally(items: try await self.vectors(of: items)) }) { tally, _, daysAgo, vector in
+        let read = try await ownPhotos(now: now, calendar: calendar, { () async throws(PhotoIndexError) in FitTally(items: try await self.vectors(of: items)) }) { tally, _, daysAgo, vector in
             tally.add(daysAgo: daysAgo, vector: vector)
         }
-        let unsure = { (reason: ProfileUnknown) in FitDraft(entries: items.map { .init(id: $0.id, fit: 0.5) }, unknown: reason) }
-        guard let tally else { return unsure(.stillIndexing) }
-        guard tally.days >= 30 else { return unsure(.tooFewPhotos) }
+        let unsure = { (reason: ProfileUnknown, coverage: Double) in
+            PhotoFit(entries: items.map { .init(id: $0.id, fit: 0.5) }, unknown: reason, coverage: coverage)
+        }
+        guard let (tally, indexed) = read else { return unsure(.stillIndexing, 0) }
+        let coverage = indexed.share(within: 0..<FitTally.window)
+        guard tally.days >= 30 else { return unsure(indexed.covers(0..<FitTally.window) ? .tooFewPhotos : .stillIndexing, coverage) }
         let scores = tally.scores()
-        return FitDraft(entries: items.indices.map { .init(id: items[$0].id, fit: bars[$0].fit(scores[$0])) })
+        return PhotoFit(entries: items.indices.map { .init(id: items[$0].id, fit: bars[$0].fit(scores[$0])) }, coverage: coverage)
     }
 
     /// Each item's vector, in order: the pictures in the encoder's batches, the texts one by one.

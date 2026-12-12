@@ -1,7 +1,7 @@
 internal import Foundation
 public import PoolProfile
 
-/// How each trait of the catalog is answered from the evidence: which signals it reads, over how long, and
+/// How each trait of the catalog is read from the evidence: which signals it reads, over how long, and
 /// whether a library that shows nothing is a "no" or an unknown.
 enum ProfileRecipe {
     /// Weeks a trait about the present reads: two years.
@@ -10,11 +10,29 @@ enum ProfileRecipe {
     static let minimumDays = 30
     /// Weeks with photos the last half year must hold before a pet can be called new.
     static let minimumRecentWeeks = 8
-    /// Days whose country must be known before `travel.abroad` is answered.
+    /// Days whose country must be known before `travel.abroad` is given.
     static let minimumLocatedDays = 20
 
     /// Traits for which a library that never shows the thing is evidence that it does not hold.
     static let absenceCounts: Set<String> = ["pets.dog", "pets.cat", "food.coffee", "fitness.hiking"]
+
+    /// The weeks a trait reads: three years for the countries, the last half year and the year before it for a
+    /// new pet, two years for everything else.
+    static func window(of trait: ProfileTrait) -> Range<Int> {
+        switch trait.id {
+        case "travel.abroad": 0..<ProfileEvidence.window
+        case "pets.new": 0..<78
+        default: recent
+        }
+    }
+
+    /// The weeks that must be read before a trait may say that something does not show: the most recent year for
+    /// the two-year traits, since a year without it is a fair "no" and a 50,000-photo library takes minutes to
+    /// reach two years back; the whole window where the older part is the point (a trip, a pet from before).
+    static func settling(of trait: ProfileTrait) -> Range<Int> {
+        let window = window(of: trait)
+        return window == recent ? 0..<52 : window
+    }
 
     /// Every signal the catalog's traits read.
     static func signals(of catalog: ProfileCatalog) -> [String] {
@@ -28,15 +46,31 @@ enum ProfileRecipe {
 }
 
 extension ProfileEvidence {
-    /// What the evidence says about each of `traits`, in their order.
-    public func answers(to traits: [ProfileTrait]) -> [ProfileDraft.Entry] {
+    /// What the evidence says about each of `traits`, in their order, each with how much of its own window
+    /// `coverage` says is indexed. A value that says something shows is given as soon as it does. One that rests on
+    /// something not showing (a "no", no evidence, too few days, no country, a pet called new) is `stillIndexing`
+    /// until the most recent year is covered (the whole window for travel abroad and a new pet): reading further
+    /// back can only add to what shows. So is every value while
+    /// what is indexed is not one recent stretch: photos a pass was told to start with are picked by what they show.
+    public func entries(for traits: [ProfileTrait], coverage: IndexCoverage) -> [PhotoProfile.Entry] {
         traits.map { trait in
-            let (answer, examples) = answer(to: trait)
-            return ProfileDraft.Entry(trait: trait, answer: answer, examples: examples)
+            let window = ProfileRecipe.window(of: trait)
+            var (value, examples) = value(of: trait)
+            if !coverage.covers(ProfileRecipe.settling(of: trait)), !coverage.isOneStretch || Self.restsOnAbsence(value, of: trait) { (value, examples) = (.unknown(.stillIndexing), []) }
+            return PhotoProfile.Entry(trait: trait, value: value, coverage: coverage.share(within: window), examples: examples)
         }
     }
 
-    private func answer(to trait: ProfileTrait) -> (ProfileAnswer, [String]) {
+    private static func restsOnAbsence(_ value: ProfileValue, of trait: ProfileTrait) -> Bool {
+        switch value {
+        case .unknown(let reason): reason != .stillIndexing
+        case .probability(let probability): trait == .newPet || probability < 0.5
+        case .selection(let selection): selection.isEmpty
+        case .choice, .level: false
+        }
+    }
+
+    private func value(of trait: ProfileTrait) -> (ProfileValue, [String]) {
         let recent = ProfileRecipe.recent
         if trait.id == "travel.abroad" { return (abroad(), []) }
         guard activeDays(within: recent).count >= ProfileRecipe.minimumDays else { return (.unknown(.tooFewPhotos), []) }
@@ -68,7 +102,7 @@ extension ProfileEvidence {
             let total = reads.reduce(0) { $0 + $1.1.weeks }
             guard total > 0, let clearest = reads.map(\.1.probability).max() else { return (.unknown(.noEvidence), []) }
             var choice = Dictionary(uniqueKeysWithValues: reads.map { ($0.0, clearest * Double($0.1.weeks) / Double(total)) })
-            choice[ProfileAnswer.noneKey] = 1 - clearest
+            choice[ProfileValue.noneKey] = 1 - clearest
             return (.choice(choice), reads.sorted { $0.1.weeks > $1.1.weeks }.flatMap { $0.1.examples.prefix(2) })
         case .level(let levels):
             guard let signal = head.index(of: trait.id), levels.count == 4 else { return (.unknown(.noEvidence), []) }
@@ -110,7 +144,7 @@ extension ProfileEvidence {
 
     /// A dog or a cat that shows in the last half year and did not in the year before it. A pet that was already
     /// there does not hide another that is new.
-    private func newPet() -> (ProfileAnswer, [String]) {
+    private func newPet() -> (ProfileValue, [String]) {
         let (lately, before) = (0..<26, 26..<78)
         func weeks(_ range: Range<Int>) -> Int { Set(activeDays(within: range).map { $0 / 7 }).count }
         guard weeks(lately) >= ProfileRecipe.minimumRecentWeeks, weeks(before) >= 12 else { return (.unknown(.tooFewPhotos), []) }
@@ -122,7 +156,7 @@ extension ProfileEvidence {
 
     /// Whether the last three years' photos come from more than one country: two or more weeks away from the
     /// country most of them were taken in. Only the count of countries is read; none is named.
-    private func abroad() -> ProfileAnswer {
+    private func abroad() -> ProfileValue {
         var weeksByCountry = [String: Set<Int>]()
         var located = 0
         for (daysAgo, day) in days where !day.countries.isEmpty {

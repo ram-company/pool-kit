@@ -38,5 +38,24 @@ extension ProfileEvidence {
         return evidence
     }
 
-    func answer(_ trait: ProfileTrait) -> ProfileAnswer { answers(to: [trait])[0].answer }
+    func value(_ trait: ProfileTrait, coverage: IndexCoverage = .whole) -> ProfileValue { entries(for: [trait], coverage: coverage)[0].value }
+}
+
+extension IndexCoverage {
+    /// An index with nothing left to embed.
+    static let whole: IndexCoverage = {
+        var coverage = IndexCoverage()
+        coverage.isComplete = true
+        return coverage
+    }()
+
+    /// `indexed` of every `listed` photos have a vector, one photo listed a day for three years, newest indexed first.
+    static func partial(_ indexed: Int, of listed: Int = ProfileEvidence.window * 7) -> IndexCoverage {
+        var coverage = IndexCoverage()
+        for day in 0..<listed {
+            coverage.list(daysAgo: day)
+            if day < indexed { coverage.index(daysAgo: day) }
+        }
+        return coverage
+    }
 }

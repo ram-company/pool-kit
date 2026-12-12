@@ -11,11 +11,11 @@ struct ProfileCatalogTests {
         for trait in catalog.traits {
             #expect(catalog.trait(trait.id) == trait)
             #expect(Set(trait.kind.options.map(\.id)).count == trait.kind.options.count)
-            #expect(!trait.kind.options.contains { $0.id == ProfileAnswer.noneKey })
+            #expect(!trait.kind.options.contains { $0.id == ProfileValue.noneKey })
         }
     }
 
-    @Test func everyKindOfAnswerHasATrait() {
+    @Test func everyKindOfValueHasATrait() {
         #expect(catalog.traits.contains { $0.kind == .yesNo })
         #expect(catalog.traits.contains { if case .oneOf = $0.kind { true } else { false } })
         #expect(catalog.traits.contains { if case .anyOf = $0.kind { true } else { false } })

@@ -1,0 +1,71 @@
+/// What the person's photos say about the traits an app named: read it on the device, at once.
+///
+/// Nobody is asked anything to make it, and the app may use it as it is: to order a screen, pick a default, skip
+/// a step. It stays on the device: it cannot be encoded, and it names photos. Only when any of it is to leave the
+/// phone does it go through a `ProfileReview`, where the person sees it and approves a `SharedProfile`.
+///
+/// It can be read while the library is still being indexed. Each entry says how much of its own time window the
+/// index covers so far (`coverage`), and the values firm up as that grows.
+public struct PhotoProfile: Sendable, Hashable {
+    /// The version of the catalog the values come from.
+    public let catalogVersion: String
+    /// One entry per trait named, in the order named.
+    public let entries: [Entry]
+    /// What the files say about the library the profile was read from; nil for a profile made by hand.
+    public let library: Library?
+
+    /// The entries read from the photo files: dates and countries, no picture looked at.
+    public var facts: [Entry] { entries.filter { $0.trait.group == .facts } }
+    /// The entries inferred from what the photos show.
+    public var inferred: [Entry] { entries.filter { $0.trait.group == .inferred } }
+
+    /// One trait's value with the photos a screen may show beside it.
+    public struct Entry: Sendable, Hashable, Identifiable {
+        /// The trait.
+        public let trait: ProfileTrait
+        /// What the photos say, in a shape the trait can hold.
+        public let value: ProfileValue
+        /// How much of the trait's time window is indexed, 0 to 1: under 1, indexing goes on and the value may
+        /// still move.
+        public let coverage: Double
+        /// Ids of a few of the person's photos behind the value, from different days, best first: for thumbnails.
+        /// Empty for an unknown.
+        public let examples: [String]
+
+        /// The trait's id.
+        public var id: String { trait.id }
+        /// The value in a few English words for a card.
+        public var label: String { value.label(for: trait) }
+
+        /// An entry for a preview or a test; `value` is brought into a shape `trait` can hold.
+        public init(trait: ProfileTrait, value: ProfileValue, coverage: Double = 1, examples: [String] = []) {
+            self.trait = trait
+            self.value = value.fitted(to: trait)
+            self.coverage = coverage.isFinite ? min(max(coverage, 0), 1) : 0
+            self.examples = examples
+        }
+    }
+
+    /// Counts from the photo files the profile read: the person's own photos and Live Photos of the last three years.
+    public struct Library: Sendable, Hashable {
+        /// Photos with a vector in the index that were read.
+        public let photos: Int
+        /// Different days those photos were taken on.
+        public let days: Int
+
+        /// Counts for a preview or a test.
+        public init(photos: Int, days: Int) {
+            self.photos = photos
+            self.days = days
+        }
+    }
+
+    /// A profile for a preview or a test: `PhotoIndex.profile(_:)` makes the one read from the person's photos.
+    /// A trait given twice keeps its first entry.
+    public init(entries: [Entry], library: Library? = nil) {
+        catalogVersion = ProfileCatalog.current.version
+        var seen = Set<String>()
+        self.entries = entries.filter { seen.insert($0.trait.id).inserted }
+        self.library = library
+    }
+}
