@@ -19,7 +19,8 @@ Sources/PoolSources                 Interface: AssetSource and its values, the p
                                     changes says since a saved position; ImageLoading (what a source asks of
                                     whatever loads its pictures, bytes and video files, with preheating) and its
                                     requests; ThumbnailStore, ThumbnailKey, ThumbnailFraming with its sizing rules,
-                                    ImageMemoryPolicy
+                                    ImageMemoryPolicy; ChunkedListing (`package`: a whole listing handed over newest first, a run
+                                    at a time, with the photos a ListingStart names read ahead of it)
 Sources/PoolPhotoLibraryInternals   Interface: PhotoLibraryInternals, what the Apple Photos source asks of
                                     interfaces macOS does not document, on PhotoKit; PhotoLibrarySignature
 Sources/PoolFolderSource            Implementation: a folder of images and videos (each file's size, a folder that does not answer left out)
@@ -29,11 +30,14 @@ Sources/PoolPhotoLibrary            Implementation: the Apple Photos library on 
                                     and every kind of change to it, one change block each; each photo's bytes, every resource summed
                                     (`PHAssetResource.dataSize`, OS 27 only); Photos' history of changes
                                     under full access (the saved position is the archived token after a byte for the fields its listing read);
+                                    a first listing sorted newest first and handed over in runs of 256, then 1,024, the photos a start
+                                    order's dates, kinds and favourites name fetched ahead of it by predicate, 4,096 at most;
                                     its content signature's format is the interface's, since pool-kit-spi reads it too
 Sources/PoolSourcesTesting          InMemoryAssetSource, a fake source for tests and previews; ChangeableSource, one
                                     that makes changes to photos and albums held in memory; SharingSource, one whose person
                                     changes which photos they share; FixedImageLoader, which records what it is asked;
-                                    InMemoryThumbnailStore
+                                    InMemoryThumbnailStore; RunsSource (`package`), whose listing comes in runs a test can hold
+                                    or fail between, as a first listing still open
 Sources/PoolFaces                   Interface: FaceReading (a whole image in, faces with their vectors out: the seam any
                                     lab's model sits behind, its own detector included) and FaceGrouper (one model's vectors
                                     and what the person said, as FaceLabels, in; groups out; it may fail, and
@@ -141,12 +145,18 @@ Sources/PoolIndex                   Interface: what a pass asks of an index, one
                                     their grouping rule), IndexError, and IndexingError, which wraps the Failure of what
                                     a pass is handed; QueryNameIndex and QueryNames, what a search text can name in an index;
                                     WatchIndex with Watch, WatchSensitivity and WatchMatch (watches, the photos waiting for them,
-                                    each watch's inbox)
+                                    each watch's inbox); ListingReach, how far a source's first listing has got into the index
+                                    (none, open with the date every newer photo is listed after and the count the source gave
+                                    ahead, whole), which `LibrarySyncing.listingReach(source:)` reads
 Sources/PoolIndexSQLite             Implementation: PhotoStore, the index as one SQLite file through GRDB (an internal import),
                                     its migrations, and IndexLock, one indexer per index file across processes (flock).
                                     It is handed the country lookup, the categories a filter may name and the source that
                                     records creators. Its file names, migrations and SQL are the index's format on disk.
                                     A source's saved change position commits with the listing or the changes it covers.
+                                    A run a first listing hands over early (`addListed`) inserts and updates and never removes;
+                                    while one is open (`listing_reach`), `progress()` counts the photos still to come, so `total`
+                                    is the library's count and `isComplete` is false, and `remaining()` counts only rows held.
+                                    A vector or failure for a photo whose row is gone is dropped, not an error.
                                     A photo waits for the watches in the commit that stores its vector, while any watch is
                                     stored; inbox rows and the end of that wait commit together (`PhotoStore+Watches.swift`).
                                     The store opens read-only for search (nothing made or migrated); `stopWriting()` ends a
@@ -154,12 +164,19 @@ Sources/PoolIndexSQLite             Implementation: PhotoStore, the index as one
                                     writes fail as cancelled). The lock is a file beside the index; PoolKit sets the file
                                     protection class on iOS and visionOS
 Sources/PoolIndexTesting            InMemoryIndexStore (every job's pending photos and what it wrote; of a query's filters
-                                    only sources), InMemoryPeopleIndex (faces, vectors and groups as PeopleIndex reads them) and
+                                    only sources, and for the photos a pass embeds first also dates, favourites and kinds), InMemoryPeopleIndex (faces, vectors and groups as PeopleIndex reads them) and
                                     FixedTextReader, for tests
 Sources/PoolIndexPipeline           Implementation: Indexer<Failure>, the pass (library sync from a source's changes since
                                     its saved position, else a whole listing with the position asked before it; the local and remote lanes,
                                     one encoder per compute unit at once) and its jobs (runJob, creators, places, text, faces through a FaceReading,
-                                    categories) on the IndexStore protocols, generic over what its collaborators throw;
+                                    categories) on the IndexStore protocols, generic over what its collaborators throw.
+                                    A source never listed whole that can chunk its listing is embedded beside it: the listing
+                                    and its saves on one side, the lanes on the other (`EarlyListing`), the lanes waiting for
+                                    the listing when they have caught up and looking once more from the top when it ends; one
+                                    `StatusGate`, so a status never goes back from the embedding to the listing; a vector made
+                                    from pixels the listing found changed is never saved. The feeder takes the photos
+                                    `IndexOptions.startingWith` (`package`) names first, asked before every page of 256, then the
+                                    rest, newest first;
                                     WorkQueue. Defaults of 3 encoders and 16/48 workers are Mac measurements: PoolConfig's
                                     standard IndexOptions on iOS and visionOS has 1 encoder and 10/10 workers
 Sources/PoolTextVision              Implementation: TextReader, PoolIndex's TextReading on Vision's RecognizeTextRequest
@@ -198,7 +215,9 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     without a lock and holds IndexLock on `install.lock` only to mark the model complete
                                     and place the head; then the image model's first Neural Engine load, once per install,
                                     best effort, as `modelLoad`, which every image-encoder load through `ModelBackend` moves), index (one
-                                    Indexer pass over the config's photo library, then auto albums, with live IndexStatus),
+                                    Indexer pass over the config's photo library, then auto albums, with live IndexStatus;
+                                    `index(startingWith:)` names the photos a pass embeds first through the writer's start order,
+                                    which a pass under way reads before each page and which lasts until the call returns),
                                     pictures (PhotoIndex+Pictures: `thumbnail(for:fitting:)`, the `images(for:fitting:)` stream, a face's picture
                                     (`image(of:fitting:)`: FacePoints.portrait over the photo loaded once, capped and never stored), prefetch and
                                     `memoryPolicy` over `PoolConfig.thumbnails`, by default PoolThumbnailsFile in the directory's
