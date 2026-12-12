@@ -22,7 +22,7 @@ extension PhotoIndex {
     /// stretch the index holds, and each entry's `coverage` says how much of its own time window that is. Read it
     /// again as indexing goes on. A value that says something shows comes as soon as it does. One that rests on
     /// something not showing (a "no", too few days, no country, a pet called new) is `unknown(.stillIndexing)`
-    /// until nine tenths of its window is indexed; after that the reasons are `tooFewPhotos` under 30 days with
+    /// until nine tenths of the most recent year is indexed (of the whole window for travel abroad and a new pet); after that the reasons are `tooFewPhotos` under 30 days with
     /// photos, `needsLocation` and `noEvidence`.
     ///
     /// As for a search, photos the person no longer shares leave the index first, and while the library cannot

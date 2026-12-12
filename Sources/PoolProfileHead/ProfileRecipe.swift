@@ -26,6 +26,14 @@ enum ProfileRecipe {
         }
     }
 
+    /// The weeks that must be read before a trait may say that something does not show: the most recent year for
+    /// the two-year traits, since a year without it is a fair "no" and a 50,000-photo library takes minutes to
+    /// reach two years back; the whole window where the older part is the point (a trip, a pet from before).
+    static func settling(of trait: ProfileTrait) -> Range<Int> {
+        let window = window(of: trait)
+        return window == recent ? 0..<52 : window
+    }
+
     /// Every signal the catalog's traits read.
     static func signals(of catalog: ProfileCatalog) -> [String] {
         catalog.traits.flatMap { trait -> [String] in
@@ -41,13 +49,14 @@ extension ProfileEvidence {
     /// What the evidence says about each of `traits`, in their order, each with how much of its own window
     /// `coverage` says is indexed. A value that says something shows is given as soon as it does. One that rests on
     /// something not showing (a "no", no evidence, too few days, no country, a pet called new) is `stillIndexing`
-    /// until the window is covered: reading further back can only add to what shows. So is every value while
+    /// until the most recent year is covered (the whole window for travel abroad and a new pet): reading further
+    /// back can only add to what shows. So is every value while
     /// what is indexed is not one recent stretch: photos a pass was told to start with are picked by what they show.
     public func entries(for traits: [ProfileTrait], coverage: IndexCoverage) -> [PhotoProfile.Entry] {
         traits.map { trait in
             let window = ProfileRecipe.window(of: trait)
             var (value, examples) = value(of: trait)
-            if !coverage.covers(window), !coverage.isOneStretch || Self.restsOnAbsence(value, of: trait) { (value, examples) = (.unknown(.stillIndexing), []) }
+            if !coverage.covers(ProfileRecipe.settling(of: trait)), !coverage.isOneStretch || Self.restsOnAbsence(value, of: trait) { (value, examples) = (.unknown(.stillIndexing), []) }
             return PhotoProfile.Entry(trait: trait, value: value, coverage: coverage.share(within: window), examples: examples)
         }
     }
