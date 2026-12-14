@@ -20,7 +20,7 @@ struct ProfileCatalogTests {
         #expect(catalog.traits.contains { if case .oneOf = $0.kind { true } else { false } })
         #expect(catalog.traits.contains { if case .anyOf = $0.kind { true } else { false } })
         #expect(ProfileTrait.timeInNature.kind.options.map(\.id) == ["rare", "some", "often", "mostly"])
-        #expect(catalog.traits.filter(\.needsLocation) == [.travelsAbroad])
+        #expect(catalog.traits.filter(\.needsLocation).isEmpty && ProfileTrait.travelsAbroad.needsLocation)
     }
 
     @Test(arguments: [

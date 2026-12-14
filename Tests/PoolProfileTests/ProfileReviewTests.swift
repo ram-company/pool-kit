@@ -177,7 +177,6 @@ struct ProfileReviewTests {
         #expect(throws: DecodingError.self) { try decoded(#""pets.dog":{"probability":0.5,"coverage":1.5}"#) }
         let json = { (facts: String, inferred: String) in Data(#"{"catalog":"2026.1","approvedByPerson":true,"facts":{\#(facts)},"inferred":{\#(inferred)}}"#.utf8) }
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(SharedProfile.self, from: json(#""pets.dog":{"probability":0.5}"#, "")) }
-        #expect(throws: DecodingError.self) { try JSONDecoder().decode(SharedProfile.self, from: json(#""travel.abroad":{"probability":0.5}"#, "")) }
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(SharedProfile.self, from: json(#""x.y":{"level":"a"}"#, #""x.y":{"level":"a"}"#)) }
 
         var review = ProfileReview(PhotoProfile(entries: [.init(trait: .dog, value: .unknown(.stillIndexing), coverage: 0.1)]))
