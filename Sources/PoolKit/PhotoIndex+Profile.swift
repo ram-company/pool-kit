@@ -25,6 +25,10 @@ extension PhotoIndex {
     /// until nine tenths of the most recent year is indexed (of the whole window for travel abroad and a new pet); after that the reasons are `tooFewPhotos` under 30 days with
     /// photos, `needsLocation` and `noEvidence`.
     ///
+    /// Photos that could not be embedded are not read as showing nothing: once nothing is left to embed, an entry
+    /// `isSettled` even with `coverage` under 1, and a value that rests on something not showing is `tooFewPhotos`
+    /// when under nine tenths of its window could be read.
+    ///
     /// While a pass is paused (heat, power) the values that wait stay `stillIndexing` with the coverage reached;
     /// `status` says that it is paused and why.
     ///

@@ -4,7 +4,8 @@
     /// By weeks ago.
     private var listed = [Int: Int]()
     private var indexed = [Int: Int]()
-    /// Whether the index has nothing left to embed: then every window is as read as it will get.
+    /// Whether the index has nothing left to embed: then every window is as read as it will get, and a photo
+    /// still without a vector could not be embedded.
     public var isComplete = false
     /// How many whole weeks back the library's listing has reached; nil once the whole library is listed. While
     /// a first listing runs, older photos are not in the index at all, so they cannot count as listed.
@@ -35,10 +36,16 @@
     }
 
     /// Whether `weeks` is read well enough to say that something does not show in it: nine tenths, so a few
-    /// photos that never get a vector do not hold a value back for good; or all there is to read, once the index
-    /// has nothing left to embed.
+    /// photos that never get a vector do not hold a value back for good. An index with nothing left to embed
+    /// does not cover a window by that alone: photos that could not be embedded were not read.
     public func covers(_ weeks: Range<Int>) -> Bool {
-        isComplete || share(within: weeks) >= 0.9
+        share(within: weeks) >= 0.9
+    }
+
+    /// Whether `weeks` is as read as it will get: every photo in it has a vector, or the index has nothing left
+    /// to embed.
+    public func isSettled(_ weeks: Range<Int>) -> Bool {
+        isComplete || share(within: weeks) >= 1
     }
 
     /// Whether what is indexed is one recent stretch, as a pass that reads newest first leaves it. A pass told to
