@@ -173,7 +173,7 @@ let package = Package(
         .target(name: "PoolCategoriesHead", dependencies: ["PoolCategories", "PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolCategoriesTesting", dependencies: ["PoolCategories"], swiftSettings: strict),
         .target(name: "PoolProfile", swiftSettings: strict),
-        .target(name: "PoolProfileHead", dependencies: ["PoolProfile"], swiftSettings: strict),
+        .target(name: "PoolProfileHead", dependencies: ["PoolProfile"], resources: [.copy("Resources/profile-head.json")], swiftSettings: strict),
         .target(name: "PoolPlaces", dependencies: ["PoolSources", "PoolSearch", "PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolPlacesGeoNames", dependencies: ["PoolPlaces", "PoolSources", "PoolSearch", "PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolPlacesTesting", dependencies: ["PoolPlaces", "PoolSources"], swiftSettings: strict),

@@ -54,6 +54,19 @@ struct ProfileEvidenceTests {
         #expect(try #require(probability(library.value(.liveMusic))) > 0.95)
     }
 
+    @Test func aSignalCountedByDaysTellsAWeekAwayFromSomethingAtHome() throws {
+        func dog(unit: String, days: [Int]) throws -> Double {
+            var library = ProfileEvidence(head: try ProfileHead(json: Fixture.json(unit: unit)))
+            for day in 0..<600 { library.add(daysAgo: day) }
+            for day in days { library.add(["pets.dog"], daysAgo: day) }
+            return try #require(probability(library.value(.dog)))
+        }
+        let visit = Array(100..<110), atHome = Array(stride(from: 0, to: 600, by: 4))
+        #expect(try dog(unit: "day", days: visit) < 0.2)
+        #expect(try dog(unit: "day", days: atHome) > 0.95)
+        #expect(try dog(unit: "week", days: visit) < 0.2)
+    }
+
     @Test func oneDishAloneIsNotAnsweredAndTheThreeClearestAre() {
         var library = ProfileEvidence.library()
         for week in 0..<30 { library.add(["food.cuisines.tacos"], daysAgo: week * 14) }
@@ -61,7 +74,7 @@ struct ProfileEvidenceTests {
         for week in 0..<20 { library.add(["food.cuisines.curry"], daysAgo: week * 14 + 1) }
         guard case .selection(let two) = library.value(.cuisines) else { Issue.record("not a selection"); return }
         #expect(Set(two.keys) == ["tacos", "curry"])
-        for (offset, dish) in ["pho", "burgers"].enumerated() {
+        for (offset, dish) in ["pho", "pastries"].enumerated() {
             for week in 0..<(10 - offset * 3) { library.add(["food.cuisines.\(dish)"], daysAgo: week * 14 + 2 + offset) }
         }
         guard case .selection(let three) = library.value(.cuisines) else { Issue.record("not a selection"); return }

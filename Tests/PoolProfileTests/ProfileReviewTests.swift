@@ -7,7 +7,7 @@ struct ProfileReviewTests {
         .init(trait: .dog, value: .probability(0.913), examples: ["photo-1", "photo-2"]),
         .init(trait: .coffee, value: .probability(0.999), examples: ["photo-3"]),
         .init(trait: .travelStyle, value: .choice(["mountains": 0.56, "beach": 0.26, "city": 0.14, "none": 0.04]), examples: []),
-        .init(trait: .activities, value: .selection(["cycling": 0.81, "climbing": 0.62]), examples: ["photo-4"]),
+        .init(trait: .activities, value: .selection(["cycling": 0.81, "swimming": 0.62]), examples: ["photo-4"]),
         .init(trait: .timeInNature, value: .level("often"), examples: []),
         .init(trait: .liveMusic, value: .unknown(.tooFewPhotos), examples: []),
     ])
@@ -32,7 +32,7 @@ struct ProfileReviewTests {
         #expect(shared.values["pets.dog"]?.value == .probability(0.9))
         #expect(shared.values["food.coffee"]?.value == .probability(0.95))
         #expect(shared.values["travel.style"]?.value == .choice(["mountains": 0.55, "beach": 0.25, "city": 0.15, "snow": 0, "countryside": 0, "none": 0.05]))
-        #expect(shared.values["fitness.activities"]?.value == .selection(["cycling": 0.8, "climbing": 0.6]))
+        #expect(shared.values["fitness.activities"]?.value == .selection(["cycling": 0.8, "swimming": 0.6]))
         #expect(shared.values["lifestyle.nature"]?.value == .level("often"))
         #expect(shared.values["hobbies.live_music"]?.value == .unknown(.tooFewPhotos))
     }
@@ -190,12 +190,12 @@ struct ProfileReviewTests {
         let labels = PhotoProfile(entries: [
             .init(trait: .dog, value: .probability(0.93)), .init(trait: .cat, value: .probability(0.5)),
             .init(trait: .travelStyle, value: .choice(["mountains": 0.55, "beach": 0.25, "city": 0.15, "none": 0.05])),
-            .init(trait: .activities, value: .selection(["cycling": 0.8, "climbing": 0.6, "running": 0.2])),
+            .init(trait: .activities, value: .selection(["cycling": 0.8, "swimming": 0.6, "running": 0.2])),
             .init(trait: .cuisines, value: .selection([:])), .init(trait: .timeInNature, value: .level("often")),
             .init(trait: .liveMusic, value: .unknown(.stillIndexing)), .init(trait: .hiking, value: .unknown(.noEvidence)),
         ]).entries.map(\.label)
         #expect(ProfileValue.choice(["beach": 0.3, "none": 0.7]).label(for: .travelStyle) == "None of these")
         #expect(ProfileValue.choice(["beach": 0.5, "none": 0.3, "city": 0.2]).label(for: .travelStyle) == "Beach, City")
-        #expect(labels == ["Very likely", "Unsure", "Mountains and lakes, Beach", "Cycling, Climbing", "None stands out", "Often", "Still indexing", "Photos do not say"])
+        #expect(labels == ["Very likely", "Unsure", "Mountains and lakes, Beach", "Cycling, Swimming", "None stands out", "Often", "Still indexing", "Photos do not say"])
     }
 }

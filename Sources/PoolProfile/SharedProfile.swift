@@ -21,7 +21,7 @@
 ///   "inferred": {
 ///     "pets.dog": { "probability": 0.9, "likelihood": "veryLikely" },
 ///     "travel.style": { "choice": { "mountains": 0.55, "beach": 0.25, "city": 0.15, "snow": 0, "countryside": 0, "none": 0.05 } },
-///     "fitness.activities": { "anyOf": { "cycling": 0.8, "climbing": 0.6 } },
+///     "fitness.activities": { "anyOf": { "cycling": 0.8, "running": 0.6 } },
 ///     "lifestyle.nature": { "level": "often", "coverage": 0.4 },
 ///     "hobbies.live_music": { "unknown": "tooFewPhotos" },
 ///     "pets.cat": { "probability": 0, "likelihood": "veryUnlikely", "statedByPerson": true }

@@ -7,7 +7,7 @@ import PoolProfile
 enum Fixture {
     static let signals = ProfileRecipe.signals(of: .current)
 
-    static func json(catalog: String = ProfileCatalog.current.version, signals: [String] = signals, dimension: Int? = nil, photos: Int = 1) -> Data {
+    static func json(catalog: String = ProfileCatalog.current.version, signals: [String] = signals, dimension: Int? = nil, photos: Int = 1, unit: String = "week") -> Data {
         let dimension = dimension ?? signals.count
         var rows = [Float16]()
         for index in signals.indices {
@@ -15,7 +15,7 @@ enum Fixture {
         }
         return try! JSONSerialization.data(withJSONObject: [
             "revision": 1, "catalog": catalog, "model": "siglip2", "dimension": dimension,
-            "signals": signals.map { ["name": $0, "bar": 0, "photos": photos, "prior": 0.3, "holder": ["a": 6, "b": 12], "other": ["a": 1, "b": 99]] },
+            "signals": signals.map { ["name": $0, "bar": 0, "photos": photos, "unit": unit, "prior": 0.3, "holder": ["a": 6, "b": 12], "other": ["a": 1, "b": 99]] },
             "weights": rows.withUnsafeBufferPointer { Data(buffer: $0) }.base64EncodedString(),
         ])
     }

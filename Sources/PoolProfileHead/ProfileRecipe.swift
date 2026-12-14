@@ -80,7 +80,7 @@ extension ProfileEvidence {
         case .yesNo:
             guard let signal = head.index(of: trait.id) else { return (.unknown(.noEvidence), []) }
             let read = reading(signal, within: recent)
-            guard read.weeks > 0 || countsAbsence else { return (.unknown(.noEvidence), []) }
+            guard read.units > 0 || countsAbsence else { return (.unknown(.noEvidence), []) }
             return (.probability(read.probability), read.examples)
         case .anyOf(let options):
             var likely = [(id: String, read: Reading)]()
@@ -90,7 +90,7 @@ extension ProfileEvidence {
                 if read.probability >= 0.5 { likely.append((option.id, read)) }
             }
             guard !likely.isEmpty || countsAbsence else { return (.unknown(.noEvidence), []) }
-            likely.sort { ($0.read.odds, $0.read.weeks, $1.id) > ($1.read.odds, $1.read.weeks, $0.id) }
+            likely.sort { ($0.read.odds, $0.read.units, $1.id) > ($1.read.odds, $1.read.units, $0.id) }
             // One dish alone can stand in for where someone is from: at least two, and the three clearest.
             if trait == .cuisines {
                 guard likely.count >= 2 else { return (.unknown(.noEvidence), []) }
@@ -99,11 +99,11 @@ extension ProfileEvidence {
             return (.selection(Dictionary(uniqueKeysWithValues: likely.map { ($0.id, $0.read.probability) })), likely.flatMap { $0.read.examples.prefix(2) })
         case .oneOf(let options):
             let reads = options.compactMap { option in head.index(of: "\(trait.id).\(option.id)").map { (option.id, reading($0, within: recent)) } }
-            let total = reads.reduce(0) { $0 + $1.1.weeks }
+            let total = reads.reduce(0) { $0 + $1.1.units }
             guard total > 0, let clearest = reads.map(\.1.probability).max() else { return (.unknown(.noEvidence), []) }
-            var choice = Dictionary(uniqueKeysWithValues: reads.map { ($0.0, clearest * Double($0.1.weeks) / Double(total)) })
+            var choice = Dictionary(uniqueKeysWithValues: reads.map { ($0.0, clearest * Double($0.1.units) / Double(total)) })
             choice[ProfileValue.noneKey] = 1 - clearest
-            return (.choice(choice), reads.sorted { $0.1.weeks > $1.1.weeks }.flatMap { $0.1.examples.prefix(2) })
+            return (.choice(choice), reads.sorted { $0.1.units > $1.1.units }.flatMap { $0.1.examples.prefix(2) })
         case .level(let levels):
             guard let signal = head.index(of: trait.id), levels.count == 4 else { return (.unknown(.noEvidence), []) }
             let shown = showing(signal, within: recent)
@@ -114,27 +114,31 @@ extension ProfileEvidence {
     }
 
     struct Reading {
-        /// Weeks that show the signal.
-        var weeks: Int
+        /// The days or weeks that show the signal, as the signal counts.
+        var units: Int
         /// The log odds that the trait holds, and the probability they give.
         var odds: Double
         var probability: Double
         var examples: [String]
     }
 
-    /// How likely the signal's trait holds, from the weeks that show it among the weeks with photos: the weeks a
-    /// holder's library would show against the weeks anyone's would, as two beta-binomial rates.
+    /// How likely the signal's trait holds, from the days or weeks that show it among those with photos: what a
+    /// holder's library would show against what anyone's would, as two beta-binomial rates.
     func reading(_ signal: Int, within weeks: Range<Int>) -> Reading {
         let shown = showing(signal, within: weeks)
-        let k = Double(Set(shown.map { $0.daysAgo / 7 }).count)
-        let n = Double(Set(activeDays(within: weeks).map { $0 / 7 }).count)
         let rates = head.signals[signal]
+        let (active, k, n): ([Int], Double, Double)
+        active = activeDays(within: weeks)
+        switch rates.unit {
+        case .day: (k, n) = (Double(shown.count), Double(active.count))
+        case .week: (k, n) = (Double(Set(shown.map { $0.daysAgo / 7 }).count), Double(Set(active.map { $0 / 7 }).count))
+        }
         func evidence(_ rate: ProfileHead.Rate) -> Double {
             lgamma(k + rate.a) + lgamma(n - k + rate.b) - lgamma(n + rate.a + rate.b) - lgamma(rate.a) - lgamma(rate.b) + lgamma(rate.a + rate.b)
         }
         let prior = min(max(rates.prior, 0.001), 0.999)
         let odds = log(prior / (1 - prior)) + evidence(rates.holder) - evidence(rates.other)
-        return Reading(weeks: Int(k), odds: odds, probability: 1 / (1 + exp(-min(max(odds, -30), 30))), examples: examples(shown))
+        return Reading(units: Int(k), odds: odds, probability: 1 / (1 + exp(-min(max(odds, -30), 30))), examples: examples(shown))
     }
 
     /// The clearest photos of up to six different days.
