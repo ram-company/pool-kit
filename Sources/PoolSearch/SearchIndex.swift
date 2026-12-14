@@ -42,7 +42,8 @@ public import PoolSources
     /// photos the other filters leave, counted by the region's box.
     func filterCoverage(for query: PhotoQuery) throws(Failure) -> [FilterCoverage]
     /// Where and when each located photo that passes the filters was taken, newest first and undated ones last,
-    /// with or without a vector. Only the box of a region is tested: the caller checks the region itself.
+    /// photos of one moment in no set order, with or without a vector. Only the box of a region is tested: the caller
+    /// checks the region itself.
     func locations(_ query: PhotoQuery) throws(Failure) -> [PhotoLocation]
 }
 
@@ -51,7 +52,7 @@ public import PoolSources
     public func locations(_ query: PhotoQuery) throws(Failure) -> [PhotoLocation] {
         var located = [PhotoLocation]()
         try scan(query, withVectors: false) { record, _ in
-            if let coordinate = record.location { located.append(PhotoLocation(id: record.id, coordinate: coordinate, date: record.creationDate)) }
+            if let coordinate = record.location { located.append(PhotoLocation(id: record.id, source: record.source, coordinate: coordinate, date: record.creationDate)) }
         }
         return located.sorted { ($0.date ?? .distantPast, $0.id) > ($1.date ?? .distantPast, $1.id) }
     }
