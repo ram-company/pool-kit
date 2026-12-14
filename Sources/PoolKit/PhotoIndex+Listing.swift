@@ -7,21 +7,21 @@ import CoreGraphics
 extension PhotoIndex {
     /// Lists the config's photo library into the index and stops there: no photo is loaded and no model is made,
     /// loaded or asked for, so it runs while the model still downloads. What it lists is what a search by filters
-    /// alone answers from: each photo's date, place, kind, whether it is a favourite or a screenshot, its albums
-    /// and events. Call it beside `prepare()` on a first launch.
+    /// alone answers from: each photo's date, location, kind, whether it is a favourite or a screenshot, its albums
+    /// and events, and its place once the place files are installed. Call it beside `prepare()` on a first launch.
     ///
-    /// A library never listed before is saved run by run as it is read, newest first, so the first photos are in the
-    /// index within the first second and a search meanwhile answers from those listed so far. Once a listing has
-    /// ended, a library that keeps a history of its changes, as Photos does under full access, is asked only what
-    /// changed since: the next `index()` does not list it again, and neither does the next call here. `status`
-    /// follows the listing and ends at `.idle`, or at `.ready` when every photo listed has its vector already.
+    /// The Photos library, never listed before, is saved run by run as it is read, newest first, so the first photos
+    /// are in the index within the first second and a search meanwhile answers from those listed so far. Once a
+    /// listing has ended, a library that keeps a history of its changes, as Photos does under full access, is asked
+    /// only what changed since: the next `index()` does not list it again, and neither does the next call here.
+    /// `status` follows the listing and ends at `.idle`, or at `.ready` when every photo listed has its vector already.
     ///
     /// It goes through the same writer as `index()` and takes its turn: asked while a pass of the directory runs in
     /// this process it waits for it, and an `index()` asked meanwhile waits for the listing; while another process
-    /// indexes the directory it throws `IndexError.indexerRunning`. Calls asked meanwhile share one listing. Cancel
-    /// the task to leave: the call throws `.indexing(.cancelled)`, what was saved stays, and the next call or pass
-    /// lists the rest. The power setting does not hold it back, and it leaves nothing in `unfinished`: a listing cut
-    /// short is not tried again by itself. As before a pass, photos the person no longer shares leave the index first.
+    /// indexes the directory it throws `IndexError.indexerRunning`. Cancel the task to leave: the call throws
+    /// `.indexing(.cancelled)` and what was saved stays. A listing cut short is not tried again by itself, and it
+    /// leaves nothing in `unfinished`: the next call or pass lists the library again from its newest photo. The power
+    /// setting does not hold it back. As before a pass, photos the person no longer shares leave the index first.
     @discardableResult
     @concurrent public func listLibrary() async throws(PhotoIndexError) -> IndexSummary {
         license.noteUse()
@@ -29,6 +29,8 @@ extension PhotoIndex {
             do throws(PhotoIndexError) {
                 if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
                 var options = config.indexOptions
+                // Whatever the config's passes do, this one lists stills, at once, and touches nothing a pass has stored.
+                (options.job, options.pause, options.retryFailures) = (.stills, nil, false)
                 options.embeds = false
                 options.loadsModelWhileListing = false
                 options.heard = { [writer] in writer.heardWork() }

@@ -144,27 +144,30 @@ private struct LateModel: EmbeddingBackend {
         #expect(indexed.embedded == 6 && indexed.progress.total == 6 && indexed.progress.isComplete)
     }
 
-    @Test func aPassAskedWhileALibraryIsListedDoesNotTakeTheListingForItsOwn() async throws {
+    @Test func aPassAndAListingThatWaitTogetherEachGetTheirOwnSummary() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         var library = try library()
-        let (asked, ask) = AsyncStream.makeStream(of: Void.self)
+        let (held, hold) = AsyncStream.makeStream(of: Void.self)
         let (released, release) = AsyncStream.makeStream(of: Void.self)
-        // The listing waits after its first run until the pass has been asked for.
+        // The first listing waits after its first run until a pass and another listing have been asked for.
         library.between = { handed in
             if handed == 2 {
-                ask.yield()
+                hold.yield()
                 for await _ in released { break }
             }
             return nil
         }
         let photos = photos(library)
-        async let listing = photos.listLibrary()
-        for await _ in asked { break }
+        async let first = photos.listLibrary()
+        for await _ in held { break }
         async let pass = photos.index()
-        // Long enough for the pass to be asked for: it waits behind the listing, and runs as a pass of its own.
-        try await Task.sleep(for: .milliseconds(50))
+        async let second = photos.listLibrary()
+        // Long enough for both to wait behind the first listing, where a run is shared by those asking for the same.
+        try await Task.sleep(for: .milliseconds(100))
         release.yield()
-        #expect(try await listing.embedded == 0)
+        #expect(try await first.embedded == 0)
+        // Whichever was asked first, the pass embeds and the listing does not: neither took the other's run.
         #expect(try await pass.embedded == 6)
+        #expect(try await second.embedded == 0)
     }
 }
