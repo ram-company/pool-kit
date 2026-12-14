@@ -557,31 +557,63 @@ public final class PhotoIndex: Sendable, Observable {
 
     /// `byWordsWhenRead`: rank by words too when the index holds read text, decided once the photos shared now are settled.
     private func results(for query: PhotoQuery, byWordsWhenRead: Bool) async throws(PhotoIndexError) -> SearchResults {
+        let backend = try model()
+        return try await amongShared { [config, writer] store async throws(PhotoIndexError) in
+            let search = Search<PhotoIndexError>(
+                index: StoreAdapter(store: store), people: IndexPeople(store: store, config: config), model: config.model, backend: backend,
+                isIndexing: { writer.isWriting })
+            do throws(SearchError<PhotoIndexError>) {
+                return try await search.results(for: byWordsWhenRead ? search.rankedByWordsWhenRead(query) : query)
+            } catch {
+                throw PhotoIndexError(error)
+            }
+        } holdsOnly: { results, source, ids in
+            // A photo that left mid-search may have ranked or counted, not only been shown.
+            results.matches.allSatisfy { $0.photo.source != source || ids.contains($0.photo.id) }
+        }
+    }
+
+    /// Where and when every located photo of the library was taken, newest first, in one call and with no limit: what
+    /// a map or a timeline of everywhere the person has been needs. It reads the photos the index has listed, with or
+    /// without a vector, so it answers during a first pass with what is listed so far, and never touches the model.
+    /// `query`'s filters narrow it as they narrow a search (dates, regions, kinds, favourites, albums); its texts,
+    /// order and paging are not used. As for a search, only photos the person shares now take part.
+    @concurrent public func locations(in query: PhotoQuery = PhotoQuery()) async throws(PhotoIndexError) -> [PhotoLocation] {
+        try await amongShared { [config] store async throws(PhotoIndexError) in
+            do throws(SearchError<PhotoIndexError>) {
+                return try Search<PhotoIndexError>.locations(
+                    for: query, in: StoreAdapter(store: store), people: IndexPeople(store: store, config: config))
+            } catch {
+                throw PhotoIndexError(error)
+            }
+        } holdsOnly: { located, _, ids in
+            located.allSatisfy { ids.contains($0.id) }
+        }
+    }
+
+    /// Runs `read` over only the photos the person shares now: those that left their selection leave the index first,
+    /// and when more leave while it reads, it reads once more. `holdsOnly` says whether what was read names none of
+    /// the library's photos outside `ids`, the ones shared when it ended.
+    private func amongShared<T: Sendable>(
+        _ read: (OpenedIndex) async throws(PhotoIndexError) -> T, holdsOnly: (T, _ source: String, _ ids: Set<String>) -> Bool,
+    ) async throws(PhotoIndexError) -> T {
         license.noteUse()
         let store = try await readable()
-        let search = Search<PhotoIndexError>(
-            index: StoreAdapter(store: store), people: IndexPeople(store: store, config: config), model: config.model, backend: try model(),
-            isIndexing: { [writer] in writer.isWriting })
-        // Twice at most: photos that left the selection while the search ran go, and it runs once more.
+        // Twice at most: photos that left the selection while it read go, and it reads once more.
         for _ in 0..<2 {
             let removalsBefore = removals.withLock { $0 }
             let scoped = try await keepReadable(reading: store, writing: nil)
             if case .withheld(let reason) = scoped { throw .source(reason) }
             let ownRemovals = scoped == .removed ? 1 : 0
-            let results: SearchResults
-            do throws(SearchError<PhotoIndexError>) {
-                results = try await search.results(for: byWordsWhenRead ? search.rankedByWordsWhenRead(query) : query)
-            } catch { throw PhotoIndexError(error) }
-            guard let source = config.photoLibrary else { return results }
+            let value = try await read(store)
+            guard let source = config.photoLibrary else { return value }
             switch await source.readable() {
-            case .all: return results
+            case .all: return value
             case .withheld(let reason): throw .source(reason)
             case .only(let ids):
-                // A photo that left mid-search may have ranked or counted, not only been shown.
                 let held: Set<String>
                 do throws(IndexError) { held = try store.photoIDs(source: source.id) } catch { throw .index(error) }
-                if held.isSubset(of: ids), removals.withLock({ $0 }) == removalsBefore + ownRemovals,
-                   results.matches.allSatisfy({ $0.photo.source != source.id || ids.contains($0.photo.id) }) { return results }
+                if held.isSubset(of: ids), removals.withLock({ $0 }) == removalsBefore + ownRemovals, holdsOnly(value, source.id, ids) { return value }
             }
         }
         throw .source(.unreadable("The photos the person shares kept changing while the search ran."))
@@ -848,6 +880,10 @@ struct StoreAdapter: SearchIndex {
 
     func filterCoverage(for query: PhotoQuery) throws(PhotoIndexError) -> [FilterCoverage] {
         try lift { () throws(IndexError) in try store.filterCoverage(for: query) }
+    }
+
+    func locations(_ query: PhotoQuery) throws(PhotoIndexError) -> [PhotoLocation] {
+        try lift { () throws(IndexError) in try store.locations(query) }
     }
 
     func scanFrames(_ visit: (String, Double, UnsafeBufferPointer<Float16>) throws -> Void) throws(PhotoIndexError) {

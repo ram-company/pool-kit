@@ -1,3 +1,4 @@
+import Foundation
 public import PoolSources
 
 /// What search reads from an index: the photos that pass a query's filters with their vectors, the
@@ -40,4 +41,18 @@ public import PoolSources
     /// For each filter that reads what an opt-in job writes, how far that job has got among the
     /// photos the other filters leave, counted by the region's box.
     func filterCoverage(for query: PhotoQuery) throws(Failure) -> [FilterCoverage]
+    /// Where and when each located photo that passes the filters was taken, newest first and undated ones last,
+    /// with or without a vector. Only the box of a region is tested: the caller checks the region itself.
+    func locations(_ query: PhotoQuery) throws(Failure) -> [PhotoLocation]
+}
+
+@_spi(PoolCLI) extension SearchIndex {
+    /// An index with no shorter way reads whole photos.
+    public func locations(_ query: PhotoQuery) throws(Failure) -> [PhotoLocation] {
+        var located = [PhotoLocation]()
+        try scan(query, withVectors: false) { record, _ in
+            if let coordinate = record.location { located.append(PhotoLocation(id: record.id, coordinate: coordinate, date: record.creationDate)) }
+        }
+        return located.sorted { ($0.date ?? .distantPast, $0.id) > ($1.date ?? .distantPast, $1.id) }
+    }
 }
