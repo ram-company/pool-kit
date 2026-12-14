@@ -21,13 +21,16 @@ extension PhotoIndex {
     /// one clear photo; it counts once however many it holds; outings are counted by the week, so one trip does not
     /// make a value. Faces, people, the text in photos and places finer than the country are never read.
     ///
-    /// It does not wait for indexing: a pass indexes newest first, so the profile is read from the most recent
-    /// stretch the index holds, and each entry's `coverage` says how much of its own time window that is. Read it
-    /// again as indexing goes on. A value that says something shows comes as soon as it does, and can still fall: it is
-    /// read from the share of days that show the thing, and older days without it lower that share. One that rests on
-    /// something not showing (a "no", too few days, no country, a pet called new) is `unknown(.stillIndexing)` until
-    /// nine tenths of the most recent year is indexed (of the whole window for travel abroad and a new pet); after that
-    /// the reasons are `tooFewPhotos` under 30 days with photos, `needsLocation` and `noEvidence`.
+    /// It does not wait for indexing: a pass indexes newest first, so the profile is read from the most recent stretch
+    /// the index holds, and each entry's `coverage` says how much of its own time window that is. Read it again as
+    /// indexing goes on. A value that says something shows comes early, worked out as if the part of the most recent
+    /// year not yet read showed nothing, so a few days at the top of the library do not make a yes that the rest takes
+    /// back. It can still fall as the year before is read: it is the share of days that show the thing, and older days
+    /// without it lower that share. So a dog that arrived two months ago reads likely at first and not likely once two
+    /// years are read; `newPet` is the trait for that. One that rests on something not showing (a "no", too few days,
+    /// no country, a pet called new) is `unknown(.stillIndexing)` until nine tenths of the most recent year is indexed
+    /// (of the whole window for travel abroad and a new pet); after that the reasons are `tooFewPhotos` under 30 days
+    /// with photos, `needsLocation` and `noEvidence`.
     ///
     /// Photos that could not be embedded are not read as showing nothing: once nothing is left to embed, an entry
     /// `isSettled` even with `coverage` under 1, and a value that rests on something not showing is `tooFewPhotos`

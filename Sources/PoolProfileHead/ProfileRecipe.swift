@@ -54,13 +54,20 @@ extension ProfileEvidence {
     /// could not be embedded, it is `tooFewPhotos` instead, for good. So is every value `stillIndexing` while
     /// what is indexed is not one recent stretch: photos a pass was told to start with are picked by what they show.
     ///
+    /// Until the most recent year is covered, a two-year trait is worked out as if the part of that year not yet
+    /// read showed nothing: its days with photos are counted up by the share of the year read. A week beside
+    /// someone's dog at the top of the library would otherwise read "likely" and fall as the year is read.
+    ///
     /// `today` is the start of the day the evidence counts its days back from, in `calendar`: an entry's evidence
     /// gives its first and last day and its months by them.
     public func entries(for traits: [ProfileTrait], coverage: IndexCoverage, today: Date, calendar: Calendar) -> [PhotoProfile.Entry] {
         traits.map { trait in
             let window = ProfileRecipe.window(of: trait)
-            var (value, examples) = value(of: trait)
-            if !coverage.covers(ProfileRecipe.settling(of: trait)), !coverage.isOneStretch || Self.restsOnAbsence(value, of: trait) {
+            let settling = ProfileRecipe.settling(of: trait)
+            // Once nothing is left to embed, what was not read never will be, and it is not taken to show nothing.
+            let unread = coverage.covers(settling) || coverage.isComplete ? 1 : 1 / max(coverage.share(within: settling), 0.01)
+            var (value, examples) = value(of: trait, unread: unread)
+            if !coverage.covers(settling), !coverage.isOneStretch || Self.restsOnAbsence(value, of: trait) {
                 (value, examples) = (.unknown(coverage.isComplete ? .tooFewPhotos : .stillIndexing), [])
             }
             let counted = evidence(of: trait, today: today, calendar: calendar)
@@ -100,7 +107,9 @@ extension ProfileEvidence {
         }
     }
 
-    private func value(of trait: ProfileTrait) -> (ProfileValue, [String]) {
+    /// `unread` is how many times more days with photos the trait's settling window holds than were read: 1 once
+    /// it is covered.
+    private func value(of trait: ProfileTrait, unread: Double) -> (ProfileValue, [String]) {
         let recent = ProfileRecipe.recent
         if trait.id == "travel.abroad" { return (abroad(), []) }
         guard activeDays(within: recent).count >= ProfileRecipe.minimumDays else { return (.unknown(.tooFewPhotos), []) }
@@ -109,14 +118,14 @@ extension ProfileEvidence {
         switch trait.kind {
         case .yesNo:
             guard let signal = head.index(of: trait.id) else { return (.unknown(.noEvidence), []) }
-            let read = reading(signal, within: recent)
+            let read = reading(signal, within: recent, unread: unread)
             guard read.units > 0 || countsAbsence else { return (.unknown(.noEvidence), []) }
             return (.probability(read.probability), read.examples)
         case .anyOf(let options):
             var likely = [(id: String, read: Reading)]()
             for option in options {
                 guard let signal = head.index(of: "\(trait.id).\(option.id)") else { continue }
-                let read = reading(signal, within: recent)
+                let read = reading(signal, within: recent, unread: unread)
                 if read.probability >= 0.5 { likely.append((option.id, read)) }
             }
             guard !likely.isEmpty || countsAbsence else { return (.unknown(.noEvidence), []) }
@@ -128,7 +137,7 @@ extension ProfileEvidence {
             }
             return (.selection(Dictionary(uniqueKeysWithValues: likely.map { ($0.id, $0.read.probability) })), likely.flatMap { $0.read.examples.prefix(2) })
         case .oneOf(let options):
-            let reads = options.compactMap { option in head.index(of: "\(trait.id).\(option.id)").map { (option.id, reading($0, within: recent)) } }
+            let reads = options.compactMap { option in head.index(of: "\(trait.id).\(option.id)").map { (option.id, reading($0, within: recent, unread: unread)) } }
             let total = reads.reduce(0) { $0 + $1.1.units }
             guard total > 0, let clearest = reads.map(\.1.probability).max() else { return (.unknown(.noEvidence), []) }
             var choice = Dictionary(uniqueKeysWithValues: reads.map { ($0.0, clearest * Double($0.1.units) / Double(total)) })
@@ -137,7 +146,7 @@ extension ProfileEvidence {
         case .level(let levels):
             guard let signal = head.index(of: trait.id), levels.count == 4 else { return (.unknown(.noEvidence), []) }
             let shown = showing(signal, within: recent)
-            let share = Double(shown.count) / Double(activeDays(within: recent).count)
+            let share = Double(shown.count) / (Double(activeDays(within: recent).count) * unread)
             let level = share < 0.1 ? 0 : share < 0.3 ? 1 : share < 0.6 ? 2 : 3
             return (.level(levels[level].id), examples(shown))
         }
@@ -153,16 +162,17 @@ extension ProfileEvidence {
     }
 
     /// How likely the signal's trait holds, from the days or weeks that show it among those with photos: what a
-    /// holder's library would show against what anyone's would, as two beta-binomial rates.
-    func reading(_ signal: Int, within weeks: Range<Int>) -> Reading {
+    /// holder's library would show against what anyone's would, as two beta-binomial rates. The days or weeks with
+    /// photos are counted `unread` times over: the part of the window not read yet, taken to show nothing.
+    func reading(_ signal: Int, within weeks: Range<Int>, unread: Double = 1) -> Reading {
         let shown = showing(signal, within: weeks)
         let rates = head.signals[signal]
-        let (active, k, n): ([Int], Double, Double)
-        active = activeDays(within: weeks)
-        switch rates.unit {
-        case .day: (k, n) = (Double(shown.count), Double(active.count))
-        case .week: (k, n) = (Double(Set(shown.map { $0.daysAgo / 7 }).count), Double(Set(active.map { $0 / 7 }).count))
+        let active = activeDays(within: weeks)
+        let (k, read): (Double, Double) = switch rates.unit {
+        case .day: (Double(shown.count), Double(active.count))
+        case .week: (Double(Set(shown.map { $0.daysAgo / 7 }).count), Double(Set(active.map { $0 / 7 }).count))
         }
+        let n = max(read * unread, k)
         func evidence(_ rate: ProfileHead.Rate) -> Double {
             lgamma(k + rate.a) + lgamma(n - k + rate.b) - lgamma(n + rate.a + rate.b) - lgamma(rate.a) - lgamma(rate.b) + lgamma(rate.a + rate.b)
         }
