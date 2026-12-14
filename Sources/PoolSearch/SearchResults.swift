@@ -72,6 +72,21 @@ public struct Match: Sendable, Hashable, Codable {
     }
 }
 
+/// Where and when one photo was taken: what a map or a timeline of the whole library needs of it, and no more.
+public struct PhotoLocation: Sendable, Hashable, Codable {
+    /// The photo's id, as `PhotoRecord.id`.
+    public var id: String
+    public var coordinate: Coordinate
+    /// When it was taken; nil when its source gives no date.
+    public var date: Date?
+
+    public init(id: String, coordinate: Coordinate, date: Date?) {
+        self.id = id
+        self.coordinate = coordinate
+        self.date = date
+    }
+}
+
 public struct SearchResults: Sendable, Hashable, Codable {
     public var matches: [Match]
     /// Photos that pass the filters, before `PhotoQuery.distinct` folds any.
