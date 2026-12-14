@@ -51,14 +51,13 @@ struct ProfileScreen: View {
     private var isReading: Bool {
         switch phase {
         case .loading: true
-        case .result(let profile): profile.entries.contains { $0.coverage < 1 }
+        case .result(let profile): profile.entries.contains { !$0.isSettled }
         default: false
         }
     }
 
     /// Reads the profile, and again while the index is still working: after 2, 4 and 8 seconds, then every 15, since
-    /// each read goes over every vector. It stops once every window is read, or once nothing runs (ready or paused):
-    /// photos that could not be embedded keep coverage under 1 for good.
+    /// each read goes over every vector. It stops once every entry is settled, or once nothing runs (ready or paused).
     private func read() async {
         var wait = Duration.seconds(2)
         while !Task.isCancelled {
@@ -66,7 +65,7 @@ struct ProfileScreen: View {
                 let profile = try await photos.profile()
                 guard isReading else { return }
                 phase = .result(profile)
-                if profile.entries.allSatisfy({ $0.coverage >= 1 }) { return }
+                if profile.entries.allSatisfy(\.isSettled) { return }
                 switch photos.status {
                 case .ready, .paused: return
                 default: break
