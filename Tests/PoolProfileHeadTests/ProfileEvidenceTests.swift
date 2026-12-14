@@ -1,3 +1,4 @@
+import Foundation
 import PoolProfile
 @_spi(PoolCLI) @testable import PoolProfileHead
 import Testing
