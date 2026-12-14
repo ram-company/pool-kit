@@ -99,7 +99,7 @@ private struct Start: View {
         ContentUnavailableView {
             Label("See what your photos say", systemImage: "photo.on.rectangle.angled")
         } description: {
-            Text("Read on this device. Nothing is sent.")
+            Text("Your photos stay on this device.")
         } actions: {
             Button("Continue with Photos", action: action)
                 .buttonStyle(.borderedProminent)
@@ -177,7 +177,7 @@ private struct ReviewList: View {
             } header: {
                 Text("What will be shared")
             } footer: {
-                Text("Nothing has been sent.")
+                Text("Nothing has been shared.")
             }
             Section {
                 Button("Share", action: share)
