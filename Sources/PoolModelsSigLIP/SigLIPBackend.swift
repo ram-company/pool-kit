@@ -73,7 +73,7 @@ final class SigLIPImageEncoder: ImageEncoding {
     /// only the image model's files, so it can run while the rest of an install is still on its way.
     public func compileImageEncoder() async throws(ModelError) {
         guard await needsImageEncoderCompile() else { return }
-        try Models.activateImageModel(in: data)
+        Models.activateImageModel(in: data)
         let encoder = try await loadImageEncoder(encoderOrder.first ?? .neuralEngine)
         await encoder.settle()
         await encoder.unload()

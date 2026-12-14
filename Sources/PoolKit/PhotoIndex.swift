@@ -110,8 +110,9 @@ public final class PhotoIndex: Sendable, Observable {
     /// directory run one at a time in a process. Across processes (two apps, or an app and its extension) the
     /// standard install holds a lock file there only to finish, after its downloads, since a suspended app must
     /// hold none: two that start the same missing install at once may each fetch a file, and each places it whole.
-    /// Once the files are there, it compiles the search model for the device, once per install of the app: about 30 s on an
-    /// iPhone 17 Pro Max, which the first pass or search would otherwise wait for. `modelLoad` follows it; a compile that
+    /// It compiles the search model for the device, once per install of the app: about 30 s on an iPhone 17 Pro Max,
+    /// which the first pass or search would otherwise wait for. The compile starts as soon as the image model's files
+    /// are there, beside the rest of the download, and the call returns when both have ended. `modelLoad` follows it; a compile that
     /// fails leaves `modelLoad` at `.failed` without failing the call, and the pass then loads the model as before.
     /// `prepare(progress:)` counts only the bytes.
     /// One cancelled while it waits, for an earlier call or another process,
@@ -152,8 +153,6 @@ public final class PhotoIndex: Sendable, Observable {
             for await _ in placed {
                 if await (try? model())?.needsImageEncoderCompile() == true { break }
             }
-            // An install that failed, or a call that was left, starts no compile.
-            if Task.isCancelled { return .model(.cancelled) }
             do throws(PhotoIndexError) { try await compileModel() } catch { return error }
             return nil
         }
@@ -181,6 +180,8 @@ public final class PhotoIndex: Sendable, Observable {
     private func compileModel() async throws(PhotoIndexError) {
         // A model the config cannot run is the error of the pass or search that needs it, as before.
         guard let backend = try? model(), await backend.needsImageEncoderCompile() else { return }
+        // An install that failed, or a call that was left, starts no compile.
+        if Task.isCancelled { throw .model(.cancelled) }
         installation.loadDid(.started(compiles: true, at: .now))
         let compiled = await Indexer<PhotoIndexError>.unlessCancelled { () async -> Result<Void, PhotoIndexError> in
             do throws(ModelError) { return .success(try await backend.base.compileImageEncoder()) } catch { return .failure(.lifted(error, installs: backend.installs)) }

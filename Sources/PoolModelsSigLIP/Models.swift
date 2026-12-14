@@ -52,20 +52,23 @@ public enum Models: Sendable {
         pins.filter { $0.relativePath.hasPrefix("siglip2_base_patch16_224_image_batch.mlmodelc/") }
     }
 
-    /// Whether the image model's files are in place, each at its pinned size, while the rest of an install may still
-    /// be on its way: a file is placed whole, and only once its checksum matched.
+    /// Whether the image model's files are this build's and in place, while the rest of an install may still be on its
+    /// way. Sizes first, then checksums: another build's files of the same sizes, left in a shared folder or about to
+    /// be replaced by an update, are not this build's image model.
     package static func isImageModelPlaced(in data: URL, pins: [Pin] = published) -> Bool {
+        if isInstalled(in: data, pins: pins) { return true }
         let folder = directory(in: data)
         let files = imageModel(among: pins)
-        return !files.isEmpty && files.allSatisfy { pin in
+        guard !files.isEmpty else { return false }
+        let sized = files.allSatisfy { pin in
             (try? folder.appending(path: pin.relativePath).resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) == pin.byteCount
         }
+        return sized && files.allSatisfy { (try? Checksum.sha256(of: folder.appending(path: $0.relativePath))) == $0.sha256 }
     }
 
-    /// Points the engine at the folder for the image model's compile alone, before the install is complete: every
-    /// other load still goes through `activate(in:)`, which refuses until it is.
-    static func activateImageModel(in data: URL) throws(ModelError) {
-        guard isImageModelPlaced(in: data) else { throw .notInstalled(SearchModel.siglip2.id) }
+    /// Points the engine at the folder for the image model's compile alone, once `isImageModelPlaced(in:)` holds: every
+    /// other load still goes through `activate(in:)`, which refuses until the install is complete.
+    static func activateImageModel(in data: URL) {
         ModelAssetSearchPaths.setInstalledDirectories([directory(in: data)])
     }
 
