@@ -10,6 +10,25 @@ let summary = try await photos.index()
 
 The first time, the pass does not wait for the whole library. It lists the newest photos first and embeds them while it lists the rest, so the first photos are searchable within a second or two. On an iPhone 17 Pro Max with about 50,650 photos and the model already compiled, the first photos were searchable after 0.8 to 1.6 seconds and the newest 1,000 after 8.4 to 9.1 seconds, where PoolKit 0.5.6, which listed the whole library first, took 15.3 to 17.7 and 21.9 to 24.2. The whole library takes as long as before. `status` goes from `.readingLibrary` to `.embedding` and stays there until `.ready`.
 
+## List the library while the model downloads
+
+On a first launch the model is still downloading, and `index()` cannot embed without it. `listLibrary()` lists the photo library into the index by itself: no photo is loaded, and the model is not made, loaded or asked for. Call it beside `prepare()`:
+
+```swift
+async let listed = photos.listLibrary()
+try await photos.prepare()
+_ = try await listed
+try await photos.index()
+```
+
+- What it lists is what a search by filters alone and `locations(in:)` answer from: each photo's date, location, kind, whether it is a favourite or a screenshot, its albums and its events, and its place once the place files are installed. A search with a text still needs the model.
+- A library never listed before is saved run by run as it is read, newest first: the first photos are in the index within the first second, and a search meanwhile answers from those listed so far.
+- Once a listing has ended, a library that keeps a history of its changes, as Photos does under full access, is asked only what changed since: the `index()` after it does not list the library again.
+- `status` follows the listing and ends at `.idle`, or at `.ready` when every photo listed already has its vector. It returns an `IndexSummary`, with nothing embedded.
+- It takes its turn with passes: asked while a pass runs it waits for it, and an `index()` asked while it runs waits for it, so call `index()` once it has returned, as above. While another process indexes the directory it throws `index.indexer_running`.
+- Cancel the task to leave: it throws `indexing.cancelled`, and what was saved stays. A listing cut short is not tried again by itself and leaves nothing in `unfinished`: the next call or pass lists the library again from its newest photo.
+- The power setting does not hold it back. As before a pass, photos the person no longer shares leave the index first.
+
 ## Show progress
 
 `PhotoIndex` is `Observable`, and `photos.status` is the pass's latest `IndexStatus`. A SwiftUI view that reads it redraws when it changes:
@@ -93,7 +112,7 @@ On a first index the embedding starts while the library is still listed; from th
 | `.readingText(read:withText:)` | `readText` is reading: the photos read so far in this call, and how many of them have text. |
 | `.readingFaces(read:faces:)` | Reading faces, in `readFaces()` or in a pass with `config.faces` once it has embedded: the photos read so far in this run, and the faces found in them. See [People](doc:People#Read-faces). |
 | `.paused(IndexPause, IndexProgress)` | The power setting holds indexing back: `.lowPower` (only a pass PoolKit started itself), `.heat`, `.notCharging` or `.byApp`. See [Power](doc:Indexing#Power). |
-| `.idle` | Nothing is running. |
+| `.idle` | Nothing is running. Also where `listLibrary()` ends while photos still wait for their vectors. |
 
 The other cases (`readingCreators`, `describing`) belong to opt-in jobs that `PhotoIndex` does not run. A later PoolKit can add a status, so a `switch` over `status` ends in `default`, as the views on this page do, or `@unknown default`.
 
@@ -123,12 +142,11 @@ favourites.favoritesOnly = true
 try await photos.index(startingWith: favourites)
 ```
 
-- Call it while a pass is running and that pass turns to these photos within 256 photos; the call then returns with the pass after it, as `index()` does. The order lasts until the call returns, or until a later call names another.
+- Call it while a pass is running and that pass turns to these photos within 256 photos; the call then returns with the pass after it, as `index()` does. The order lasts until a pass with it ends well, or a later call names another. It is kept with the unfinished pass (`UnfinishedWork.startingWith`), so a pass that goes on after a kill, a stop, a pause or a cancelled call, a plain `index()` and PoolKit's own included, starts with the same photos. To go back to the newest first before then, name every photo: `index(startingWith: PhotoQuery())`.
 - On a first index, Photos reads the photos a query's dates, kinds and favourites name ahead of the listing, up to 4,096 of them, so they are the first to be searchable. A region counts from the moment the listing, which reads newest first, reaches its photos. An album, event or place counts once the pass has saved them, which on a first index is when the listing ends: an album's photos are not read ahead.
 - `IndexOptions.limit` counts in this order: with a limit of 500, the first 500 photos in it.
 - The query's texts, order and paging are not used. A filter by person throws `not_supported`; filters that cancel each other out throw `search.invalid_query`.
 - `indexContinuingInBackground(title:subtitle:startingWith:)` does the same for a first index the person starts (iOS 26).
-- The order is not kept on disk: after a kill, the work PoolKit goes on with starts newest first again.
 
 ## Stop and resume
 
