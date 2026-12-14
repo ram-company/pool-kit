@@ -1,5 +1,5 @@
 {
- "revision": 1,
+ "revision": 2,
  "catalog": "2026.1",
  "model": "siglip2",
  "dimension": 768,
@@ -7,6 +7,7 @@
   {
    "name": "pets.dog",
    "bar": 1.0672944784164429,
+   "strong": 3.2196786403656006,
    "photos": 2,
    "unit": "day",
    "prior": 0.3,
@@ -37,6 +38,7 @@
   {
    "name": "food.coffee",
    "bar": 0.2182074934244156,
+   "strong": 2.0792441368103027,
    "photos": 2,
    "unit": "day",
    "prior": 0.3,
@@ -52,6 +54,7 @@
   {
    "name": "food.home_cooking",
    "bar": 1.4789342880249023,
+   "strong": 4.04266357421875,
    "photos": 2,
    "unit": "day",
    "prior": 0.3,
@@ -97,6 +100,7 @@
   {
    "name": "food.cuisines.tacos",
    "bar": 1.3341484069824219,
+   "strong": 2.1670148372650146,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -142,6 +146,7 @@
   {
    "name": "food.cuisines.dim_sum",
    "bar": 1.441122055053711,
+   "strong": 3.038767099380493,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -157,6 +162,7 @@
   {
    "name": "food.cuisines.pastries",
    "bar": 0.1586698740720749,
+   "strong": 3.1921985149383545,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -172,6 +178,7 @@
   {
    "name": "travel.style.beach",
    "bar": 3.0226612091064453,
+   "strong": 4.237048149108887,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -187,6 +194,7 @@
   {
    "name": "travel.style.city",
    "bar": 2.3498241901397705,
+   "strong": 5.118649482727051,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -202,6 +210,7 @@
   {
    "name": "travel.style.mountains",
    "bar": 0.7170965075492859,
+   "strong": 2.5853593349456787,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -232,6 +241,7 @@
   {
    "name": "travel.style.countryside",
    "bar": 4.2191667556762695,
+   "strong": 6.061504364013672,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -247,6 +257,7 @@
   {
    "name": "fitness.hiking",
    "bar": 4.721802234649658,
+   "strong": 6.103271007537842,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -277,6 +288,7 @@
   {
    "name": "fitness.activities.cycling",
    "bar": 1.0766609907150269,
+   "strong": 2.1168582439422607,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -322,6 +334,7 @@
   {
    "name": "fitness.activities.team_ball",
    "bar": 1.0025296211242676,
+   "strong": 3.3862717151641846,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -337,6 +350,7 @@
   {
    "name": "fitness.activities.martial_arts",
    "bar": 0.570078432559967,
+   "strong": 1.7320481538772583,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -352,6 +366,7 @@
   {
    "name": "fitness.activities.snow",
    "bar": 1.31793212890625,
+   "strong": 1.5725915431976318,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -367,6 +382,7 @@
   {
    "name": "fitness.activities.surf_paddle",
    "bar": 0.9606705904006958,
+   "strong": 2.872995376586914,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -382,6 +398,7 @@
   {
    "name": "hobbies.live_music",
    "bar": 0.3689461350440979,
+   "strong": 1.5779870748519897,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -412,6 +429,7 @@
   {
    "name": "hobbies.culture.theatre",
    "bar": 1.908063530921936,
+   "strong": 3.522191286087036,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -427,6 +445,7 @@
   {
    "name": "hobbies.culture.landmarks",
    "bar": 5.42454195022583,
+   "strong": 6.677515983581543,
    "photos": 2,
    "unit": "week",
    "prior": 0.3,
@@ -442,6 +461,7 @@
   {
    "name": "home.houseplants",
    "bar": 0.8532054424285889,
+   "strong": 2.0457658767700195,
    "photos": 2,
    "unit": "day",
    "prior": 0.3,
@@ -457,6 +477,7 @@
   {
    "name": "lifestyle.nature",
    "bar": 4.550868511199951,
+   "strong": 6.139209270477295,
    "photos": 2,
    "unit": "day",
    "prior": 0.3,

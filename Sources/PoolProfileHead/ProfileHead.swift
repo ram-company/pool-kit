@@ -21,9 +21,12 @@ internal import PoolProfile
         var name: String
         /// A photo shows the signal when its score is at or over this.
         var bar: Float
-        /// How many photos of a day must show it for the day to count. More than one keeps single photos that pass
+        /// How many captures of a day must show it for the day to count. More than one keeps single photos that pass
         /// the bar by chance from marking days: a library holds many photos a day.
         var photos: Int
+        /// The higher bar at which one photo alone makes its day count; nil for a signal whose look-alikes reach
+        /// even that bar too often, which always needs `photos` captures.
+        var strong: Float?
         /// What is counted: the days that show it, or the weeks. Something kept at home is counted by days; an
         /// outing is counted by weeks, so a trip counts once or twice however many of its days show it.
         var unit: Unit
@@ -67,7 +70,7 @@ internal import PoolProfile
             (0..<raw.count / 2).map { Float(raw.loadUnaligned(fromByteOffset: $0 * 2, as: Float16.self)) }
         }
         let sound = file.signals.allSatisfy { signal in
-            signal.bar.isFinite && signal.photos >= 1 && signal.prior > 0 && signal.prior < 1
+            signal.bar.isFinite && signal.photos >= 1 && signal.prior > 0 && signal.prior < 1 && (signal.strong.map { $0.isFinite && $0 >= signal.bar } ?? true)
                 && [signal.holder, signal.other].allSatisfy { $0.a > 0 && $0.b > 0 && $0.a.isFinite && $0.b.isFinite }
         }
         guard sound, values.allSatisfy(\.isFinite), Set(file.signals.map(\.name)).count == file.signals.count else {
