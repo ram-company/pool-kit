@@ -38,6 +38,13 @@ extension ProfileEvidence {
         return evidence
     }
 
+    /// Entries counted back from 1 July 2026 in UTC.
+    func entries(for traits: [ProfileTrait], coverage: IndexCoverage) -> [PhotoProfile.Entry] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return entries(for: traits, coverage: coverage, today: calendar.date(from: DateComponents(year: 2026, month: 7, day: 1))!, calendar: calendar)
+    }
+
     func value(_ trait: ProfileTrait, coverage: IndexCoverage = .whole) -> ProfileValue { entries(for: [trait], coverage: coverage)[0].value }
 }
 
