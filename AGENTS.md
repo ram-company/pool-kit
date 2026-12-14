@@ -176,7 +176,8 @@ Sources/PoolIndexPipeline           Implementation: Indexer<Failure>, the pass (
                                     `StatusGate`, so a status never goes back from the embedding to the listing; a vector made
                                     from pixels the listing found changed is never saved. The feeder takes the photos
                                     `IndexOptions.startingWith` (`package`) names first, asked before every page of 256, then the
-                                    rest, newest first;
+                                    rest, newest first. A text or face job that may download reads its unread stills a run of
+                                    1,000 at a time, newest run first, the device's photos first inside each (`runs`);
                                     WorkQueue. Defaults of 3 encoders and 16/48 workers are Mac measurements: PoolConfig's
                                     standard IndexOptions on iOS and visionOS has 1 encoder and 10/10 workers
 Sources/PoolTextVision              Implementation: TextReader, PoolIndex's TextReading on Vision's RecognizeTextRequest
