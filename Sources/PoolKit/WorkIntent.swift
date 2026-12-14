@@ -1,6 +1,7 @@
 import Darwin
 public import Foundation
 public import PoolSearch
+import Synchronization
 
 /// Work a call started and has not finished, kept on disk so reopening the app or a background wake can go
 /// on with it after a kill, a crash or a dead battery.
@@ -19,13 +20,37 @@ public struct UnfinishedWork: Sendable, Hashable, Codable {
     public var scope: PhotoQuery?
     /// How many of `scope`'s newest photos the job reads, as the call asked, counted again when it goes on; nil for all of them.
     public var newest: Int?
+    /// For a pass, the photos it was asked to embed first (`index(startingWith:)`): the pass that goes on with it
+    /// starts with them too. Nil for the newest first, and for a job that is not a pass.
+    public var startingWith: PhotoQuery?
     public var started: Date
 
-    public init(kind: Kind, scope: PhotoQuery? = nil, newest: Int? = nil, started: Date) {
+    public init(kind: Kind, scope: PhotoQuery? = nil, newest: Int? = nil, startingWith: PhotoQuery? = nil, started: Date) {
         self.kind = kind
         self.scope = scope
         self.newest = newest
+        self.startingWith = startingWith
         self.started = started
+    }
+}
+
+/// The start order a pass last wrote into its own entry, so it writes the entry again only when a call names other photos.
+final class NotedStart: Sendable {
+    private let order: Mutex<PhotoQuery?>
+
+    init(_ order: PhotoQuery?) {
+        self.order = Mutex(order)
+    }
+
+    var value: PhotoQuery? { order.withLock { $0 } }
+
+    /// Whether `asked` differs from what was noted; it is then what is noted.
+    func changes(to asked: PhotoQuery?) -> Bool {
+        order.withLock { noted in
+            guard noted != asked else { return false }
+            noted = asked
+            return true
+        }
     }
 }
 
