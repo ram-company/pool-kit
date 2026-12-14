@@ -261,7 +261,7 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     (`config.power`, checked before a pass and between its batches through `IndexOptions.pause`,
                                     the device read by `DeviceConditions`), the first-index helper (`indexContinuingInBackground(title:subtitle:)`, iOS 26:
                                     one system task per call under `<bundle id>.pool.index.*`, a plain pass when the system has
-                                    no room, its system progress moved every 10 s while a pass works, stopped by PoolKit after 2 minutes in which no pass lists, loads a photo, saves a batch or says something new), the remembered work (`unfinished`: `unfinished.json` beside the index, an entry per kind written
+                                    no room, its system progress moved every 10 s while a pass works, stopped by PoolKit after 2 minutes in which no pass lists, loads a photo, saves a batch or says something new), the remembered work (`unfinished`: one small file per job beside the index, `unfinished-<kind>-<start>.json`, written
                                     before a pass or text job and removed when it ends well; `Resumption` goes on with it while the app
                                     is active, at launch and after a call that leaves work, again on `Backoff`'s waits while the
                                     app stays active, after a power or heat pause once `deviceChanges` says the policy lets a
