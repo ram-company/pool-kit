@@ -56,10 +56,10 @@ struct ProfileScreen: View {
         }
     }
 
-    /// Reads the profile, and again while the index is still working: after 2, 4 and 8 seconds, then every 15, since
-    /// each read goes over every vector. It stops once every entry is settled, or once nothing runs (ready or paused).
+    /// Reads the profile, and again while the index is still working, as `RereadSchedule` says. It stops once every
+    /// entry is settled, or once nothing runs (ready or paused).
     private func read() async {
-        var wait = Duration.seconds(2)
+        var schedule = RereadSchedule()
         while !Task.isCancelled {
             do {
                 let profile = try await photos.profile()
@@ -70,8 +70,7 @@ struct ProfileScreen: View {
                 case .ready, .paused: return
                 default: break
                 }
-                try await Task.sleep(for: wait)
-                wait = min(wait * 2, .seconds(15))
+                try await Task.sleep(for: schedule.next(photosRead: profile.library?.photos ?? 0))
             } catch is CancellationError {
                 return
             } catch {
@@ -89,6 +88,21 @@ struct ProfileScreen: View {
         } catch {
             phase = .failed(error.localizedDescription)
         }
+    }
+}
+
+/// How long to wait before the profile is read again. While no photo is indexed (the model is still loading, the
+/// library still listing) a read costs nothing, so every 2 seconds. From the first read that has photos: after 2, 4
+/// and 8 seconds, then every 15, since each read goes over every vector.
+struct RereadSchedule {
+    private var wait = Duration.seconds(2)
+    private var hasPhotos = false
+
+    mutating func next(photosRead: Int) -> Duration {
+        guard photosRead > 0 else { return .seconds(2) }
+        if !hasPhotos { (hasPhotos, wait) = (true, .seconds(2)) }
+        defer { wait = min(wait * 2, .seconds(15)) }
+        return wait
     }
 }
 
