@@ -29,10 +29,9 @@ extension PhotoIndex {
     /// `status` says that it is paused and why.
     ///
     /// As for a search, photos the person no longer shares leave the index first, and while the library cannot
-    /// say what it shares this throws that source error. A config without profile scorers for its search model
-    /// throws `notSupported`: the standard one has none until trained scorers ship with the package, which is why
-    /// this is not yet part of the surface a plain `import PoolKit` shows.
-    @_spi(PoolCLI) @concurrent public func profile(_ traits: [ProfileTrait] = ProfileCatalog.current.traits) async throws(PhotoIndexError) -> PhotoProfile {
+    /// say what it shares this throws that source error. The scorers ship with the package for SigLIP 2; a config
+    /// with another search model, or with its scorers taken out, throws `notSupported`.
+    @concurrent public func profile(_ traits: [ProfileTrait] = ProfileCatalog.current.traits) async throws(PhotoIndexError) -> PhotoProfile {
         try await profile(traits, now: Date(), calendar: .current)
     }
 

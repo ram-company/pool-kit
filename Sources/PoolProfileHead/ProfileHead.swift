@@ -21,13 +21,21 @@ internal import PoolProfile
         var name: String
         /// A photo shows the signal when its score is at or over this.
         var bar: Float
-        /// How many photos of a day must show it for the day to count.
+        /// How many photos of a day must show it for the day to count. Two in the shipped scorers: at their measured
+        /// one false photo in 500, single photos alone would mark 18 days in 688 of an ordinary library.
         var photos: Int
+        /// What is counted: the days that show it, or the weeks. Something kept at home is counted by days; an
+        /// outing is counted by weeks, so a trip counts once or twice however many of its days show it.
+        var unit: Unit
         /// The share of people it holds for, before any photo is read.
         var prior: Double
-        /// The share of weeks that show it in a holder's library and in anyone else's, as Beta distributions.
+        /// The share of its units that show it in a holder's library and in anyone else's, as Beta distributions.
         var holder: Rate
         var other: Rate
+    }
+
+    enum Unit: String, Sendable, Hashable, Decodable {
+        case day, week
     }
 
     struct Rate: Sendable, Hashable, Decodable {

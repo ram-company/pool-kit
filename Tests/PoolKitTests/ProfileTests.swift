@@ -27,7 +27,7 @@ import Testing
         let rows = signals.flatMap { signal -> [Float16] in [signal == "pets.dog" ? 10 : 0, 0, 0, -5] }
         return try! ProfileHead(json: try! JSONSerialization.data(withJSONObject: [
             "revision": 1, "catalog": ProfileCatalog.current.version, "model": model, "dimension": 3,
-            "signals": signals.map { ["name": $0, "bar": 0, "photos": 1, "prior": 0.3, "holder": ["a": 6, "b": 12], "other": ["a": 1, "b": 99]] },
+            "signals": signals.map { ["name": $0, "bar": 0, "photos": 1, "unit": "week", "prior": 0.3, "holder": ["a": 6, "b": 12], "other": ["a": 1, "b": 99]] },
             "weights": rows.withUnsafeBufferPointer { Data(buffer: $0) }.base64EncodedString(),
         ]))
     }

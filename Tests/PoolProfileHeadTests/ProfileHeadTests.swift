@@ -35,4 +35,13 @@ struct ProfileHeadTests {
         let other = [Float16](repeating: 1, count: 3).withUnsafeBufferPointer { Fixture.head.score($0, into: &margins) }
         #expect(!other)
     }
+
+    @Test func theScorersThePackageShipsReadAndCoverTheWholeCatalog() throws {
+        let head = try #require(ProfileHead.bundled)
+        #expect(head.model == "siglip2")
+        #expect(Set(head.signals.map(\.name)) == Set(ProfileRecipe.signals(of: .current)))
+        #expect(head.signals.count == 31)
+        // One photo is within what chance gives: a library of 13 photos a day fires on 18 days in 688 at the measured 1 in 500.
+        #expect(head.signals.allSatisfy { $0.photos == 2 })
+    }
 }

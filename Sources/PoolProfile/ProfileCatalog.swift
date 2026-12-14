@@ -1,4 +1,5 @@
-/// The fixed list of traits a profile may hold, under a version.
+/// The fixed list of traits a profile may hold, under a version. A trait or an option is in the list only once its
+/// scorer has been measured against search on public photos and clearly beats it.
 ///
 /// The list is the whole of what can be read. Health, religion, politics, sexual orientation, income, age,
 /// children, pregnancy, relationships, occupation, home and places, routine, who the person is with, appearance,
@@ -22,7 +23,7 @@ public struct ProfileCatalog: Sendable, Hashable {
         .coffee, .homeCooking, .cuisines,
         .travelsAbroad, .travelStyle,
         .hiking, .activities,
-        .liveMusic, .cultureOutings, .videoGames,
+        .liveMusic, .cultureOutings,
         .houseplants, .timeInNature,
     ])
 }
@@ -42,8 +43,7 @@ extension ProfileTrait {
     public static let cuisines = ProfileTrait("food.cuisines", .anyOf([
         .init("ramen_sushi", "Ramen and sushi"), .init("pasta_pizza", "Pasta and pizza"), .init("tacos", "Tacos"),
         .init("curry", "Curry"), .init("pho", "Pho and noodle soups"), .init("dim_sum", "Dim sum and dumplings"),
-        .init("korean_bbq", "Korean barbecue"), .init("mezze", "Mezze and grills"), .init("pastries", "Pastries and cakes"),
-        .init("burgers", "Burgers"),
+        .init("pastries", "Pastries and cakes"),
     ]), "Food they eat out")
     /// `travel.abroad`: the person's own photos come from more than one country in the last three years.
     public static let travelsAbroad = ProfileTrait("travel.abroad", .yesNo, "Travels abroad", group: .facts, needsLocation: true)
@@ -57,19 +57,17 @@ extension ProfileTrait {
     /// `fitness.activities`: the sports that show, by their gear and settings, never by a body.
     public static let activities = ProfileTrait("fitness.activities", .anyOf([
         .init("running", "Running"), .init("cycling", "Cycling"), .init("swimming", "Swimming"),
-        .init("racket", "Racket sports"), .init("team_ball", "Team ball sports"), .init("climbing", "Climbing"),
-        .init("yoga", "Yoga and pilates"), .init("martial_arts", "Martial arts"), .init("snow", "Snow sports"),
+        .init("racket", "Racket sports"), .init("team_ball", "Team ball sports"),
+        .init("martial_arts", "Martial arts"), .init("snow", "Snow sports"),
         .init("surf_paddle", "Surfing and paddling"),
     ]), "Sports")
     /// `hobbies.live_music`: concerts, gigs and festivals are photographed.
     public static let liveMusic = ProfileTrait("hobbies.live_music", .yesNo, "Goes to live music")
     /// `hobbies.culture`: the cultural outings that show.
     public static let cultureOutings = ProfileTrait("hobbies.culture", .anyOf([
-        .init("museums", "Museums and galleries"), .init("theatre", "Theatre and dance"), .init("cinema", "Cinema"),
-        .init("comedy", "Comedy shows"), .init("landmarks", "Architecture and landmarks"),
+        .init("museums", "Museums and galleries"), .init("theatre", "Theatre and dance"),
+        .init("landmarks", "Architecture and landmarks"),
     ]), "Cultural outings")
-    /// `hobbies.video_games`: gaming setups, consoles and handhelds are photographed. Screenshots do not count.
-    public static let videoGames = ProfileTrait("hobbies.video_games", .yesNo, "Plays video games")
     /// `home.houseplants`: houseplants and their care are photographed.
     public static let houseplants = ProfileTrait("home.houseplants", .yesNo, "Keeps houseplants")
     /// `lifestyle.nature`: the share of days with photos that were spent in nature, over the last two years.
