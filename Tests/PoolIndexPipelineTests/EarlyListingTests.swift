@@ -324,25 +324,24 @@ struct EarlyListingTests {
         #expect(!heard.withLock { $0 }.contains { if case .embedding = $0 { true } else { false } })
     }
 
-    @Test func theLibraryIsCountedWhenTheListingMovesNotForEveryReport() {
+    @Test func onceTheListingHasEndedTheIndexIsCountedOnceAndThePassAddsItsOwn() {
         let reads = Mutex(0)
-        let count = LibraryCount(IndexProgress(total: 10, embedded: 0, failed: 0, located: 1))
-        func counts(at arrival: Int?, total: Int) -> Int {
-            count.counts(at: arrival) {
+        let after = ProgressAfterListing()
+        func progress(embedded: Int, failed: Int, index: IndexProgress?) -> IndexProgress? {
+            after.progress(embedded: embedded, failed: failed) {
                 reads.withLock { $0 += 1 }
-                return IndexProgress(total: total, embedded: 0, failed: 0, located: 0)
-            }.total
+                return index.map { ProgressAfterListing.Counted(progress: $0, embedded: embedded, failed: failed) }
+            }
         }
-        // Three reports while the listing stands at its first run: one count.
-        let standing = [counts(at: 1, total: 20), counts(at: 1, total: 21), counts(at: 1, total: 22)]
-        #expect(standing == [20, 20, 20])
-        #expect(counts(at: 2, total: 30) == 30)
-        // The listing has ended: one last count, and none after it however many reports follow.
-        let ended = [counts(at: nil, total: 50), counts(at: nil, total: 51), counts(at: nil, total: 52)]
-        #expect(ended == [50, 50, 50])
-        #expect(reads.withLock { $0 } == 3)
-        // A count that cannot be read now keeps the last one, and is asked again at the next report.
-        #expect(count.counts(at: 7) { nil }.total == 50)
-        #expect(counts(at: 7, total: 60) == 60)
+        // A count that cannot be read gives nothing, and is asked again at the next report.
+        #expect(progress(embedded: 10, failed: 0, index: nil) == nil)
+        // The index held 40 vectors of 100 photos when the pass had embedded 12 of them: an earlier pass made the rest.
+        let counted = IndexProgress(total: 100, embedded: 40, failed: 2, located: 7)
+        #expect(progress(embedded: 12, failed: 1, index: counted) == counted)
+        // From then on the pass's own counts move it, whatever the index would say.
+        let later = IndexProgress(total: 999, embedded: 999, failed: 999, located: 999)
+        #expect(progress(embedded: 60, failed: 3, index: later) == IndexProgress(total: 100, embedded: 88, failed: 4, located: 7))
+        #expect(progress(embedded: 70, failed: 3, index: later) == IndexProgress(total: 100, embedded: 98, failed: 4, located: 7))
+        #expect(reads.withLock { $0 } == 2)
     }
 }
