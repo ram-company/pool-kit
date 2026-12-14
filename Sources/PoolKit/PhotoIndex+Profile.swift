@@ -11,8 +11,10 @@ extension PhotoIndex {
     /// app uses the profile as it comes back. Only a profile that is to leave the phone goes through a
     /// `ProfileReview`, where the person approves a `SharedProfile`.
     ///
-    /// No model runs, no picture is loaded and nothing is sent anywhere: the vectors the index holds are read once
-    /// and scored by small scorers trained on public images. Photos and Live Photos count, never screenshots,
+    /// No model runs and no picture is loaded: the vectors the index holds are read once and scored by small
+    /// scorers trained on public images. The photos, their vectors and the profile are sent nowhere. With a
+    /// publishable key the License Check counts this as a use, as it does a search, and it sends the app's id and
+    /// an install id, never anything read from a photo. Photos and Live Photos count, never screenshots,
     /// videos or screen recordings; a picture saved from another app counts like one the person took. Travel
     /// abroad reads the last three years and every other trait the last two. A day shows something only with two
     /// photos of it, and counts once however many it holds; outings are counted by the week, so one trip does not
@@ -20,10 +22,11 @@ extension PhotoIndex {
     ///
     /// It does not wait for indexing: a pass indexes newest first, so the profile is read from the most recent
     /// stretch the index holds, and each entry's `coverage` says how much of its own time window that is. Read it
-    /// again as indexing goes on. A value that says something shows comes as soon as it does. One that rests on
-    /// something not showing (a "no", too few days, no country, a pet called new) is `unknown(.stillIndexing)`
-    /// until nine tenths of the most recent year is indexed (of the whole window for travel abroad and a new pet); after that the reasons are `tooFewPhotos` under 30 days with
-    /// photos, `needsLocation` and `noEvidence`.
+    /// again as indexing goes on. A value that says something shows comes as soon as it does, and can still fall: it is
+    /// read from the share of days that show the thing, and older days without it lower that share. One that rests on
+    /// something not showing (a "no", too few days, no country, a pet called new) is `unknown(.stillIndexing)` until
+    /// nine tenths of the most recent year is indexed (of the whole window for travel abroad and a new pet); after that
+    /// the reasons are `tooFewPhotos` under 30 days with photos, `needsLocation` and `noEvidence`.
     ///
     /// Photos that could not be embedded are not read as showing nothing: once nothing is left to embed, an entry
     /// `isSettled` even with `coverage` under 1, and a value that rests on something not showing is `tooFewPhotos`

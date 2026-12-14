@@ -3,8 +3,8 @@
 ///
 /// The list is the whole of what can be read. Health, religion, politics, sexual orientation, income, age,
 /// children, pregnancy, relationships, occupation, home and places, routine, who the person is with, appearance,
-/// drinking, gambling, dietary restrictions and purchases have no trait, so no request reaches them and no
-/// consent unlocks them. No trait reads faces, other people, a place finer than the country, or the text in a photo.
+/// drinking, gambling, dietary restrictions and purchases have no trait, so no request for a profile reaches them and no
+/// consent unlocks them. That limits `PhotoIndex.profile(_:)` only: `fit(of:)` takes any item an app writes. No trait reads faces, other people, a place finer than the country, or the text in a photo.
 public struct ProfileCatalog: Sendable, Hashable {
     /// What a `SharedProfile` carries, so its reader knows which list the values come from. It changes whenever
     /// a trait is added, removed or changes its meaning or options.
