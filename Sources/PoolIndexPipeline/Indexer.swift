@@ -438,11 +438,11 @@ import os
         source.id.hasPrefix(AssetSources.folderIDPrefix)
     }
 
-    /// What a pass that embeds stills shares with the first whole listing of its sources, when one of them can hand
-    /// that listing over as it reads it: the pass then embeds the first photos while the rest are listed. Nil
-    /// otherwise: the library is listed and saved before anything is embedded.
+    /// What a pass over stills shares with the first whole listing of its sources, when one of them can hand that
+    /// listing over as it reads it: its photos go into the index run by run, and a pass that embeds does so on the
+    /// first of them while the rest are listed. Nil otherwise: the library is listed and saved before anything is embedded.
     private func earlyListing(of sources: [any AssetSource], options: Options) throws(IndexingError<Failure>) -> EarlyListing? {
-        guard options.job.isStills, options.embeds else { return nil }
+        guard options.job.isStills else { return nil }
         var early = Set<String>()
         for source in sources where source is any ChunkedListing && !Self.isFolder(source) {
             if try indexed({ () throws(IndexError) in try store.listingReach(source: source.id) }) != .whole { early.insert(source.id) }
@@ -610,6 +610,11 @@ import os
         let gate = StatusGate(state)
         let load = { @Sendable in Task { await Self.unlessCancelled { await Self.loadEncoders(embedding, count: encoderCount) } } }
         if let early = try earlyListing(of: sources, options: options) {
+            guard options.embeds else {
+                // Closed however the listing ends, so a run it reads after a stop is not written.
+                defer { early.close() }
+                return try listed(try await syncLibrary(sources, options: options, early: early, say: gate.library), since: start)
+            }
             // Loaded at once when photos wait or the caller asked; else with the listing's first photos, so an empty library loads nothing.
             let preloaded = remaining > 0 || options.loadsModelWhileListing ? load() : nil
             defer { preloaded?.cancel() }
@@ -626,13 +631,7 @@ import os
         let sourceIDs = Set(byID.keys)
 
         // The job that asked for the listing says when it is done.
-        guard options.embeds else {
-            return IndexSummary(
-                sync: library.sync, embedded: 0, failed: 0, unavailable: 0, fromLocal: 0, fromRemote: 0, encoders: 0,
-                duration: ContinuousClock.now - start, embeddingDuration: .zero,
-                progress: try indexed { () throws(IndexError) in try store.progress() }, notAnswering: library.notAnswering,
-            )
-        }
+        guard options.embeds else { return try listed(library, since: start) }
         // A pass with nothing to embed must not load the model to find that out: the watching service
         // runs one for every change in the library, and the Neural Engine takes 25 s to load.
         let hasWork: Bool = switch options.job {
@@ -660,6 +659,15 @@ import os
         let encoders = try await encoders(preloaded ?? load()) { state.send(.loadingModel) }
         let embedded = try await embed(byID, from: { sourceIDs }, options: options, encoders: encoders, early: nil, gate: gate)
         return try finished(library, embedded, since: start)
+    }
+
+    /// The summary of a pass that lists and stops there.
+    private func listed(_ library: Library, since start: ContinuousClock.Instant) throws(IndexingError<Failure>) -> IndexSummary {
+        IndexSummary(
+            sync: library.sync, embedded: 0, failed: 0, unavailable: 0, fromLocal: 0, fromRemote: 0, encoders: 0,
+            duration: ContinuousClock.now - start, embeddingDuration: .zero,
+            progress: try indexed { () throws(IndexError) in try store.progress() }, notAnswering: library.notAnswering,
+        )
     }
 
     /// A pass over a library whose first listing is handed over as it is read: the listing and its saves on one side,
