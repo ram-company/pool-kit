@@ -323,4 +323,26 @@ struct EarlyListingTests {
         #expect(try store.listingReach(source: "memory") == .whole)
         #expect(!heard.withLock { $0 }.contains { if case .embedding = $0 { true } else { false } })
     }
+
+    @Test func theLibraryIsCountedWhenTheListingMovesNotForEveryReport() {
+        let reads = Mutex(0)
+        let count = LibraryCount(IndexProgress(total: 10, embedded: 0, failed: 0, located: 1))
+        func counts(at arrival: Int?, total: Int) -> Int {
+            count.counts(at: arrival) {
+                reads.withLock { $0 += 1 }
+                return IndexProgress(total: total, embedded: 0, failed: 0, located: 0)
+            }.total
+        }
+        // Three reports while the listing stands at its first run: one count.
+        let standing = [counts(at: 1, total: 20), counts(at: 1, total: 21), counts(at: 1, total: 22)]
+        #expect(standing == [20, 20, 20])
+        #expect(counts(at: 2, total: 30) == 30)
+        // The listing has ended: one last count, and none after it however many reports follow.
+        let ended = [counts(at: nil, total: 50), counts(at: nil, total: 51), counts(at: nil, total: 52)]
+        #expect(ended == [50, 50, 50])
+        #expect(reads.withLock { $0 } == 3)
+        // A count that cannot be read now keeps the last one, and is asked again at the next report.
+        #expect(count.counts(at: 7) { nil }.total == 50)
+        #expect(counts(at: 7, total: 60) == 60)
+    }
 }
