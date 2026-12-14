@@ -151,6 +151,9 @@ struct ProfileEvidenceTests {
         #expect(half.share(within: 52..<104) == 0)
         #expect(IndexCoverage().share(within: 0..<104) == 1)
         #expect(IndexCoverage.whole.share(within: 0..<104) == 1)
+        var failed = IndexCoverage.partial(364)
+        failed.isComplete = true
+        #expect(failed.share(within: 0..<104) == 0.5 && failed.covers(0..<104))
     }
 
     @Test func whatShowsIsSaidAtOnceAndWhatDoesNotShowWaitsForItsWindow() throws {
@@ -166,7 +169,7 @@ struct ProfileEvidenceTests {
         let rough = early.entries(for: [.dog, .cat, .houseplants, .activities, .timeInNature], coverage: .partial(90))
         #expect(try #require(probability(rough[0].value)) > 0.95)
         #expect(rough[0].examples.count == 6)
-        #expect(rough.dropFirst().map(\.value) == [.unknown(.stillIndexing), .unknown(.stillIndexing), .unknown(.stillIndexing), .level("rare")])
+        #expect(rough.dropFirst().map(\.value) == [.unknown(.stillIndexing), .unknown(.stillIndexing), .unknown(.stillIndexing), .unknown(.stillIndexing)])
         #expect(abs(rough[0].coverage - 90.0 / 728) < 1e-9)
         #expect(early.photos == 90 && early.dayCount == 90)
 

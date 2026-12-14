@@ -48,7 +48,7 @@ enum ProfileRecipe {
 extension ProfileEvidence {
     /// What the evidence says about each of `traits`, in their order, each with how much of its own window
     /// `coverage` says is indexed. A value that says something shows is given as soon as it does. One that rests on
-    /// something not showing (a "no", no evidence, too few days, no country, a pet called new) is `stillIndexing`
+    /// something not showing (a "no", the lowest level, no evidence, too few days, no country, a pet called new) is `stillIndexing`
     /// until the most recent year is covered (the whole window for travel abroad and a new pet): reading further
     /// back can only add to what shows. So is every value while
     /// what is indexed is not one recent stretch: photos a pass was told to start with are picked by what they show.
@@ -66,7 +66,8 @@ extension ProfileEvidence {
         case .unknown(let reason): reason != .stillIndexing
         case .probability(let probability): trait == .newPet || probability < 0.5
         case .selection(let selection): selection.isEmpty
-        case .choice, .level: false
+        case .level(let level): level == trait.kind.options.first?.id
+        case .choice: false
         }
     }
 
