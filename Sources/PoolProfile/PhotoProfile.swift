@@ -5,7 +5,7 @@
 /// phone does it go through a `ProfileReview`, where the person sees it and approves a `SharedProfile`.
 ///
 /// It can be read while the library is still being indexed. Each entry says how much of its own time window the
-/// index covers so far (`coverage`), and the values firm up as that grows.
+/// index covers so far (`coverage`), and the values firm up as that grows, until the entry `isSettled`.
 public struct PhotoProfile: Sendable, Hashable {
     /// The version of the catalog the values come from.
     public let catalogVersion: String
@@ -25,9 +25,11 @@ public struct PhotoProfile: Sendable, Hashable {
         public let trait: ProfileTrait
         /// What the photos say, in a shape the trait can hold.
         public let value: ProfileValue
-        /// How much of the trait's time window is indexed, 0 to 1: under 1, indexing goes on and the value may
-        /// still move.
+        /// How much of the trait's time window is indexed, 0 to 1. It stays under 1 for good when some of the
+        /// window's photos could not be embedded: `isSettled` says when to stop waiting.
         public let coverage: Double
+        /// Whether the window is as read as it will get: under indexing it is false and the value may still move.
+        public let isSettled: Bool
         /// Ids of a few of the person's photos behind the value, from different days, best first: for thumbnails.
         /// Empty for an unknown.
         public let examples: [String]
@@ -37,11 +39,13 @@ public struct PhotoProfile: Sendable, Hashable {
         /// The value in a few English words for a card.
         public var label: String { value.label(for: trait) }
 
-        /// An entry for a preview or a test; `value` is brought into a shape `trait` can hold.
-        public init(trait: ProfileTrait, value: ProfileValue, coverage: Double = 1, examples: [String] = []) {
+        /// An entry for a preview or a test; `value` is brought into a shape `trait` can hold. Without
+        /// `isSettled`, an entry is settled when its coverage is 1.
+        public init(trait: ProfileTrait, value: ProfileValue, coverage: Double = 1, isSettled: Bool? = nil, examples: [String] = []) {
             self.trait = trait
             self.value = value.fitted(to: trait)
             self.coverage = coverage.isFinite ? min(max(coverage, 0), 1) : 0
+            self.isSettled = isSettled ?? (self.coverage >= 1)
             self.examples = examples
         }
     }

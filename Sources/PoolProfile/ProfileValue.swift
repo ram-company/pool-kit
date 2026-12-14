@@ -110,7 +110,7 @@ extension ProfileValue {
 public enum ProfileUnknown: String, Sendable, Hashable, Codable, CaseIterable {
     /// Too little of the trait's time window is indexed yet: read the profile again as indexing goes on.
     case stillIndexing
-    /// The person's own photos cover too few days to say anything.
+    /// The person's own photos cover too few days to say anything, or too many of them could not be read.
     case tooFewPhotos
     /// The trait reads the country of a photo, and the photos carry no location.
     case needsLocation

@@ -50,14 +50,17 @@ extension ProfileEvidence {
     /// `coverage` says is indexed. A value that says something shows is given as soon as it does. One that rests on
     /// something not showing (a "no", the lowest level, no evidence, too few days, no country, a pet called new) is `stillIndexing`
     /// until the most recent year is covered (the whole window for travel abroad and a new pet): reading further
-    /// back can only add to what shows. So is every value while
+    /// back can only add to what shows. Once the index has nothing left to embed and too many of those photos
+    /// could not be embedded, it is `tooFewPhotos` instead, for good. So is every value `stillIndexing` while
     /// what is indexed is not one recent stretch: photos a pass was told to start with are picked by what they show.
     public func entries(for traits: [ProfileTrait], coverage: IndexCoverage) -> [PhotoProfile.Entry] {
         traits.map { trait in
             let window = ProfileRecipe.window(of: trait)
             var (value, examples) = value(of: trait)
-            if !coverage.covers(ProfileRecipe.settling(of: trait)), !coverage.isOneStretch || Self.restsOnAbsence(value, of: trait) { (value, examples) = (.unknown(.stillIndexing), []) }
-            return PhotoProfile.Entry(trait: trait, value: value, coverage: coverage.share(within: window), examples: examples)
+            if !coverage.covers(ProfileRecipe.settling(of: trait)), !coverage.isOneStretch || Self.restsOnAbsence(value, of: trait) {
+                (value, examples) = (.unknown(coverage.isComplete ? .tooFewPhotos : .stillIndexing), [])
+            }
+            return PhotoProfile.Entry(trait: trait, value: value, coverage: coverage.share(within: window), isSettled: coverage.isSettled(window), examples: examples)
         }
     }
 
@@ -67,7 +70,7 @@ extension ProfileEvidence {
         case .probability(let probability): trait == .newPet || probability < 0.5
         case .selection(let selection): selection.isEmpty
         case .level(let level): level == trait.kind.options.first?.id
-        case .choice: false
+        case .choice(let choice): (choice[ProfileValue.noneKey] ?? 0) > 0.5
         }
     }
 

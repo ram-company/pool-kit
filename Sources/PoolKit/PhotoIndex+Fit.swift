@@ -46,7 +46,7 @@ extension PhotoIndex {
         }
         guard let (tally, indexed) = read else { return unsure(.stillIndexing, 0) }
         let coverage = indexed.share(within: 0..<FitTally.window)
-        guard tally.days >= 30 else { return unsure(indexed.covers(0..<FitTally.window) ? .tooFewPhotos : .stillIndexing, coverage) }
+        guard tally.days >= 30 else { return unsure(indexed.isComplete || indexed.covers(0..<FitTally.window) ? .tooFewPhotos : .stillIndexing, coverage) }
         let scores = tally.scores()
         return PhotoFit(entries: items.indices.map { .init(id: items[$0].id, fit: bars[$0].fit(scores[$0])) }, coverage: coverage)
     }

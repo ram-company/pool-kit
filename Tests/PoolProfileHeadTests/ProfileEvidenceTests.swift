@@ -153,7 +153,22 @@ struct ProfileEvidenceTests {
         #expect(IndexCoverage.whole.share(within: 0..<104) == 1)
         var failed = IndexCoverage.partial(364)
         failed.isComplete = true
-        #expect(failed.share(within: 0..<104) == 0.5 && failed.covers(0..<104))
+        #expect(failed.share(within: 0..<104) == 0.5 && !failed.covers(0..<104))
+        #expect(failed.isSettled(0..<104) && failed.isSettled(0..<52) && !half.isSettled(0..<104) && half.isSettled(0..<52))
+    }
+
+    @Test func photosThatCouldNotBeEmbeddedAreNotReadAsShowingNothing() throws {
+        var library = ProfileEvidence(head: Fixture.head)
+        for day in 0..<200 { library.add(daysAgo: day) }
+        var failed = IndexCoverage.partial(200)
+        failed.isComplete = true
+        let entries = library.entries(for: [.dog, .timeInNature], coverage: failed)
+        #expect(entries.map(\.value) == [.unknown(.tooFewPhotos), .unknown(.tooFewPhotos)])
+        #expect(entries.allSatisfy { $0.isSettled && $0.coverage < 1 })
+        #expect(library.entries(for: [.dog], coverage: .partial(200)).map(\.isSettled) == [false])
+
+        for day in 0..<60 { library.add(["pets.dog"], daysAgo: day * 3) }
+        #expect(try #require(probability(library.value(.dog, coverage: failed))) > 0.95)
     }
 
     @Test func whatShowsIsSaidAtOnceAndWhatDoesNotShowWaitsForItsWindow() throws {
