@@ -1,5 +1,5 @@
-/// The fixed list of traits a profile may hold, under a version. A trait or an option is in the list only once its
-/// scorer has been measured against search on public photos and clearly beats it.
+/// The fixed list of traits a profile may hold, under a version. A trait or an option read by a scorer is in the list
+/// only once that scorer has been measured against search on public photos and clearly beats it.
 ///
 /// The list is the whole of what can be read. Health, religion, politics, sexual orientation, income, age,
 /// children, pregnancy, relationships, occupation, home and places, routine, who the person is with, appearance,

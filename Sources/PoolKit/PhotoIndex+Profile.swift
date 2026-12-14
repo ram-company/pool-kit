@@ -14,9 +14,9 @@ extension PhotoIndex {
     /// No model runs, no picture is loaded and nothing is sent anywhere: the vectors the index holds are read once
     /// and scored by small scorers trained on public images. Photos and Live Photos count, never screenshots,
     /// videos or screen recordings; a picture saved from another app counts like one the person took. Travel
-    /// abroad reads the last three years and every other trait the last two. Each day counts once however many
-    /// photos it holds, so one afternoon does not make a value. Faces, people, the text in photos and places
-    /// finer than the country are never read.
+    /// abroad reads the last three years and every other trait the last two. A day shows something only with two
+    /// photos of it, and counts once however many it holds; outings are counted by the week, so one trip does not
+    /// make a value. Faces, people, the text in photos and places finer than the country are never read.
     ///
     /// It does not wait for indexing: a pass indexes newest first, so the profile is read from the most recent
     /// stretch the index holds, and each entry's `coverage` says how much of its own time window that is. Read it

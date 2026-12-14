@@ -10,6 +10,7 @@ struct ProfileHeadTests {
         #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Data("{}".utf8)) }
         #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Fixture.json(signals: Fixture.signals + ["pets.dog"])) }
         #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Fixture.json(photos: 0)) }
+        #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Fixture.json(unit: "month")) }
         #expect(Fixture.head.revision == "profile1")
         #expect(Fixture.head.model == "siglip2")
     }
@@ -41,7 +42,6 @@ struct ProfileHeadTests {
         #expect(head.model == "siglip2")
         #expect(Set(head.signals.map(\.name)) == Set(ProfileRecipe.signals(of: .current)))
         #expect(head.signals.count == 31)
-        // One photo is within what chance gives: a library of 13 photos a day fires on 18 days in 688 at the measured 1 in 500.
         #expect(head.signals.allSatisfy { $0.photos == 2 })
     }
 }
