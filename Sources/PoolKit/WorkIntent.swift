@@ -34,7 +34,7 @@ public struct UnfinishedWork: Sendable, Hashable, Codable {
     }
 }
 
-/// The start order a pass last wrote into its own entry, so it writes the entry again only when a call names other photos.
+/// The start order a pass last wrote into its entry, so it writes the entry again only when a call names other photos.
 final class NotedStart: Sendable {
     private let order: Mutex<PhotoQuery?>
 
@@ -44,12 +44,12 @@ final class NotedStart: Sendable {
 
     var value: PhotoQuery? { order.withLock { $0 } }
 
-    /// Whether `asked` differs from what was noted; it is then what is noted.
-    func changes(to asked: PhotoQuery?) -> Bool {
+    /// Has `write` store `asked` when it differs from what is noted, and notes it only once stored: a write that fails
+    /// is tried again at the next page. Held across the write, so of two askers the later order is the one on disk.
+    func note(_ asked: PhotoQuery?, _ write: (PhotoQuery?) -> Bool) {
         order.withLock { noted in
-            guard noted != asked else { return false }
+            guard noted != asked, write(asked) else { return }
             noted = asked
-            return true
         }
     }
 }
@@ -120,14 +120,16 @@ struct WorkIntents: Sendable {
         String(work.started.timeIntervalSinceReferenceDate.bitPattern, radix: 16)
     }
 
-    /// Notes `work` as started, replacing an entry of its kind. Its own file is written first and the older ones
-    /// removed after, so a cut between the two leaves both, and the newer stands for the kind.
-    func begin(_ work: UnfinishedWork) {
-        guard let data = try? JSONEncoder().encode(work), (try? DurableFile.write(data, to: file(for: work))) != nil else { return }
+    /// Notes `work` as started, replacing an entry of its kind, and says whether it was written. Its own file is written
+    /// first and the older ones removed after, so a cut between the two leaves both, and the newer stands for the kind.
+    @discardableResult
+    func begin(_ work: UnfinishedWork) -> Bool {
+        guard let data = try? JSONEncoder().encode(work), (try? DurableFile.write(data, to: file(for: work))) != nil else { return false }
         // By name, so a torn file of its kind goes too.
         let own = file(for: work).lastPathComponent, kind = "\(Self.prefix)\(work.kind.rawValue)-"
         for name in names() where name.hasPrefix(kind) && name != own { unlink(directory.appending(path: name).path) }
         for older in olderEntries() where older.kind == work.kind && !isRetired(older) { try? DurableFile.write(Data(), to: retiredMarker(for: older)) }
+        return true
     }
 
     /// Removes `work`, its job having ended well; an entry another job wrote since stays.

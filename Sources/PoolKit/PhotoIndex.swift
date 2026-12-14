@@ -207,9 +207,9 @@ public final class PhotoIndex: Sendable, Observable {
     /// or place once the pass has saved them. Asked while a pass of the directory runs, it turns that pass to these
     /// photos from its next page, at most 256 photos on, and then joins the pass after it, as `index()` does.
     /// `IndexOptions.limit` counts in the order. The order lasts until a pass with it ends well, or a later call names
-    /// another: it is kept with the pass in `unfinished`, so a pass that goes on after a kill, a stop or a pause, a
-    /// plain `index()` and PoolKit's own included, starts with the same photos. To go back to the newest first before
-    /// then, name every photo: `index(startingWith: PhotoQuery())`.
+    /// another. From the moment a pass begins with it or turns to it, it is kept with that pass in `unfinished`, so a
+    /// pass that goes on after a kill, a stop or a pause, a plain `index()` and PoolKit's own included, starts with the
+    /// same photos. To go back to the newest first before then, name every photo: `index(startingWith: PhotoQuery())`.
     @discardableResult
     @concurrent public func index(startingWith query: PhotoQuery) async throws(PhotoIndexError) -> IndexSummary {
         try await starting(with: query) { () async throws(PhotoIndexError) in try await index() }
@@ -234,9 +234,11 @@ public final class PhotoIndex: Sendable, Observable {
         let intents = WorkIntents(directory: config.directory)
         return { [writer] in
             let asked = writer.startingWith
-            if var entry, noted.changes(to: asked) {
-                entry.startingWith = asked
-                intents.begin(entry)
+            if var entry {
+                noted.note(asked) { asked in
+                    entry.startingWith = asked
+                    return intents.begin(entry)
+                }
             }
             guard let asked else { return nil }
             // A name may resolve to more once the whole library is listed.
@@ -307,8 +309,9 @@ public final class PhotoIndex: Sendable, Observable {
             let skipsICloud = options.remoteWorkers == 0 && config.indexOptions.remoteWorkers > 0
             let owned = skipsICloud
                 ? intents.all.filter { $0.kind == .index } : [UnfinishedWork(kind: .index, startingWith: noted.value, started: .now)]
-            if !skipsICloud { owned.forEach(intents.begin) }
-            let entry = skipsICloud ? nil : owned.first
+            if !skipsICloud { for work in owned { intents.begin(work) } }
+            // Its own entry, or the cut pass's that a pass skipping iCloud goes on with and ends: either way the one a turn is written into.
+            let entry = owned.first
             let pass = IndexingSignposts.begin("Pass")
             defer { IndexingSignposts.end(pass) }
             do throws(PhotoIndexError) {
