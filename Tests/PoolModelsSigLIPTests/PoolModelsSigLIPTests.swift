@@ -156,10 +156,12 @@ final class HeldDownloader: Downloader {
         // Another build's file of the same size is not this build's image model.
         let file = Models.directory(in: data).appending(path: image)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("noisiv".utf8).write(to: file)
+        // Placed by a rename, as an install places a file: a file that takes another's place is checked again.
+        try Data("noisiv".utf8).write(to: file, options: .atomic)
+        #expect(!Models.isImageModelPlaced(in: data, pins: pins))
         #expect(!Models.isImageModelPlaced(in: data, pins: pins))
 
-        try Data("vision".utf8).write(to: file)
+        try Data("vision".utf8).write(to: file, options: .atomic)
         #expect(Models.isImageModelPlaced(in: data, pins: pins) && !Models.isInstalled(in: data, pins: pins))
         // The published files are not there: nothing to compile, and every load refuses.
         let backend = SigLIPBackend(in: data, usesGPU: false)

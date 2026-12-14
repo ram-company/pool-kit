@@ -1,6 +1,7 @@
 public import Foundation
 public import PoolDownloads
 public import PoolModels
+import Synchronization
 internal import SearchEngineKit
 
 /// Pool's SigLIP 2 files, each fetched from its pinned address and checked against the SHA-256 pinned here.
@@ -63,7 +64,22 @@ public enum Models: Sendable {
         let sized = files.allSatisfy { pin in
             (try? folder.appending(path: pin.relativePath).resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) == pin.byteCount
         }
-        return sized && files.allSatisfy { (try? Checksum.sha256(of: folder.appending(path: $0.relativePath))) == $0.sha256 }
+        return sized && files.allSatisfy { matches($0, in: folder) }
+    }
+
+    /// Each image model file's checksum result, by path and file: asked on every progress report of an install, a file
+    /// of the right size that is not this build's is hashed once, not again until another file takes its place.
+    private static let checked = Mutex<[String: (file: UInt64, matches: Bool)]>([:])
+
+    private static func matches(_ pin: Pin, in folder: URL) -> Bool {
+        let url = folder.appending(path: pin.relativePath)
+        guard let file = (try? url.resourceValues(forKeys: [.fileIdentifierKey]))?.fileIdentifier else {
+            return (try? Checksum.sha256(of: url)) == pin.sha256
+        }
+        if let known = checked.withLock({ $0[url.path] }), known.file == file { return known.matches }
+        let matches = (try? Checksum.sha256(of: url)) == pin.sha256
+        checked.withLock { $0[url.path] = (file, matches) }
+        return matches
     }
 
     /// Points the engine at the folder for the image model's compile alone, once `isImageModelPlaced(in:)` holds: every
