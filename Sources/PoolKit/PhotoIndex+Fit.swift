@@ -22,6 +22,9 @@ extension PhotoIndex {
     /// is `unsure` and `PhotoFit.unknown` says why: `stillIndexing` until nine tenths of the two years is indexed,
     /// `tooFewPhotos` after. An item reads `unlikely` early and may rise as more is indexed; `likely` does not fall.
     ///
+    /// A fit ranks the items by how alike the person's photos and each item are, as a search does. It is not a
+    /// finding about the person: nothing was measured that says a high fit means the item is true of them.
+    ///
     /// An item is whatever the app writes or draws, as a search text is: the catalog's fixed list of subjects limits
     /// `profile(_:)`, not this call. What an app holds against a person's photos here is the app's to answer for.
     ///
