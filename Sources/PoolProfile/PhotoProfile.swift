@@ -1,3 +1,5 @@
+public import Foundation
+
 /// What the person's photos say about the traits an app named: read it on the device, at once.
 ///
 /// Nobody is asked anything to make it, and the app may use it as it is: to order a screen, pick a default, skip
@@ -33,6 +35,12 @@ public struct PhotoProfile: Sendable, Hashable {
         /// Ids of a few of the person's photos behind the value, from different days, best first: for thumbnails.
         /// Empty for an unknown.
         public let examples: [String]
+        /// What was counted for the trait in the photos read so far, whatever the value says, an unknown too;
+        /// for a trait with options, the days that show any of them. Nil for a trait that is not read from what
+        /// photos show (`newPet`, `travelsAbroad`) and for an entry made by hand without it.
+        public let evidence: Evidence?
+        /// The same counts for each of the trait's options, by option id; empty for a trait without options.
+        public let optionEvidence: [String: Evidence]
 
         /// The trait's id.
         public var id: String { trait.id }
@@ -41,12 +49,40 @@ public struct PhotoProfile: Sendable, Hashable {
 
         /// An entry for a preview or a test; `value` is brought into a shape `trait` can hold. Without
         /// `isSettled`, an entry is settled when its coverage is 1.
-        public init(trait: ProfileTrait, value: ProfileValue, coverage: Double = 1, isSettled: Bool? = nil, examples: [String] = []) {
+        public init(
+            trait: ProfileTrait, value: ProfileValue, coverage: Double = 1, isSettled: Bool? = nil, examples: [String] = [],
+            evidence: Evidence? = nil, optionEvidence: [String: Evidence] = [:],
+        ) {
             self.trait = trait
             self.value = value.fitted(to: trait)
             self.coverage = coverage.isFinite ? min(max(coverage, 0), 1) : 0
             self.isSettled = isSettled ?? (self.coverage >= 1)
             self.examples = examples
+            self.evidence = evidence
+            self.optionEvidence = optionEvidence
+        }
+    }
+
+    /// What was counted behind a value: on how many days the person's photos show the thing, among how many days
+    /// with photos, and over what stretch of time. Counts, not a judgement: they only grow as more is indexed.
+    public struct Evidence: Sendable, Hashable {
+        /// Days whose photos show it, as the trait counts a day.
+        public let days: Int
+        /// Days with any photo read in the trait's window.
+        public let activeDays: Int
+        /// Different calendar months those days fall in.
+        public let months: Int
+        /// The first and the last of those days, at the start of the day; nil when there is none.
+        public let first: Date?
+        public let last: Date?
+
+        /// Counts for a preview or a test.
+        public init(days: Int, activeDays: Int, months: Int, first: Date? = nil, last: Date? = nil) {
+            self.days = days
+            self.activeDays = activeDays
+            self.months = months
+            self.first = first
+            self.last = last
         }
     }
 

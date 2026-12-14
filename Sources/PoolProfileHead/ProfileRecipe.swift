@@ -1,4 +1,4 @@
-internal import Foundation
+public import Foundation
 public import PoolProfile
 
 /// How each trait of the catalog is read from the evidence: which signals it reads, over how long, and
@@ -53,15 +53,41 @@ extension ProfileEvidence {
     /// back can only add to what shows. Once the index has nothing left to embed and too many of those photos
     /// could not be embedded, it is `tooFewPhotos` instead, for good. So is every value `stillIndexing` while
     /// what is indexed is not one recent stretch: photos a pass was told to start with are picked by what they show.
-    public func entries(for traits: [ProfileTrait], coverage: IndexCoverage) -> [PhotoProfile.Entry] {
+    ///
+    /// `today` is the start of the day the evidence counts its days back from, in `calendar`: an entry's evidence
+    /// gives its first and last day and its months by them.
+    public func entries(for traits: [ProfileTrait], coverage: IndexCoverage, today: Date, calendar: Calendar) -> [PhotoProfile.Entry] {
         traits.map { trait in
             let window = ProfileRecipe.window(of: trait)
             var (value, examples) = value(of: trait)
             if !coverage.covers(ProfileRecipe.settling(of: trait)), !coverage.isOneStretch || Self.restsOnAbsence(value, of: trait) {
                 (value, examples) = (.unknown(coverage.isComplete ? .tooFewPhotos : .stillIndexing), [])
             }
-            return PhotoProfile.Entry(trait: trait, value: value, coverage: coverage.share(within: window), isSettled: coverage.isSettled(window), examples: examples)
+            let counted = evidence(of: trait, today: today, calendar: calendar)
+            return PhotoProfile.Entry(
+                trait: trait, value: value, coverage: coverage.share(within: window), isSettled: coverage.isSettled(window), examples: examples,
+                evidence: counted.whole, optionEvidence: counted.options,
+            )
         }
+    }
+
+    /// The days that show a trait's signals, counted: the trait's as a whole and each option's.
+    private func evidence(of trait: ProfileTrait, today: Date, calendar: Calendar) -> (whole: PhotoProfile.Evidence?, options: [String: PhotoProfile.Evidence]) {
+        guard trait != .newPet, trait != .travelsAbroad else { return (nil, [:]) }
+        let window = ProfileRecipe.recent
+        let active = activeDays(within: window).count
+        func counted(_ days: Set<Int>) -> PhotoProfile.Evidence {
+            let dates = days.compactMap { calendar.date(byAdding: .day, value: -$0, to: today) }
+            let months = Set(dates.map { calendar.dateComponents([.year, .month], from: $0) })
+            return PhotoProfile.Evidence(days: days.count, activeDays: active, months: months.count, first: dates.min(), last: dates.max())
+        }
+        func days(_ name: String) -> Set<Int> {
+            head.index(of: name).map { Set(showing($0, within: window).map(\.daysAgo)) } ?? []
+        }
+        let options = trait.kind.options
+        if options.isEmpty || trait.id == "lifestyle.nature" { return (counted(days(trait.id)), [:]) }
+        let byOption = Dictionary(uniqueKeysWithValues: options.map { ($0.id, days("\(trait.id).\($0.id)")) })
+        return (counted(byOption.values.reduce(into: Set<Int>()) { $0.formUnion($1) }), byOption.mapValues(counted))
     }
 
     private static func restsOnAbsence(_ value: ProfileValue, of trait: ProfileTrait) -> Bool {

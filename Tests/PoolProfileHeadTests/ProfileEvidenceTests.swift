@@ -157,6 +157,27 @@ struct ProfileEvidenceTests {
         #expect(failed.isSettled(0..<104) && failed.isSettled(0..<52) && !half.isSettled(0..<104) && half.isSettled(0..<52))
     }
 
+    @Test func everyEntryCarriesWhatWasCounted() throws {
+        var library = ProfileEvidence.library(days: 100, every: 1)
+        for day in [0, 1, 40, 99] { library.add(["pets.dog"], daysAgo: day) }
+        library.add(["travel.style.mountains"], daysAgo: 5)
+        library.add(["travel.style.beach"], daysAgo: 5)
+        library.add(["travel.style.beach"], daysAgo: 70)
+        let entries = library.entries(for: [.dog, .cat, .travelStyle, .newPet], coverage: .partial(100))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        func day(_ month: Int, _ day: Int) -> Date { calendar.date(from: DateComponents(year: 2026, month: month, day: day))! }
+
+        // 1 July, 30 June, 22 May and 24 March: four days in four months.
+        #expect(entries[0].evidence == PhotoProfile.Evidence(days: 4, activeDays: 100, months: 4, first: day(3, 24), last: day(7, 1)))
+        #expect(entries[1].value == .unknown(.stillIndexing))
+        #expect(entries[1].evidence == PhotoProfile.Evidence(days: 0, activeDays: 100, months: 0))
+        #expect(entries[2].evidence?.days == 2)
+        #expect(entries[2].optionEvidence["beach"]?.days == 2 && entries[2].optionEvidence["mountains"]?.days == 1)
+        #expect(entries[2].optionEvidence.count == ProfileTrait.travelStyle.kind.options.count)
+        #expect(entries[3].evidence == nil && entries[0].optionEvidence.isEmpty)
+    }
+
     @Test func photosThatCouldNotBeEmbeddedAreNotReadAsShowingNothing() throws {
         var library = ProfileEvidence(head: Fixture.head)
         for day in 0..<200 { library.add(daysAgo: day) }

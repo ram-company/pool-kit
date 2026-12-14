@@ -52,7 +52,7 @@ extension PhotoIndex {
         guard let (evidence, coverage) = read else {
             return PhotoProfile(entries: traits.map { .init(trait: $0, value: .unknown(.stillIndexing), coverage: 0) }, library: .init(photos: 0, days: 0))
         }
-        return PhotoProfile(entries: evidence.entries(for: traits, coverage: coverage), library: .init(photos: evidence.photos, days: evidence.dayCount))
+        return PhotoProfile(entries: evidence.entries(for: traits, coverage: coverage, today: calendar.startOfDay(for: now), calendar: calendar), library: .init(photos: evidence.photos, days: evidence.dayCount))
     }
 
     /// How much of the person's own recent photos the index holds, by week: the one place Profile reads how far
