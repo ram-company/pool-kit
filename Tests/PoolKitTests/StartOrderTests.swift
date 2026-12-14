@@ -74,8 +74,7 @@ private final class OrderedLibrary: AssetSource {
         let summary = try await photos.index(startingWith: days)
         #expect(summary.embedded == 6)
         #expect(library.loaded.withLock { $0 } == ["p3", "p2", "p6", "p5", "p4", "p1"])
-        // The pass ended well: nothing is left unfinished, and the next pass starts with the newest again.
-        #expect(photos.writer.startingWith == nil)
+        // The pass ended well: nothing is left unfinished, so no order is left for the next pass.
         #expect(photos.unfinished.isEmpty)
     }
 
@@ -96,10 +95,9 @@ private final class OrderedLibrary: AssetSource {
         #expect(try await photos.index().embedded == 6)
         #expect(library.loaded.withLock { $0 } == ["p3", "p2", "p6", "p5", "p4", "p1"])
         #expect(photos.unfinished.isEmpty)
-        #expect(photos.writer.startingWith == nil)
     }
 
-    @Test func aCallThatFailsLeavesItsOrderForThePlainCallAfterIt() async throws {
+    @Test func aCallThatFailsLeavesItsOrderInUnfinishedAndThePlainCallAfterItGoesOnWithIt() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let library = try library()
         let broken = photos(library) { () throws(ModelError) in throw .loadFailed("no model") }
@@ -115,12 +113,16 @@ private final class OrderedLibrary: AssetSource {
         defer { try? FileManager.default.removeItem(at: directory) }
         WorkIntents(directory: directory).begin(UnfinishedWork(kind: .index, startingWith: twoDays, started: Date()))
         let library = try library()
-        #expect(try await photos(library).index(startingWith: PhotoQuery()).embedded == 6)
+        let photos = photos(library)
+        #expect(try await photos.index(startingWith: PhotoQuery()).embedded == 6)
         #expect(library.loaded.withLock { $0 } == ["p6", "p5", "p4", "p3", "p2", "p1"])
+        #expect(photos.unfinished.isEmpty)
     }
 
-    @Test func aPassTurnedWhileItRunsWritesTheNewOrderIntoItsOwnEntry() async throws {
+    /// Also a pass that skips iCloud, as PoolKit's own do: it writes no entry, and goes on with the cut pass's, which it ends.
+    @Test(arguments: [false, true]) func aPassTurnedWhileItRunsWritesTheNewOrderIntoTheEntryItEnds(skipsICloud: Bool) async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
+        if skipsICloud { WorkIntents(directory: directory).begin(UnfinishedWork(kind: .index, started: Date())) }
         let records = (1...6).reversed().map { day in
             PhotoRecord(
                 id: "p\(day)", source: "photos", contentSignature: "16x12", creationDate: Date(timeIntervalSince1970: Double(day) * 86_400),
@@ -148,7 +150,13 @@ private final class OrderedLibrary: AssetSource {
         }
         let photos = photos(library)
         index.withLock { $0 = photos }
-        #expect(try await photos.index().embedded == 6)
+        if skipsICloud {
+            var local = photos.config.indexOptions
+            local.remoteWorkers = 0
+            #expect(try await photos.index(options: local, origin: .poolKit).embedded == 6)
+        } else {
+            #expect(try await photos.index().embedded == 6)
+        }
         await turn.withLock { $0 }?.value
         #expect(noted.withLock { $0 })
         #expect(photos.unfinished.isEmpty)
