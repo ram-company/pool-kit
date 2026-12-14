@@ -142,6 +142,38 @@ final class HeldDownloader: Downloader {
         #expect(again.requests.compactMap(\.url) == [pins[0].url] && Models.isInstalled(in: data, pins: pins))
     }
 
+    /// The image model can compile as soon as its own files are placed; every other load waits for the whole install.
+    @Test func theImageModelCountsAsPlacedBeforeTheInstallIsComplete() async throws {
+        defer { try? FileManager.default.removeItem(at: data) }
+        let backend = SigLIPBackend(in: data, usesGPU: false)
+        #expect(!Models.isImageModelPlaced(in: data))
+        #expect(await !backend.needsImageEncoderCompile())
+
+        // Each file at its pinned size and nothing written: a sparse file stands for the 92.5 MB of weights.
+        let files = Models.imageModel()
+        #expect(files.count == 5 && files.reduce(0) { $0 + $1.byteCount } == 92_663_634)
+        for pin in files {
+            let file = Models.directory(in: data).appending(path: pin.relativePath)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            #expect(FileManager.default.createFile(atPath: file.path, contents: nil))
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: UInt64(pin.byteCount))
+            try handle.close()
+        }
+        #expect(Models.isImageModelPlaced(in: data) && !Models.isInstalled(in: data))
+        #expect(await backend.needsImageEncoderCompile())
+        #expect(throws: ModelError.notInstalled("siglip2")) { try Models.activate(in: data) }
+        await #expect(throws: ModelError.notInstalled("siglip2")) { _ = try await backend.imageEncoder(.neuralEngine) }
+
+        // One file cut short is not the image model.
+        let weights = try #require(files.last)
+        let handle = try FileHandle(forWritingTo: Models.directory(in: data).appending(path: weights.relativePath))
+        try handle.truncate(atOffset: 16)
+        try handle.close()
+        #expect(!Models.isImageModelPlaced(in: data))
+        #expect(await !backend.needsImageEncoderCompile())
+    }
+
     @Test func eachModelDownloadFailureKeepsTheErrorItWasBefore() async throws {
         defer { try? FileManager.default.removeItem(at: data) }
         let offline = downloader()

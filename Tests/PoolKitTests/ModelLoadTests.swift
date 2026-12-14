@@ -12,6 +12,10 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
     private let state = Mutex<(compiled: Bool, compiles: Int, failure: ModelError?, seenDuringLoad: [ModelLoad])>((false, 0, nil, []))
     /// What the encoders see of the index while they load.
     let watch = Mutex<(@Sendable () -> ModelLoad)?>(nil)
+    /// Whether the image model's files are placed: until they are, there is nothing to compile.
+    let placed = Mutex(true)
+    /// Awaited inside a compile, once it has counted.
+    let whileCompiling = Mutex<(@Sendable () async -> Void)?>(nil)
 
     init(base: SlowBackend, failure: ModelError? = nil) {
         self.base = base
@@ -31,15 +35,16 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
 
     func embed(text: String) async throws(ModelError) -> [Float] { try await base.embed(text: text) }
 
-    func needsImageEncoderCompile() async -> Bool { state.withLock { !$0.compiled } }
+    func needsImageEncoderCompile() async -> Bool { placed.withLock { $0 } && state.withLock { !$0.compiled } }
 
     func compileImageEncoder() async throws(ModelError) {
         let failure = state.withLock { state in
             state.compiles += 1
-            if state.failure == nil { state.compiled = true }
             return state.failure
         }
+        await whileCompiling.withLock { $0 }?()
         if let failure { throw failure }
+        state.withLock { $0.compiled = true }
     }
 }
 
@@ -65,6 +70,57 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
         #expect(backend.compiles == 1 && photos.modelLoad == .loaded)
         try await photos.prepare()
         #expect(backend.compiles == 1)
+    }
+
+    /// The compile needs only the image model: it starts when those files are placed, while the rest still downloads.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func theCompileStartsOnceTheImageModelIsPlacedWhileTheRestDownloads() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let backend = CompilingBackend(base: SlowBackend(delay: .zero, batches: .init()))
+        backend.placed.withLock { $0 = false }
+        let (installed, install) = AsyncStream.makeStream(of: Void.self)
+        // The compile ends only after the install has: prepare() must wait for both.
+        backend.whileCompiling.withLock { $0 = { for await _ in installed { break } } }
+        let photos = try index(backend)
+        let startedBeside = Mutex<[Bool]>([])
+        var config = photos.config
+        config.installMissing = { _, _, progress in
+            progress(10, 100)
+            // Nothing to compile yet: only a part of the image model has arrived.
+            try? await Task.sleep(for: .milliseconds(20))
+            startedBeside.withLock { $0.append(backend.compiles == 1) }
+            backend.placed.withLock { $0 = true }
+            progress(30, 100)
+            // The rest is still on its way: the compile starts without waiting for it.
+            let deadline = ContinuousClock.now + .seconds(2)
+            while backend.compiles == 0, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
+            startedBeside.withLock { $0.append(backend.compiles == 1) }
+            progress(100, 100)
+            install.finish()
+        }
+        let installing = PhotoIndex(config: config)
+        try await installing.prepare()
+        #expect(startedBeside.withLock { $0 } == [false, true])
+        #expect(backend.compiles == 1 && installing.modelLoad == .loaded)
+    }
+
+    /// An install that fails beside a compile is the call's error at once: prepare() does not wait for the compile.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func anInstallThatFailsBesideACompileIsTheCallsError() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let backend = CompilingBackend(base: SlowBackend(delay: .zero, batches: .init()))
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+        // The compile runs until the test ends.
+        backend.whileCompiling.withLock { $0 = { for await _ in released { break } } }
+        var config = try index(backend).config
+        config.installMissing = { _, _, progress throws(PhotoIndexError) in
+            progress(30, 100)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while backend.compiles == 0, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
+            throw .model(.downloadFailed("offline"))
+        }
+        let photos = PhotoIndex(config: config)
+        let error = await #expect(throws: PhotoIndexError.self) { try await photos.prepare() }
+        #expect(error?.code == "model.download_failed" && backend.compiles == 1)
     }
 
     /// A Mac's GPU stand-in still serves a pass whose Neural Engine compile failed: prepare() says so and goes on.
