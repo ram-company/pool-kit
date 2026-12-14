@@ -92,7 +92,7 @@ private struct Start: View {
         ContentUnavailableView {
             Label("See what your photos say", systemImage: "photo.on.rectangle.angled")
         } description: {
-            Text("Read on this iPhone. Nothing is sent.")
+            Text("Read on this device. Nothing is sent.")
         } actions: {
             Button("Continue with Photos", action: action)
                 .buttonStyle(.borderedProminent)
