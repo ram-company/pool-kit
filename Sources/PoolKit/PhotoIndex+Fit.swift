@@ -22,6 +22,9 @@ extension PhotoIndex {
     /// is `unsure` and `PhotoFit.unknown` says why: `stillIndexing` until nine tenths of the two years is indexed,
     /// `tooFewPhotos` after. An item reads `unlikely` early and may rise as more is indexed; `likely` does not fall.
     ///
+    /// An item is whatever the app writes or draws, as a search text is: the catalog's fixed list of subjects limits
+    /// `profile(_:)`, not this call. What an app holds against a person's photos here is the app's to answer for.
+    ///
     /// The fits are for use on the device and cannot be encoded. Only to send any of them, show them to the person
     /// as a `FitReview` and send the `SharedFit` they approve.
     @concurrent public func fit(of items: [FitItem]) async throws(PhotoIndexError) -> PhotoFit {

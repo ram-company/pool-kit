@@ -4,6 +4,11 @@
 /// profile, bind a screen to `items`, and call `approved()` when the person taps the button that shares.
 /// `approved()` is the only thing that makes a `SharedProfile` from the person's photos, so calling it without
 /// having shown the values tells the receiver the person agreed to something they never saw.
+///
+/// What the types hold and what they do not: no profile can be encoded except through `approved()`, and what it
+/// encodes holds no photo. They cannot tell whether a screen was shown or a button tapped. Every trait starts as
+/// shared, and `approved()` writes `approvedByPerson` whenever it is called. Consent is the app's to obtain; this is
+/// the place to obtain it, not proof that it was.
 public struct ProfileReview: Sendable, Hashable {
     /// The version of the catalog the values come from.
     public let catalogVersion: String

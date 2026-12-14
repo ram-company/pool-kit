@@ -2,6 +2,9 @@
 /// to fill in the app's own form in advance. Nobody is asked anything to make it. Like a `PhotoProfile` it cannot
 /// be encoded; only when any of it is to leave the phone does it go through a `FitReview`, where the person
 /// approves a `SharedFit`.
+///
+/// As with a profile, the types keep fits from being encoded except through `FitReview.approved()`; they do not
+/// show that the person saw anything.
 public struct PhotoFit: Sendable, Hashable {
     /// One entry per item, best fit first; items of equal fit keep the order they were given in.
     public let entries: [Entry]
