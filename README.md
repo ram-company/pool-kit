@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="#install">
-    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.5.10" />
+    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.6.0" />
   </a>
   <a href="https://docs.pool.day/quickstart">
     <img src=".github/assets/chips/platforms.svg" alt="iOS 18, macOS 15 and visionOS 2" />
@@ -29,7 +29,7 @@ On an iPhone 17 Pro Max, a search over 50,000 photos takes 0.11 s.
 ## Install
 
 ```swift
-.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.5.10"))
+.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.6.0"))
 ```
 
 Add the `PoolKit` product to your target. You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. Releases are tagged 0.x versions. A patch release (0.5.x) never breaks the API, though it may add calls, and a breaking change always raises the minor version, so pin up to the next minor version, as above. The [changelog](https://docs.pool.day/versions) lists what each one changed.
@@ -125,8 +125,8 @@ On an iPhone 17 Pro Max with 50,409 photos, a first index embeds 77 photos a sec
 | `PoolCategories` | Auto albums: the errors of a labeler. A photo's category label, an album's summary, the gate a label passes to join its album, and the `CategoryLabeling` protocol that turns stored image vectors into labels are `@_spi(PoolCLI)`. |
 | `PoolCategoriesHead` | Labels photos that are not screenshots (People, Food, Nature, Document…) with one linear layer over SigLIP 2 vectors, from Pool's weights file, which it downloads once from Hugging Face through a downloader, pinned by revision and checksum, into a folder your app picks. `@_spi(PoolCLI)`. |
 | `PoolCategoriesTesting` | A labeler with set answers, for tests. `@_spi(PoolCLI)`. |
-| `PoolProfile` | What a person's photos say about them, read on the device at once with nobody asked anything: the fixed catalog of traits; a value as a probability, a choice, a selection, a level or an unknown with its reason, each with a short label and how much of its time window is indexed; facts from the photo files kept apart from what is inferred; and how well an app's own items fit the person, for ordering a catalog or filling in the app's own form in advance. Only for a profile that leaves the phone: the review the person sees and the shared profile they approve, the one value that can be encoded, which holds no photo. |
-| `PoolProfileHead` | Reads the catalog's traits from the vectors an index already holds, from however much is indexed so far: the small scorers the package ships for SigLIP 2, trained on public images, one per thing a photo may show, the days and weeks that show each, the rule that turns those into a value or an unknown, how much of a time window the index covers, and the tally that holds an app's items against a library's days. No pixels are read and nothing leaves the device. `@_spi(PoolCLI)`. |
+| `PoolProfile` | Experimental and not yet calibrated in 0.6.0. What a person's photos say about them, read on the device at once with nobody asked anything: the fixed catalog of traits; a value as a probability, a choice, a selection, a level or an unknown with its reason, each with a short label and how much of its time window is indexed; facts from the photo files kept apart from what is inferred; and how well an app's own items fit the person, for ordering a catalog or filling in the app's own form in advance. Only for a profile that leaves the phone: the review the person sees and the shared profile they approve, the one value that can be encoded, which holds no photo. |
+| `PoolProfileHead` | Experimental and not yet calibrated in 0.6.0. Reads the catalog's traits from the vectors an index already holds, from however much is indexed so far: the small scorers the package ships for SigLIP 2, trained on public images, one per thing a photo may show, the days and weeks that show each, the rule that turns those into a value or an unknown, how much of a time window the index covers, and the tally that holds an app's items against a library's days. No pixels are read and nothing leaves the device. `@_spi(PoolCLI)`. |
 | `PoolPlaces` | Places: installing the place names and outlines, and their errors. What a place is, how place names compare in any case, accent or script, which names are a country's, a place's real outline, and the lookups that give a photo its place are `@_spi(PoolCLI)`. |
 | `PoolPlacesGeoNames` | Place names and outlines offline, from one archive of GeoNames places and outlines that it downloads, checks and unpacks on the device. `@_spi(PoolCLI)`. |
 | `PoolPlacesTesting` | A place lookup over a few fixed places, for tests and previews. `@_spi(PoolCLI)`. |
