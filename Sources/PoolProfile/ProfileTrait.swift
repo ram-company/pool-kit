@@ -59,8 +59,9 @@ public struct ProfileTrait: Sendable, Hashable, Identifiable {
 
 /// Where a trait's value comes from. A screen and the shared JSON keep the two apart.
 @frozen public enum ProfileGroup: String, Sendable, Hashable, Codable, CaseIterable {
-    /// Read from what the photo files record: dates and the country a photo was taken in. No picture is looked at.
+    /// Read from what the photo files record, as it is: a count, a date. No trait of this catalog is one.
     case facts
-    /// Inferred from what the photos show, by scorers over the index's vectors.
+    /// Estimated: from what the photos show, by scorers over the index's vectors, or from the countries the files
+    /// record (`travelsAbroad`).
     case inferred
 }

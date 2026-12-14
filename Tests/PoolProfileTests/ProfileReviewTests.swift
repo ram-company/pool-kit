@@ -150,18 +150,17 @@ struct ProfileReviewTests {
         #expect(throws: DecodingError.self) { try decoded(#""pets.dog":{"probability":0.5}"#, approved: "false") }
     }
 
-    @Test func factsFromTheFilesAreKeptApartFromWhatWasInferred() throws {
+    @Test func anEstimateFromCountriesIsNotAFact() throws {
         let profile = PhotoProfile(entries: [
             .init(trait: .dog, value: .probability(0.9)), .init(trait: .travelsAbroad, value: .probability(0.95)),
         ])
-        #expect(profile.facts.map(\.trait) == [.travelsAbroad])
-        #expect(profile.inferred.map(\.trait) == [.dog])
-        #expect(ProfileCatalog.current.traits.filter { $0.group == .facts } == [.travelsAbroad])
+        #expect(profile.facts.isEmpty)
+        #expect(profile.inferred.map(\.trait) == [.dog, .travelsAbroad])
+        #expect(ProfileCatalog.current.traits.allSatisfy { $0.group == .inferred })
         let shared = ProfileReview(profile).approved()
-        #expect(Array(shared.facts.keys) == ["travel.abroad"])
-        #expect(Array(shared.inferred.keys) == ["pets.dog"])
-        #expect(shared.values.count == 2)
-        #expect(try json(shared).contains(#""facts":{"travel.abroad":{"likelihood":"veryLikely","probability":0.95}}"#))
+        #expect(shared.facts.isEmpty)
+        #expect(Set(shared.inferred.keys) == ["pets.dog", "travel.abroad"])
+        #expect(try json(shared).contains(#""facts":{}"#))
     }
 
     @Test func coverageTravelsWithAValueRoundedDownAndIsLeftOutWhenWhole() throws {
@@ -176,9 +175,9 @@ struct ProfileReviewTests {
         #expect(text.contains(#""pets.cat":{"likelihood":"veryUnlikely","probability":0.1}"#))
         #expect(try JSONDecoder().decode(SharedProfile.self, from: Data(text.utf8)) == shared)
         #expect(throws: DecodingError.self) { try decoded(#""pets.dog":{"probability":0.5,"coverage":1.5}"#) }
-        #expect(throws: DecodingError.self) { try decoded(#""travel.abroad":{"probability":0.5}"#) }
         let json = { (facts: String, inferred: String) in Data(#"{"catalog":"2026.1","approvedByPerson":true,"facts":{\#(facts)},"inferred":{\#(inferred)}}"#.utf8) }
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(SharedProfile.self, from: json(#""pets.dog":{"probability":0.5}"#, "")) }
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(SharedProfile.self, from: json(#""travel.abroad":{"probability":0.5}"#, "")) }
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(SharedProfile.self, from: json(#""x.y":{"level":"a"}"#, #""x.y":{"level":"a"}"#)) }
 
         var review = ProfileReview(PhotoProfile(entries: [.init(trait: .dog, value: .unknown(.stillIndexing), coverage: 0.1)]))

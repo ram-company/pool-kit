@@ -1,7 +1,7 @@
 /// What the person approved, in the one form meant to leave the app.
 ///
 /// It holds trait ids, option ids, probabilities and the catalog's version, in two groups: `facts`, read from the
-/// photo files, and `inferred`, read from what the photos show. It holds no photo, no photo id, no face, no place
+/// photo files, and `inferred`, estimated from them or from what the photos show; this catalog has no fact. It holds no photo, no photo id, no face, no place
 /// and no date. Inferred probabilities are rounded to 0.05, so the receiver gets a coarse value and not the
 /// scorer's exact number; an inferred yes/no or selection is never 0 or 1. Rounding does not make two apps' copies
 /// differ: a person who approves the same values for two apps gives both the same.
@@ -15,10 +15,9 @@
 /// {
 ///   "catalog": "2026.1",
 ///   "approvedByPerson": true,
-///   "facts": {
-///     "travel.abroad": { "probability": 0.95, "likelihood": "veryLikely" }
-///   },
+///   "facts": {},
 ///   "inferred": {
+///     "travel.abroad": { "probability": 0.95, "likelihood": "veryLikely" },
 ///     "pets.dog": { "probability": 0.9, "likelihood": "veryLikely" },
 ///     "travel.style": { "choice": { "mountains": 0.55, "beach": 0.25, "city": 0.15, "snow": 0, "countryside": 0, "none": 0.05 } },
 ///     "fitness.activities": { "anyOf": { "cycling": 0.8, "running": 0.6 } },

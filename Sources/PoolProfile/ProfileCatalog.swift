@@ -45,8 +45,9 @@ extension ProfileTrait {
         .init("curry", "Curry"), .init("pho", "Pho and noodle soups"), .init("dim_sum", "Dim sum and dumplings"),
         .init("pastries", "Pastries and cakes"),
     ]), "Food they eat out")
-    /// `travel.abroad`: the person's own photos come from more than one country in the last three years.
-    public static let travelsAbroad = ProfileTrait("travel.abroad", .yesNo, "Travels abroad", group: .facts, needsLocation: true)
+    /// `travel.abroad`: the person's own photos come from more than one country in the last three years. An
+    /// estimate from the weeks spent in each country, not a fact.
+    public static let travelsAbroad = ProfileTrait("travel.abroad", .yesNo, "Travels abroad", needsLocation: true)
     /// `travel.style`: the landscape that leads the person's photos of places, at home or away.
     public static let travelStyle = ProfileTrait("travel.style", .oneOf([
         .init("beach", "Beach"), .init("city", "City"), .init("mountains", "Mountains and lakes"), .init("snow", "Snow"),
