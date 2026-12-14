@@ -76,12 +76,15 @@ public struct Match: Sendable, Hashable, Codable {
 public struct PhotoLocation: Sendable, Hashable, Codable {
     /// The photo's id, as `PhotoRecord.id`.
     public var id: String
+    /// The `AssetSource.id` it came from, as `PhotoRecord.source`.
+    public var source: String
     public var coordinate: Coordinate
     /// When it was taken; nil when its source gives no date.
     public var date: Date?
 
-    public init(id: String, coordinate: Coordinate, date: Date?) {
+    public init(id: String, source: String, coordinate: Coordinate, date: Date?) {
         self.id = id
+        self.source = source
         self.coordinate = coordinate
         self.date = date
     }

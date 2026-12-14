@@ -57,7 +57,7 @@ private struct MissingModel: EmbeddingBackend {
         try await photos.index()
         let located = try await photos.locations()
         #expect(located.map(\.id) == ["p4", "p3", "p2"])
-        #expect(located.first == PhotoLocation(id: "p4", coordinate: Self.home, date: Date(timeIntervalSince1970: 4 * 86_400)))
+        #expect(located.first == PhotoLocation(id: "p4", source: "photos", coordinate: Self.home, date: Date(timeIntervalSince1970: 4 * 86_400)))
     }
 
     @Test func aRegionIsTestedExactlyAndDatesNarrowIt() async throws {
@@ -82,7 +82,34 @@ private struct MissingModel: EmbeddingBackend {
         #expect(try await broken.progress().embedded == 0)
         #expect(try await broken.locations().map(\.id) == ["p4", "p3", "p2"])
 
+        // An index whose model cannot even be made answers too: the call makes none.
+        let modelless = photos(library) { () throws(ModelError) in throw .loadFailed("no such model") }
+        #expect(try await modelless.locations().map(\.id) == ["p4", "p3", "p2"])
+
         library.share(.only(["p4", "p1"]))
         #expect(try await broken.locations().map(\.id) == ["p4"])
+    }
+
+    @Test func aPhotoOfAnotherSourceIsNotTakenForOneThePersonStoppedSharing() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = try library()
+        let photos = photos(library)
+        try await photos.index()
+        // The directory also holds a located photo of a source the app used before.
+        let other = PhotoRecord(
+            id: "/old/folder/a.jpg", source: "folder:/old/folder", contentSignature: "1", creationDate: Date(timeIntervalSince1970: 0),
+            modificationDate: nil, location: Self.away, kind: .photo, isScreenshot: false, isFavorite: false, pixelWidth: 16, pixelHeight: 12,
+            duration: .zero)
+        _ = try photos.config.openIndex(photos.config.model.signature, photos.config.people, .writing).sync([other], source: other.source)
+        library.share(.only(["p4"]))
+        #expect(try await photos.locations().map(\.id) == ["p4", "/old/folder/a.jpg"])
+    }
+
+    @Test func datesOutOfOrderAreRefusedAsForASearch() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var crossed = PhotoQuery()
+        (crossed.from, crossed.to) = (Date(timeIntervalSince1970: 2), Date(timeIntervalSince1970: 1))
+        let refused = await #expect(throws: PhotoIndexError.self) { try await photos(try library()).locations(in: crossed) }
+        #expect(refused?.code == PhotoIndexError.search(.invalidQuery(.fromNotBeforeTo)).code)
     }
 }

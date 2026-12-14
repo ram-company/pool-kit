@@ -888,12 +888,12 @@ extension String {
     }
 
     /// Where and when each located photo that passes `query`'s SQL filters was taken, newest first, undated last:
-    /// the id, the coordinate and the date alone, so a library of tens of thousands reads in milliseconds.
+    /// the id, the source, the coordinate and the date alone, so a library of tens of thousands reads in milliseconds.
     public func locations(_ query: PhotoQuery) throws(IndexError) -> [PhotoLocation] {
         var (clauses, arguments) = Self.filters(for: query, preferDateOrder: true)
         clauses.append("photo.latitude IS NOT NULL")
         let sql = """
-            SELECT photo.localIdentifier, photo.latitude, photo.longitude, photo.creationDate FROM photo
+            SELECT photo.localIdentifier, photo.source, photo.latitude, photo.longitude, photo.creationDate FROM photo
             WHERE \(clauses.joined(separator: " AND ")) ORDER BY photo.creationDate DESC, photo.rowid DESC
             """
         let statementArguments = arguments
@@ -902,8 +902,8 @@ extension String {
             let rows = try Row.fetchCursor(db, sql: sql, arguments: statementArguments)
             while let row = try rows.next() {
                 located.append(PhotoLocation(
-                    id: row[0], coordinate: Coordinate(latitude: row[1], longitude: row[2]),
-                    date: (row[3] as Double?).map(Date.init(timeIntervalSince1970:))))
+                    id: row[0], source: row[1], coordinate: Coordinate(latitude: row[2], longitude: row[3]),
+                    date: (row[4] as Double?).map(Date.init(timeIntervalSince1970:))))
             }
             return located
         }

@@ -557,11 +557,11 @@ public final class PhotoIndex: Sendable, Observable {
 
     /// `byWordsWhenRead`: rank by words too when the index holds read text, decided once the photos shared now are settled.
     private func results(for query: PhotoQuery, byWordsWhenRead: Bool) async throws(PhotoIndexError) -> SearchResults {
-        let backend = try model()
-        return try await amongShared { [config, writer] store async throws(PhotoIndexError) in
+        try await amongShared { [self] store async throws(PhotoIndexError) in
+            // Made once the index is open, so an index that cannot be read is the error, before a model that cannot be made.
             let search = Search<PhotoIndexError>(
-                index: StoreAdapter(store: store), people: IndexPeople(store: store, config: config), model: config.model, backend: backend,
-                isIndexing: { writer.isWriting })
+                index: StoreAdapter(store: store), people: IndexPeople(store: store, config: config), model: config.model, backend: try model(),
+                isIndexing: { [writer] in writer.isWriting })
             do throws(SearchError<PhotoIndexError>) {
                 return try await search.results(for: byWordsWhenRead ? search.rankedByWordsWhenRead(query) : query)
             } catch {
@@ -576,8 +576,10 @@ public final class PhotoIndex: Sendable, Observable {
     /// Where and when every located photo of the library was taken, newest first, in one call and with no limit: what
     /// a map or a timeline of everywhere the person has been needs. It reads the photos the index has listed, with or
     /// without a vector, so it answers during a first pass with what is listed so far, and never touches the model.
-    /// `query`'s filters narrow it as they narrow a search (dates, regions, kinds, favourites, albums); its texts,
-    /// order and paging are not used. As for a search, only photos the person shares now take part.
+    /// `query`'s filters narrow it as they narrow a search (dates, regions, kinds, favourites, albums, words, people),
+    /// and filters that cannot be read are refused as `.search(.invalidQuery(…))`. What ranks or pages a search is not
+    /// used: texts, `similarTo`, excluded texts, a minimum score, `distinct`, the order, the limit and the offset. As
+    /// for a search, only photos the person shares now take part.
     @concurrent public func locations(in query: PhotoQuery = PhotoQuery()) async throws(PhotoIndexError) -> [PhotoLocation] {
         try await amongShared { [config] store async throws(PhotoIndexError) in
             do throws(SearchError<PhotoIndexError>) {
@@ -586,8 +588,8 @@ public final class PhotoIndex: Sendable, Observable {
             } catch {
                 throw PhotoIndexError(error)
             }
-        } holdsOnly: { located, _, ids in
-            located.allSatisfy { ids.contains($0.id) }
+        } holdsOnly: { located, source, ids in
+            located.allSatisfy { $0.source != source || ids.contains($0.id) }
         }
     }
 

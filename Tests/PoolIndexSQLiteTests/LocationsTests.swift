@@ -28,7 +28,7 @@ import Testing
     @Test func everyLocatedPhotoComesNewestFirstWithNoVectorInTheIndex() throws {
         let located = try store.locations(PhotoQuery())
         #expect(located.map(\.id) == ["new", "mid", "old", "undated"])
-        #expect(located.first == PhotoLocation(id: "new", coordinate: Self.batumi, date: Date(timeIntervalSince1970: 300)))
+        #expect(located.first == PhotoLocation(id: "new", source: "a", coordinate: Self.batumi, date: Date(timeIntervalSince1970: 300)))
         #expect(located.last?.date == nil)
         #expect(try store.progress().embedded == 0)
     }

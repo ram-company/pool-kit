@@ -195,12 +195,17 @@ public struct PhotoQuery: Sendable, Hashable, Codable {
     public static let limits = 1...10_000
     public static let offsets = 0...100_000
 
+    /// Dates in order and no blank word: what every reader of the filters checks, whatever it does with texts and paging.
+    package func requireReadableFilters() throws(QueryError) {
+        if let from, let to, from >= to { throw .fromNotBeforeTo }
+        if words.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { throw .blankWord }
+    }
+
     public func validated() throws(QueryError) -> PhotoQuery {
         try requireNoConflicts()
         guard Self.limits.contains(limit) else { throw .limitOutOfRange(limit) }
         guard Self.offsets.contains(offset) else { throw .offsetOutOfRange(offset) }
-        if let from, let to, from >= to { throw .fromNotBeforeTo }
-        if words.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { throw .blankWord }
+        try requireReadableFilters()
         if hybrid, texts.isEmpty || sort != .relevance { throw .hybridWithoutRankedText }
         // An explicit newest or oldest order is a question on its own: the latest photos.
         let empty = !hasSemanticPart && sort == .relevance && !hasRegion && resolution.placeAreas.isEmpty && placeCandidates.isEmpty && from == nil && to == nil && kinds.isEmpty && !favoritesOnly
