@@ -818,13 +818,17 @@ import os
             }
         }
 
+        let library = LibraryCount(base)
         @Sendable func report() {
             let current = counters.withLock { $0 }
             var progress = base
             progress.embedded += current.embedded
             progress.failed += current.failed
-            // Beside a listing the library's count may still move: the index has it.
-            if early != nil, let now = try? store.progress() { progress = now }
+            // Beside a listing the library's count may still move; once it has ended, nothing here reads the index again.
+            if let early {
+                let listed = library.counts(at: early.isClosed ? nil : early.generation) { try? store.progress() }
+                (progress.total, progress.located) = (listed.total, listed.located)
+            }
             let seconds = (ContinuousClock.now - embedStart).seconds
             gate.embedding(.embedding(progress, photosPerSecond: seconds > 0 ? Double(current.embedded) / seconds : 0))
         }
@@ -1085,6 +1089,32 @@ import os
             sync: sync, embedded: 0, failed: 0, unavailable: 0, fromLocal: 0, fromRemote: 0, encoders: 0,
             duration: ContinuousClock.now - start, embeddingDuration: .zero, progress: progress, notAnswering: notAnswering, paused: reason,
         )
+    }
+}
+
+/// How many photos the library holds, and how many of them are located, for a pass's reports beside a listing: counted
+/// in the index only when the listing has handed over more since the last count, and once more when it has ended.
+/// Counting for every report cost a pass about a twentieth of its time on a 50,000-photo library.
+final class LibraryCount: Sendable {
+    private struct State {
+        /// The listing's arrival the counts were read at; nil once it has ended.
+        var arrival: Int? = -1
+        var total: Int
+        var located: Int
+    }
+
+    private let state: Mutex<State>
+
+    init(_ progress: IndexProgress) {
+        state = Mutex(State(total: progress.total, located: progress.located))
+    }
+
+    /// The counts at the listing's `arrival`, nil once it has ended; `read` is asked only when that has moved.
+    func counts(at arrival: Int?, _ read: () -> IndexProgress?) -> (total: Int, located: Int) {
+        state.withLock { state in
+            if state.arrival != arrival, let now = read() { state = State(arrival: arrival, total: now.total, located: now.located) }
+            return (state.total, state.located)
+        }
     }
 }
 
