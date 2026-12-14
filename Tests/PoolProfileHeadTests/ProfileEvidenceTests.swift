@@ -202,6 +202,28 @@ struct ProfileEvidenceTests {
         #expect(entries[3].evidence == nil && entries[0].optionEvidence.isEmpty)
     }
 
+    @Test func anEarlyValueIsWorkedOutAsIfTheRestOfTheYearShowedNothing() throws {
+        let head = try ProfileHead(json: Fixture.json(unit: "day"))
+        // A week beside a dog at the top of a library of a photo a day.
+        var visit = ProfileEvidence(head: head)
+        for day in 0..<40 { visit.add(daysAgo: day) }
+        for day in 0..<7 { visit.add(["pets.dog"], daysAgo: day) }
+        let dog = try #require(head.index(of: "pets.dog"))
+        #expect(visit.reading(dog, within: ProfileRecipe.recent).probability > 0.9)
+        #expect(visit.value(.dog, coverage: .partial(40)) == .unknown(.stillIndexing))
+        for day in 40..<364 { visit.add(daysAgo: day) }
+        #expect(try #require(probability(visit.value(.dog, coverage: .partial(364)))) < 0.35)
+
+        // A dog on every third day waits at forty days too, reads likely once a third of the year is read, and stays.
+        var owner = ProfileEvidence(head: head)
+        for day in 0..<40 { owner.add(day % 3 == 0 ? ["pets.dog"] : [], daysAgo: day) }
+        #expect(owner.value(.dog, coverage: .partial(40)) == .unknown(.stillIndexing))
+        for day in 40..<120 { owner.add(day % 3 == 0 ? ["pets.dog"] : [], daysAgo: day) }
+        #expect(try #require(probability(owner.value(.dog, coverage: .partial(120)))) > 0.9)
+        for day in 120..<364 { owner.add(day % 3 == 0 ? ["pets.dog"] : [], daysAgo: day) }
+        #expect(try #require(probability(owner.value(.dog, coverage: .partial(364)))) > 0.9)
+    }
+
     @Test func photosThatCouldNotBeEmbeddedAreNotReadAsShowingNothing() throws {
         var library = ProfileEvidence(head: Fixture.head)
         for day in 0..<200 { library.add(daysAgo: day) }
