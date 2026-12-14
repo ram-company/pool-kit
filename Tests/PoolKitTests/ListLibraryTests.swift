@@ -104,6 +104,7 @@ private struct LateModel: EmbeddingBackend {
         #expect(photos.unfinished.isEmpty)
         #expect(photos.status == .idle)
         #expect(try await photos.search(Self.located).matches.map(\.photo.id) == ["p6", "p4", "p2"])
+        #expect(try await photos.locations().map(\.id) == ["p6", "p4", "p2"])
         // Neither the listing nor a search by filters asked the model for anything.
         #expect(arrival.asked == 0)
         #expect(library.log.listings.withLock { $0 } == 1)

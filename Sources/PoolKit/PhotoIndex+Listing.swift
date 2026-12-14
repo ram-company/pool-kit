@@ -7,7 +7,7 @@ import CoreGraphics
 extension PhotoIndex {
     /// Lists the config's photo library into the index and stops there: no photo is loaded and no model is made,
     /// loaded or asked for, so it runs while the model still downloads. What it lists is what a search by filters
-    /// alone answers from: each photo's date, location, kind, whether it is a favourite or a screenshot, its albums
+    /// alone and `locations(in:)` answer from: each photo's date, location, kind, whether it is a favourite or a screenshot, its albums
     /// and events, and its place once the place files are installed. Call it beside `prepare()` on a first launch.
     ///
     /// The Photos library, never listed before, is saved run by run as it is read, newest first, so the first photos
