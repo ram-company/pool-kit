@@ -21,7 +21,8 @@ public struct ProfileCatalog: Sendable, Hashable {
     public static let current = ProfileCatalog(version: "2026.1", traits: [
         .dog, .cat, .newPet,
         .coffee, .homeCooking, .cuisines,
-        .travelsAbroad, .travelStyle,
+        // `.travelsAbroad` goes back here once the standard setup installs place names: without them it only reads `needsLocation`.
+        .travelStyle,
         .hiking, .activities,
         .liveMusic, .cultureOutings,
         .houseplants, .timeInNature,
