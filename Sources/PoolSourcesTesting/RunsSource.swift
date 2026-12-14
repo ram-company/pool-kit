@@ -1,5 +1,5 @@
 package import CoreGraphics
-import Foundation
+package import Foundation
 package import PoolSources
 package import Synchronization
 
@@ -9,8 +9,10 @@ package struct RunsSource: ChunkedListing {
     package final class Log: Sendable {
         /// The photos whose image was asked for, in order.
         package let loaded = Mutex<[String]>([])
-        /// What each listing was asked to read ahead.
+        /// What each listing in runs was asked to read ahead.
         package let starts = Mutex<[ListingStart?]>([])
+        /// How many times the source was listed whole, in runs or at once.
+        package let listings = Mutex(0)
         /// Images by photo id; a test may change them while a pass runs.
         package let images: Mutex<[String: CGImage]>
 
@@ -28,6 +30,8 @@ package struct RunsSource: ChunkedListing {
     package var between: @Sendable (_ handed: Int) async -> SourceError? = { _ in nil }
     /// Told after each run is handed over.
     package var after: @Sendable (_ handed: Int) -> Void = { _ in }
+    /// Whether it keeps a history of its changes, as the Photos library does under full access: nothing ever changes in it.
+    package var keepsHistory = false
 
     package init(id: String = "memory", records: [PhotoRecord], run: Int = 2, images: [String: CGImage]) {
         self.id = id
@@ -37,15 +41,29 @@ package struct RunsSource: ChunkedListing {
     }
 
     package func requireAccess() throws(SourceError) { }
-    package func assets() async throws(SourceError) -> [PhotoRecord] { records }
     package func listingCount() async -> Int { records.count }
-    package func assets(reusing stored: [String: StoredDetails], listed: @escaping @Sendable (Int) -> Void) async throws(SourceError) -> [PhotoRecord] { records }
+
+    package func assets() async throws(SourceError) -> [PhotoRecord] {
+        log.listings.withLock { $0 += 1 }
+        return records
+    }
+
+    package func assets(reusing stored: [String: StoredDetails], listed: @escaping @Sendable (Int) -> Void) async throws(SourceError) -> [PhotoRecord] {
+        try await assets()
+    }
+
+    package func changePosition() async -> Data? { keepsHistory ? Data() : nil }
+
+    package func changes(since position: Data) async throws(SourceError) -> SourceChanges? {
+        keepsHistory ? SourceChanges(changed: [], removed: [], total: records.count, position: position) : nil
+    }
 
     package func assets(
         reusing stored: [String: StoredDetails], listed: @escaping @Sendable (Int) -> Void, startingWith start: ListingStart?,
         chunk: @escaping @Sendable (ListingChunk) -> Void,
     ) async throws(SourceError) -> [PhotoRecord] {
         log.starts.withLock { $0.append(start) }
+        log.listings.withLock { $0 += 1 }
         if let start {
             let ahead = records.filter { record in
                 guard let date = record.creationDate else { return false }

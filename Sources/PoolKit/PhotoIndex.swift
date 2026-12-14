@@ -29,6 +29,8 @@ public final class PhotoIndex: Sendable, Observable {
     public let config: PoolConfig
     /// Joins the passes PoolKit starts for this index, apart from the app's own.
     private let ownPasses = PassOwner()
+    /// Joins the calls of `listLibrary()`, apart from every pass: a pass never takes a listing's summary for its own.
+    let listings = PassOwner()
     /// Searches read through this; it never writes. It opened after the directory's install `generation`.
     private let reader = Mutex<(generation: ModelInstallation.InstallStamp, store: OpenedIndex)?>(nil)
     private let backend = Mutex<ModelBackend?>(nil)
