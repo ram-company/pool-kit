@@ -19,6 +19,7 @@ PoolKit is the engine behind [Pool](https://pool.day): models, processing and se
 - <doc:Models>
 - <doc:PlacesGuide>
 - <doc:People>
+- <doc:Profile>
 - <doc:Privacy>
 - <doc:ThingsApi>
 
