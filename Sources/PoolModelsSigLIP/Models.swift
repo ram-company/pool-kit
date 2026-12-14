@@ -47,6 +47,28 @@ public enum Models: Sendable {
         ModelAssetSearchPaths.setInstalledDirectories([directory(in: data)])
     }
 
+    /// The image model's files among `pins`: all a Neural Engine compile of the image encoder reads.
+    package static func imageModel(among pins: [Pin] = published) -> [Pin] {
+        pins.filter { $0.relativePath.hasPrefix("siglip2_base_patch16_224_image_batch.mlmodelc/") }
+    }
+
+    /// Whether the image model's files are in place, each at its pinned size, while the rest of an install may still
+    /// be on its way: a file is placed whole, and only once its checksum matched.
+    package static func isImageModelPlaced(in data: URL, pins: [Pin] = published) -> Bool {
+        let folder = directory(in: data)
+        let files = imageModel(among: pins)
+        return !files.isEmpty && files.allSatisfy { pin in
+            (try? folder.appending(path: pin.relativePath).resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) == pin.byteCount
+        }
+    }
+
+    /// Points the engine at the folder for the image model's compile alone, before the install is complete: every
+    /// other load still goes through `activate(in:)`, which refuses until it is.
+    static func activateImageModel(in data: URL) throws(ModelError) {
+        guard isImageModelPlaced(in: data) else { throw .notInstalled(SearchModel.siglip2.id) }
+        ModelAssetSearchPaths.setInstalledDirectories([directory(in: data)])
+    }
+
     /// One file as this build accepts it. The checksum ships with the code, not from the server that holds
     /// the file, so a file changed there is refused; a versioned address keeps working after a newer version.
     package struct Pin: Sendable {

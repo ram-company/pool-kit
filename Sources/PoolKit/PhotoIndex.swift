@@ -146,14 +146,34 @@ public final class PhotoIndex: Sendable, Observable {
         // Also when a later file fails: what was installed before it stays out of backups.
         defer { Set([config.directory, config.modelDirectory]).forEach(StorageProtection.excludeFromBackup(ownedBy:)) }
         #endif
-        if let installMissing = config.installMissing {
-            try await installation.install(report: report, network: { [downloader = config.downloader] in downloader.waitingForNetwork() }) { [config] progress throws(PhotoIndexError) in
-                try await installMissing(config.model, config.downloader, progress)
+        // The compile starts once the image model's files are placed, beside the rest of the download, or when the install ends.
+        let (placed, place) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        let compile = Task { [self] () async -> PhotoIndexError? in
+            for await _ in placed {
+                if await (try? model())?.needsImageEncoderCompile() == true { break }
             }
-        } else {
-            try await installation.install(report: report, nil)
+            // An install that failed, or a call that was left, starts no compile.
+            if Task.isCancelled { return .model(.cancelled) }
+            do throws(PhotoIndexError) { try await compileModel() } catch { return error }
+            return nil
         }
-        try await compileModel()
+        do throws(PhotoIndexError) {
+            if let installMissing = config.installMissing {
+                try await installation.install(report: report, network: { [downloader = config.downloader] in downloader.waitingForNetwork() }) { [config] progress throws(PhotoIndexError) in
+                    try await installMissing(config.model, config.downloader) { done, total in
+                        progress(done, total)
+                        place.yield()
+                    }
+                }
+            } else {
+                try await installation.install(report: report, nil)
+            }
+        } catch {
+            compile.cancel()
+            throw error
+        }
+        place.finish()
+        if let error = await withTaskCancellationHandler(operation: { await compile.value }, onCancel: { compile.cancel() }) { throw error }
     }
 
     /// The model's first load after an install, which compiles it: done here, so the first pass or search does not wait for it.
