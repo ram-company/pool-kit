@@ -16,8 +16,9 @@ extension PhotoIndex {
     /// publishable key the License Check counts this as a use, as it does a search, and it sends the app's id and
     /// an install id, never anything read from a photo. Photos and Live Photos count, never screenshots,
     /// videos or screen recordings; a picture saved from another app counts like one the person took. Travel
-    /// abroad reads the last three years and every other trait the last two. A day shows something only with two
-    /// photos of it, and counts once however many it holds; outings are counted by the week, so one trip does not
+    /// abroad reads the last three years and every other trait the last two. A day shows something with two
+    /// photos of it taken at least two minutes apart, or, for the signals whose look-alikes are rare enough, with
+    /// one clear photo; it counts once however many it holds; outings are counted by the week, so one trip does not
     /// make a value. Faces, people, the text in photos and places finer than the country are never read.
     ///
     /// It does not wait for indexing: a pass indexes newest first, so the profile is read from the most recent
@@ -49,7 +50,7 @@ extension PhotoIndex {
         license.noteUse()
         let read = try await ownPhotos(now: now, calendar: calendar, { () throws(PhotoIndexError) in ProfileEvidence(head: head) }) { evidence, photo, daysAgo, vector in
             guard ProfileEvidence.reads(daysAgo: daysAgo) else { return false }
-            evidence.add(id: photo.id, daysAgo: daysAgo, country: photo.place?.split(separator: ", ").last.map(String.init), vector: vector)
+            evidence.add(id: photo.id, daysAgo: daysAgo, taken: photo.creationDate?.timeIntervalSinceReferenceDate ?? 0, country: photo.place?.split(separator: ", ").last.map(String.init), vector: vector)
             return true
         }
         guard let (evidence, coverage) = read else {

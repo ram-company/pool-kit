@@ -54,6 +54,29 @@ struct ProfileEvidenceTests {
         #expect(try #require(probability(library.value(.liveMusic))) > 0.95)
     }
 
+    @Test func aDayCountsOnOneClearPhotoOrOnTwoCapturesAndABurstIsOneCapture() throws {
+        func days(strong: Float? = 10, _ add: (inout ProfileEvidence) -> Void) throws -> Int {
+            let head = try ProfileHead(json: Fixture.json(photos: 2, unit: "day", strong: strong))
+            var library = ProfileEvidence(head: head)
+            for day in 0..<60 { library.add(daysAgo: day) }
+            add(&library)
+            return library.reading(try #require(head.index(of: "pets.dog")), within: ProfileRecipe.recent).units
+        }
+        func dogs(at times: [Double]) -> (inout ProfileEvidence) -> Void {
+            { library in for time in times { library.add(["pets.dog"], daysAgo: 3, id: "dog-\(time)", taken: time) } }
+        }
+        #expect(try days(dogs(at: [0])) == 0)
+        #expect(try days { $0.add(["pets.dog"], daysAgo: 3, strength: 2) } == 1)
+        #expect(try days(strong: nil) { $0.add(["pets.dog"], daysAgo: 3, strength: 2) } == 0)
+        #expect(try days(dogs(at: [0, 0.5, 1, 1.5, 2])) == 0)
+        #expect(try days(dogs(at: [0, 119])) == 0)
+        #expect(try days(dogs(at: [0, 120])) == 1)
+        #expect(try days(dogs(at: [300, 0, 1, 301])) == 1)
+        // A scene taken every minute and a half is one capture however long it lasts.
+        #expect(try days(dogs(at: [0, 90, 180, 270])) == 0)
+        #expect(throws: ProfileHeadError.self) { try ProfileHead(json: Fixture.json(strong: -1)) }
+    }
+
     @Test func aSignalCountsTheDaysOrTheWeeksThatShowIt() throws {
         func units(unit: String, photos: Int = 1, days: [Int]) throws -> Int {
             let head = try ProfileHead(json: Fixture.json(photos: photos, unit: unit))

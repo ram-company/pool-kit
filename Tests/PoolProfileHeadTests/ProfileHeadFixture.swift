@@ -7,7 +7,7 @@ import PoolProfile
 enum Fixture {
     static let signals = ProfileRecipe.signals(of: .current)
 
-    static func json(catalog: String = ProfileCatalog.current.version, signals: [String] = signals, dimension: Int? = nil, photos: Int = 1, unit: String = "week") -> Data {
+    static func json(catalog: String = ProfileCatalog.current.version, signals: [String] = signals, dimension: Int? = nil, photos: Int = 1, unit: String = "week", strong: Float? = nil) -> Data {
         let dimension = dimension ?? signals.count
         var rows = [Float16]()
         for index in signals.indices {
@@ -15,7 +15,11 @@ enum Fixture {
         }
         return try! JSONSerialization.data(withJSONObject: [
             "revision": 1, "catalog": catalog, "model": "siglip2", "dimension": dimension,
-            "signals": signals.map { ["name": $0, "bar": 0, "photos": photos, "unit": unit, "prior": 0.3, "holder": ["a": 6, "b": 12], "other": ["a": 1, "b": 99]] },
+            "signals": signals.map { name -> [String: Any] in
+                var signal: [String: Any] = ["name": name, "bar": 0, "photos": photos, "unit": unit, "prior": 0.3, "holder": ["a": 6, "b": 12], "other": ["a": 1, "b": 99]]
+                if let strong { signal["strong"] = strong }
+                return signal
+            },
             "weights": rows.withUnsafeBufferPointer { Data(buffer: $0) }.base64EncodedString(),
         ])
     }
@@ -24,11 +28,12 @@ enum Fixture {
 }
 
 extension ProfileEvidence {
-    /// Adds one photo a day that shows `signals` (none: a photo of nothing the head knows).
-    mutating func add(_ signals: [String] = [], daysAgo: Int, country: String? = nil, id: String? = nil, strength: Float16 = 1) {
+    /// Adds one photo a day that shows `signals` (none: a photo of nothing the head knows), with a score of
+    /// `strength` times 10 less 5. Without `taken`, each photo is taken ten minutes after the one added before.
+    mutating func add(_ signals: [String] = [], daysAgo: Int, country: String? = nil, id: String? = nil, strength: Float16 = 1, taken: Double? = nil) {
         var vector = [Float16](repeating: 0, count: Fixture.signals.count)
         for signal in signals { vector[Fixture.signals.firstIndex(of: signal)!] = strength }
-        vector.withUnsafeBufferPointer { add(id: id ?? "photo-\(daysAgo)-\(signals.joined())", daysAgo: daysAgo, country: country, vector: $0) }
+        vector.withUnsafeBufferPointer { add(id: id ?? "photo-\(daysAgo)-\(signals.joined())", daysAgo: daysAgo, taken: taken ?? Double(photos) * 600, country: country, vector: $0) }
     }
 
     /// A library with a photo of nothing on each of `days` days, one every `step` days from today.
