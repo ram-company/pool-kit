@@ -165,17 +165,23 @@ import os
             return summary
         }
 
-        /// Saves the vectors and failures of the rows whose pixels are still the ones they were made from, and says how many of each.
+        /// Saves the vectors and failures of the rows whose pixels are still the ones they were made from, and gives
+        /// `counted` how many of each before another write or `betweenSaves` gets in.
         func save(
             _ vectors: [(rowID: Int64, vector: [Float], signature: String)], failures: [(rowID: Int64, reason: String, signature: String)],
-            in store: any IndexStore<IndexError>,
-        ) throws(IndexError) -> (vectors: Int, failures: Int) {
+            in store: any IndexStore<IndexError>, counted: (_ vectors: Int, _ failures: Int) -> Void,
+        ) throws(IndexError) {
             try settling.withLock { settling throws(IndexError) in
                 let vectors = vectors.filter { vector in settling.repixeled[vector.rowID].map { $0 == vector.signature } ?? true }
                 let failures = failures.filter { failure in settling.repixeled[failure.rowID].map { $0 == failure.signature } ?? true }
                 try store.saveEmbeddings(vectors.map { ($0.rowID, $0.vector) }, failures: failures.map { ($0.rowID, $0.reason) })
-                return (vectors.count, failures.count)
+                counted(vectors.count, failures.count)
             }
+        }
+
+        /// Runs `read` while no write of the lanes is between its save and its count.
+        func betweenSaves<T: Sendable>(_ read: () -> T) -> T {
+            settling.withLock { _ in read() }
         }
 
         /// Runs `write` for a row unless the listing has found its pixels changed since `signature`, and says whether it ran.
@@ -806,10 +812,17 @@ import os
             case .stills:
                 // Pixels the listing has since found changed may load: the photo is handed over again.
                 if let early {
-                    guard try early.unlessRepixeled(item.rowID, signature: item.record.contentSignature, { () throws(IndexError) in try store.markUnavailable(item.rowID) }) else { return }
-                } else {
-                    try store.markUnavailable(item.rowID)
+                    // Counted with the write, as a batch is.
+                    _ = try early.unlessRepixeled(item.rowID, signature: item.record.contentSignature) { () throws(IndexError) in
+                        try store.markUnavailable(item.rowID)
+                        counters.withLock {
+                            $0.unavailable += 1
+                            $0.unloadable += 1
+                        }
+                    }
+                    return
                 }
+                try store.markUnavailable(item.rowID)
             case .videoFrames: try store.markFramesUnreadable(item.rowID)
             }
             counters.withLock {
@@ -818,16 +831,25 @@ import os
             }
         }
 
-        let library = LibraryCount(base)
+        let afterListing = ProgressAfterListing()
         @Sendable func report() {
             let current = counters.withLock { $0 }
             var progress = base
             progress.embedded += current.embedded
             progress.failed += current.failed
-            // Beside a listing the library's count may still move; once it has ended, nothing here reads the index again.
             if let early {
-                let listed = library.counts(at: early.isClosed ? nil : early.generation) { try? store.progress() }
-                (progress.total, progress.located) = (listed.total, listed.located)
+                if !early.isClosed {
+                    // While the listing runs it also updates and removes what the index held: only the index has the counts.
+                    if let now = try? store.progress() { progress = now }
+                } else if let now = afterListing.progress(embedded: current.embedded, failed: current.failed + current.unloadable, {
+                    early.betweenSaves { () -> ProgressAfterListing.Counted? in
+                        guard let now = try? store.progress() else { return nil }
+                        let counted = counters.withLock { $0 }
+                        return ProgressAfterListing.Counted(progress: now, embedded: counted.embedded, failed: counted.failed + counted.unloadable)
+                    }
+                }) {
+                    progress = now
+                }
             }
             let seconds = (ContinuousClock.now - embedStart).seconds
             gate.embedding(.embedding(progress, photosPerSecond: seconds > 0 ? Double(current.embedded) / seconds : 0))
@@ -1044,19 +1066,26 @@ import os
                             }
                             // An encoder that finishes after the pass was stopped writes nothing.
                             try Task.checkCancellation()
-                            var kept = (vectors: saved.count, failures: failures.count)
                             switch job {
                             case .stills:
                                 if let early {
-                                    kept = try early.save(saved, failures: failures, in: store)
+                                    // Counted under the lock of the save, so a count of the index never falls between the two.
+                                    try early.save(saved, failures: failures, in: store) { vectors, failed in
+                                        counters.withLock {
+                                            $0.embedded += vectors
+                                            $0.failed += failed
+                                        }
+                                    }
                                 } else {
                                     try store.saveEmbeddings(saved.map { ($0.rowID, $0.vector) }, failures: failures.map { ($0.rowID, $0.reason) })
+                                    counters.withLock {
+                                        $0.embedded += saved.count
+                                        $0.failed += failures.count
+                                    }
                                 }
-                            case .videoFrames: try store.saveFrames(frames)
-                            }
-                            counters.withLock {
-                                $0.embedded += kept.vectors + frames.count
-                                $0.failed += kept.failures
+                            case .videoFrames:
+                                try store.saveFrames(frames)
+                                counters.withLock { $0.embedded += frames.count }
                             }
                             options.heard?()
                             if ContinuousClock.now - lastReport > .milliseconds(250) {
@@ -1092,28 +1121,28 @@ import os
     }
 }
 
-/// How many photos the library holds, and how many of them are located, for a pass's reports beside a listing: counted
-/// in the index only when the listing has handed over more since the last count, and once more when it has ended.
-/// Counting for every report cost a pass about a twentieth of its time on a 50,000-photo library.
-final class LibraryCount: Sendable {
-    private struct State {
-        /// The listing's arrival the counts were read at; nil once it has ended.
-        var arrival: Int? = -1
-        var total: Int
-        var located: Int
+/// A pass's progress once the listing beside it has ended: counted in the index once, then that count with what the
+/// pass has embedded since. Counting for every report cost a pass about a twentieth of its time on a 50,000-photo library.
+final class ProgressAfterListing: Sendable {
+    /// The index's progress, with what the pass had embedded and failed at that moment.
+    struct Counted: Sendable {
+        var progress: IndexProgress
+        var embedded: Int
+        var failed: Int
     }
 
-    private let state: Mutex<State>
+    private let counted = Mutex<Counted?>(nil)
 
-    init(_ progress: IndexProgress) {
-        state = Mutex(State(total: progress.total, located: progress.located))
-    }
-
-    /// The counts at the listing's `arrival`, nil once it has ended; `read` is asked only when that has moved.
-    func counts(at arrival: Int?, _ read: () -> IndexProgress?) -> (total: Int, located: Int) {
-        state.withLock { state in
-            if state.arrival != arrival, let now = read() { state = State(arrival: arrival, total: now.total, located: now.located) }
-            return (state.total, state.located)
+    /// The progress of a pass that has embedded `embedded` photos and failed `failed` so far; nil until `read`, asked
+    /// at each call until it answers once, has given the index's count.
+    func progress(embedded: Int, failed: Int, _ read: () -> Counted?) -> IndexProgress? {
+        counted.withLock { state in
+            if state == nil { state = read() }
+            guard let first = state else { return nil }
+            var progress = first.progress
+            progress.embedded += max(0, embedded - first.embedded)
+            progress.failed += max(0, failed - first.failed)
+            return progress
         }
     }
 }
