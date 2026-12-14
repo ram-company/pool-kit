@@ -56,15 +56,23 @@ struct ProfileScreen: View {
         }
     }
 
-    /// Reads the profile, and again every two seconds while the index does not cover every trait's window.
+    /// Reads the profile, and again while the index is still working: after 2, 4 and 8 seconds, then every 15, since
+    /// each read goes over every vector. It stops once every window is read, or once nothing runs (ready or paused):
+    /// photos that could not be embedded keep coverage under 1 for good.
     private func read() async {
+        var wait = Duration.seconds(2)
         while !Task.isCancelled {
             do {
                 let profile = try await photos.profile()
                 guard isReading else { return }
                 phase = .result(profile)
                 if profile.entries.allSatisfy({ $0.coverage >= 1 }) { return }
-                try await Task.sleep(for: .seconds(2))
+                switch photos.status {
+                case .ready, .paused: return
+                default: break
+                }
+                try await Task.sleep(for: wait)
+                wait = min(wait * 2, .seconds(15))
             } catch is CancellationError {
                 return
             } catch {
