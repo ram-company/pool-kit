@@ -24,10 +24,10 @@ for entry in profile.entries {
 
 ## While the library is still indexing
 
-A profile does not wait for indexing. A pass indexes newest first, so the profile is read from the most recent stretch the index holds, and each entry's `coverage` says how much of its own time window that is. Read it again as indexing goes on, until the entry `isSettled`.
+A profile does not wait for indexing. By default a pass indexes newest first (`index(startingWith:)` can put other photos first), so the profile is read from the most recent stretch the index holds, and each entry's `coverage` says how much of its own time window that is. Read it again as indexing goes on, until the entry `isSettled`.
 
 - A value that says something shows comes early, but it can still fall as older photos are read: it is the share of days that show the thing.
-- A value that rests on something not showing stays `unknown(.stillIndexing)` until nine tenths of the most recent year is indexed. After that, the reasons are `tooFewPhotos`, `needsLocation` and `noEvidence`.
+- A value that rests on something not showing, such as a "no", needs nine tenths of the past 52 weeks to be read. A new pet (`pets.new`) needs nine tenths of all its 78 weeks, and travel abroad of its whole three years. Until then the value is `unknown(.stillIndexing)`, or `unknown(.tooFewPhotos)` once the pass is complete. Once enough is read, the reasons an answer stays unknown are `tooFewPhotos`, `needsLocation` and `noEvidence`.
 - While a pass is paused for heat or power, the values that wait stay `stillIndexing`, and `status` says why.
 
 ## Rank your own items
@@ -48,7 +48,7 @@ let preselected = fits.likely   // the ids that fit, best first
 
 ## Share only what the person approves
 
-A profile and fits stay on the device: they cannot be encoded, and they name photos. To send any of it, show it to the person first:
+A profile and fits stay on the device: neither can be encoded. A profile's `examples` are ids of the person's photos, while a fit's entries carry only your own item ids. To send any of it, show it to the person first:
 
 ```swift
 var review = ProfileReview(profile)
