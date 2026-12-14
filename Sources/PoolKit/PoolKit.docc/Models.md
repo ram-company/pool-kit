@@ -36,7 +36,7 @@ Until `prepare()` has run, a call that needs the model throws `model.not_install
 
 ## The first load
 
-The first time the search model loads after your app is installed or updated, Core ML compiles it for the device; later loads are quick. Once the files are there, `prepare()` does that load, so the person waits for it with the download rather than at the first pass or search. `photos.modelLoad` says where it stands:
+The first time the search model loads after your app is installed or updated, Core ML compiles it for the device; later loads are quick. `prepare()` does that load, so the person waits for it with the download rather than at the first pass or search. It does not wait for the whole download: the compile needs only the image model's files, so it starts as soon as those are placed and checked and runs beside the rest of the download. `modelLoad` can therefore read `.compiling` while `modelDownload` still reads `.downloading`, and `prepare()` returns when both have ended. If the download fails while the compile is under way, `prepare()` reports the download error without waiting for the compile to finish. `photos.modelLoad` says where it stands:
 
 | State | Meaning |
 |---|---|
