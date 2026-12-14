@@ -21,8 +21,8 @@ internal import PoolProfile
         var name: String
         /// A photo shows the signal when its score is at or over this.
         var bar: Float
-        /// How many photos of a day must show it for the day to count. Two in the shipped scorers: at their measured
-        /// one false photo in 500, single photos alone would mark 18 days in 688 of an ordinary library.
+        /// How many photos of a day must show it for the day to count. More than one keeps single photos that pass
+        /// the bar by chance from marking days: a library holds many photos a day.
         var photos: Int
         /// What is counted: the days that show it, or the weeks. Something kept at home is counted by days; an
         /// outing is counted by weeks, so a trip counts once or twice however many of its days show it.

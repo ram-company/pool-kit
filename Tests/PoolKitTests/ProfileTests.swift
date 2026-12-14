@@ -223,4 +223,9 @@ import Testing
         #expect(whole.entries.map(\.coverage) == [1, 1])
         #expect(whole.entries[1].value == .unknown(.noEvidence))
     }
+
+    @Test func theStandardSetupHasScorersForItsSearchModel() {
+        let config = PoolConfig.testing(directory: directory)
+        #expect(config.makeProfileHead()?.model == config.model.id)
+    }
 }

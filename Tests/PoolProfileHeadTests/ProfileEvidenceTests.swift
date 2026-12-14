@@ -54,17 +54,20 @@ struct ProfileEvidenceTests {
         #expect(try #require(probability(library.value(.liveMusic))) > 0.95)
     }
 
-    @Test func aSignalCountedByDaysTellsAWeekAwayFromSomethingAtHome() throws {
-        func dog(unit: String, days: [Int]) throws -> Double {
-            var library = ProfileEvidence(head: try ProfileHead(json: Fixture.json(unit: unit)))
+    @Test func aSignalCountsTheDaysOrTheWeeksThatShowIt() throws {
+        func units(unit: String, photos: Int = 1, days: [Int]) throws -> Int {
+            let head = try ProfileHead(json: Fixture.json(photos: photos, unit: unit))
+            var library = ProfileEvidence(head: head)
             for day in 0..<600 { library.add(daysAgo: day) }
-            for day in days { library.add(["pets.dog"], daysAgo: day) }
-            return try #require(probability(library.value(.dog)))
+            for day in days { library.add(["pets.dog"], daysAgo: day, id: "dog-\(day)-\(library.photos)") }
+            return library.reading(try #require(head.index(of: "pets.dog")), within: ProfileRecipe.recent).units
         }
-        let visit = Array(100..<110), atHome = Array(stride(from: 0, to: 600, by: 4))
-        #expect(try dog(unit: "day", days: visit) < 0.2)
-        #expect(try dog(unit: "day", days: atHome) > 0.95)
-        #expect(try dog(unit: "week", days: visit) < 0.2)
+        let visit = Array(100..<110)
+        #expect(try units(unit: "day", days: visit) == 10)
+        #expect(try units(unit: "week", days: visit) == 2)
+        #expect(try units(unit: "week", photos: 2, days: [100, 101]) == 0)
+        #expect(try units(unit: "week", photos: 2, days: [100, 100, 103]) == 1)
+        #expect(try units(unit: "day", photos: 2, days: [100, 100, 103, 103, 104]) == 2)
     }
 
     @Test func oneDishAloneIsNotAnsweredAndTheThreeClearestAre() {
