@@ -69,10 +69,21 @@ var config = PoolConfig.standard(directory: .applicationSupportDirectory.appendi
 config.publishableKey = Bundle.main.object(forInfoDictionaryKey: "PoolKitPublishableKey") as? String
 let photos = PhotoIndex(config: config)
 try await photos.prepare()  // the model files, once
-try await photos.index()  // cancel the task to stop; the next call goes on from there
+
+// Index in a task of its own; search does not wait for it.
+let indexing = Task { try await photos.index() }
+
+// When the person searches, also while the index fills:
 let results = try await photos.search(text: "dog on a beach")
 for match in results.matches { print(match.photo.id, match.score ?? 0) }
+if results.partial {
+    print("\(results.coverage.embedded) of \(results.coverage.total) photos indexed so far")
+}
+
+_ = try await indexing.value  // the whole library; cancel the task to stop, and the next call goes on from there
 ```
+
+Search does not wait for the pass. A first `index()` embeds the newest photos while it still lists the rest, so they are searchable within a second or two: after `prepare()`, on an iPhone 17 Pro Max with about 50,650 photos, after 0.8 to 1.6 seconds. The whole library takes longer. Until it is done, `search(text:)` answers from what is indexed so far: `results.partial` says the index is still filling and `coverage` how far it has got, so search again as it fills, or show its progress (below). A search in the first moments of a first index, before the pass has made the index, can throw `index.indexer_running` or come back empty with `partial` false: search again once `status` says `.embedding`. See [Search while it runs](doc:Indexing#Search-while-it-runs).
 
 Each match says why it matched in `match.reasons`: the words it holds, its place, the dates or its category. See [Why a photo matched](doc:Search#Why-a-photo-matched).
 
@@ -111,7 +122,7 @@ Each stage keeps its own unit, and `setup.running` lists the ones working now. W
 
 On iOS 27, macOS 27 and visionOS 27, hand `prepare(progress:)` and `index(progress:)` a `Subprogress` to report into your own `ProgressManager`. See [Indexing and progress](doc:Indexing).
 
-Indexing pauses when the device is hot, and in Low Power Mode PoolKit holds back only the passes it starts itself, such as background wakes and resumed work: a pass your app starts runs. `config.power` changes that (see [Power](doc:Indexing#Power)). Work that a kill, a crash or a dead battery cut short goes on by itself the next time the app is active, and a pass stopped while the app is open is tried again after a short wait (see [Stop and resume](doc:Indexing#Stop-and-resume)).
+Indexing pauses when the device is hot, and in Low Power Mode PoolKit holds back only the passes it starts itself, such as background wakes and resumed work: a pass your app starts runs. `config.power` changes that (see [Power](doc:Indexing#Power)). An index that stops before it is done starts again by itself: work that a kill, a crash or a dead battery cut short goes on the next time the app is active, and a pass stopped while the app is open, by your app or by the person from the system's progress, is tried again after a short wait. To keep a stopped pass stopped, set `config.resumesUnfinishedWork = false` (see [Stop and resume](doc:Indexing#Stop-and-resume)).
 
 ## 4. Let the download finish in the background
 

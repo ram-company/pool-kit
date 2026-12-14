@@ -99,7 +99,7 @@ The other cases (`readingCreators`, `describing`) belong to opt-in jobs that `Ph
 
 ## Search while it runs
 
-A search does not wait for the pass to finish. `search(_ text:limit:)` returns what is indexed so far, and a `PhotoQuery` does the same with `allowPartial = true`. `SearchResults.partial` says whether the answer is partial and `coverage` how far the index has got.
+A search does not wait for the pass to finish. `search(text:limit:)` returns what is indexed so far, and a `PhotoQuery` does the same with `allowPartial = true`. `SearchResults.partial` says whether the answer is partial and `coverage` how far the index has got.
 
 ## Start where the person is looking
 
@@ -154,7 +154,7 @@ if photos.unfinished.contains(where: { $0.kind == .index }) {
 - While the app is away nothing is tried on the clock: the next time the app becomes active, PoolKit tries at once.
 - A pass the power setting paused waits for the device, not for the clock. While the app stays active, PoolKit goes on as soon as the device has cooled, Low Power Mode is off (it holds back only PoolKit's own passes) or, on iOS and visionOS, the charger is plugged in; while the app is away, at its next activation.
 - With `keepsCurrent` on, a background wake goes on too. It indexes and reads text only from photos on the device, and never reads faces: a wake never fetches from iCloud, so the photos only there wait for the next time the app is active.
-- To decide yourself, set `config.resumesUnfinishedWork = false`: then nothing runs by itself, and the next call of that kind goes on from where it stopped.
+- To decide yourself, set `config.resumesUnfinishedWork = false`: then PoolKit goes on with nothing by itself (with `keepsCurrent` on, its wakes and the pass on each activation still run), and the next call of that kind goes on from where it stopped.
 - A pass that ends well takes its entry off the list; one the power setting paused keeps it.
 
 What survives:
