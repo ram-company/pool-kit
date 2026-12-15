@@ -16,12 +16,11 @@ extension PhotoIndex {
     /// without it a person is never searchable. Relative dates are read once, against `context`, so a query keeps
     /// them across pages. The text is read as typed, byte for byte.
     @concurrent public func interpret(_ text: String, in context: InterpretationContext = .current()) async throws(PhotoIndexError) -> Interpretation {
-        // Read before anything they stamp, so a change meanwhile leaves the stamp behind, never the names.
-        let (revision, generation) = (writer.revision, installation.generation)
-        let (interpreter, names) = try await readNames()
+        // The names' own stamp, taken after photos no longer shared have left the index.
+        let (interpreter, names, read) = try await readNames()
         guard config.faces != nil else { return interpreter.interpret(text, in: context).limited(to: names, searchesPeople: false) }
         // Edits to people move the record's revision and no pass, so it is part of the stamp.
-        let stamp = (revision, generation, try Self.record(config.people).revision)
+        let stamp = (read.0, read.1, try Self.record(config.people).revision)
         if let cached = peopleInterpreter.withLock({ $0 }), cached.read == stamp {
             return cached.interpreter.interpret(text, in: context).limited(to: names, searchesPeople: true)
         }
