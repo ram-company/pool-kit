@@ -11,7 +11,7 @@ import PoolFacesTesting
 @_spi(PoolCLI) import PoolPlaces
 @_spi(PoolCLI) import PoolPlacesTesting
 import PoolSearch
-@_spi(PoolCLI) import PoolSources
+@_spi(PoolCLI) @testable import PoolSources
 import PoolSourcesTesting
 import Synchronization
 import Testing
@@ -182,6 +182,48 @@ struct IndexerTests {
             work: { (item: String) -> Result<String, ModelError>? in .success(item) },
             save: { answers throws(IndexError) in saved += answers.map(\.rowID) })
         #expect(unreadable == 0 && saved.sorted() == [1, 2, 3])
+    }
+
+    /// A video whose every frame comes back without a usable vector is unreadable, not indexed with nothing to find it by;
+    /// one with a usable frame keeps that frame.
+    @Test func aVideoWithNoFrameAVectorCanBeMadeOfIsUnreadable() async throws {
+        struct Clips: AssetSource {
+            let id = "memory"
+            let frame: CGImage, usable: CGImage
+            func requireAccess() throws(SourceError) { }
+            func assets() async throws(SourceError) -> [PhotoRecord] {
+                ["broken", "half"].map { id in
+                    var clip = record(id, date: 1)
+                    (clip.kind, clip.duration) = (.video, .seconds(4))
+                    return clip
+                }
+            }
+            func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage { frame }
+            func videoFrames(for asset: PhotoRecord, side: CGFloat, lane: FetchLane) async -> [VideoFrame] {
+                guard lane == .local else { return [] }
+                return [VideoFrame(time: .seconds(1), image: frame), VideoFrame(time: .seconds(2), image: asset.id == "half" ? usable : frame)]
+            }
+        }
+        struct NaNs: EmbeddingBackend, ImageEncoding {
+            var imageSide: CGFloat { 64 }
+            var batchSize: Int { 1 }
+            func imageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> { self }
+            func embed(text: String) async throws(ModelError) -> [Float] { [0, 0, 0] }
+            func embed(_ images: [CGImage]) async throws(ModelError) -> [[Float]?] {
+                // Only a green picture has a usable vector.
+                images.map { image in ColorBackend.Encoder.color(image).map { $0[1] > 0.5 ? $0 : [.nan, 0, 0] } }
+            }
+        }
+        let clips = Clips(frame: try image(red: 1, green: 0, blue: 0), usable: try image(red: 0, green: 1, blue: 0))
+        let indexer = Indexer<ModelError>(store: store, embedding: NaNs(), text: FixedTextReader(text: ""), places: FixedPlaceNames(places: []))
+        _ = try await indexer.update(sources: [clips])
+        var frames = Indexer<ModelError>.Options()
+        frames.job = .videoFrames(PhotoQuery())
+        let summary = try await indexer.update(sources: [clips], options: frames)
+        #expect((summary.embedded, summary.failed) == (1, 1))
+        let broken = try #require(store.photo(id: "broken")), half = try #require(store.photo(id: "half"))
+        #expect(broken.framesUnreadable && broken.frames == nil)
+        #expect(!half.framesUnreadable && half.frames?.count == 1)
     }
 
     /// Work handed over by a caller already cancelled is cancelled too, and the caller gets nothing.
