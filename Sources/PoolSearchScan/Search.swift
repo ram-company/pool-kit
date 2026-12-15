@@ -27,6 +27,28 @@ import PoolSources
         self.isIndexing = isIndexing
     }
 
+    /// Where and when each located photo that `query`'s filters leave in was taken, newest first, with or without a
+    /// vector: its filters, words and people among them, are settled and its regions tested exactly, as for
+    /// `results(for:)`. What ranks or pages a search is not used: texts, `similarTo`, excluded texts, a minimum
+    /// score, `distinct`, the order, the limit and the offset.
+    /// Needs no model: the index and who its people are suffice.
+    public static func locations(
+        for query: PhotoQuery, in index: any SearchIndex<Failure>, people: any PeopleLookup<Failure>,
+    ) throws(SearchError<Failure>) -> [PhotoLocation] {
+        do throws(QueryError) {
+            try query.requireNoConflicts()
+            try query.requireReadableFilters()
+        } catch {
+            throw .invalidQuery(error)
+        }
+        do throws(Failure) {
+            let query = try people.resolving(index.settled(query))
+            return try index.locations(query).filter { query.containsExactly(id: $0.id, location: $0.coordinate) }
+        } catch {
+            throw .failed(error)
+        }
+    }
+
     public func results(for query: PhotoQuery) async throws(SearchError<Failure>) -> SearchResults {
         let valid: PhotoQuery
         do throws(QueryError) { valid = try query.validated() } catch { throw .invalidQuery(error) }

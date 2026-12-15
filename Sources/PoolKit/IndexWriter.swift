@@ -154,26 +154,27 @@ final class IndexWriter: Sendable, Observable {
         var revision = 0
     }
 
-    /// The photos the directory's passes embed first, with the ask that named them: the last one still waiting for its pass.
-    private let start = Mutex<(query: PhotoQuery?, ask: Int)>((nil, 0))
+    /// The photos the directory's passes embed first: what the last `index(startingWith:)` named, or what a pass that
+    /// was cut left on disk. Nil is the newest first.
+    private let start = Mutex<PhotoQuery?>(nil)
 
-    /// Where a pass of the directory starts now; nil for the newest photos. A running pass reads it before each page.
-    var startingWith: PhotoQuery? { start.withLock { $0.query } }
+    /// Where a pass of the directory starts now. A running pass reads it before each page.
+    var startingWith: PhotoQuery? { start.withLock { $0 } }
 
-    /// Makes `query` where the directory's passes start, the running one from its next page, and gives the ask's
-    /// number for `endStart(_:)`.
-    func start(with query: PhotoQuery) -> Int {
-        start.withLock { start in
-            start = (query, start.ask + 1)
-            return start.ask
-        }
+    /// Makes `query` where the directory's passes start, the running one from its next page.
+    func start(with query: PhotoQuery) {
+        start.withLock { $0 = query }
     }
 
-    /// The call that asked has its pass: passes start with the newest again, unless a later call asked meanwhile.
-    func endStart(_ ask: Int) {
-        start.withLock { start in
-            if start.ask == ask { start.query = nil }
-        }
+    /// Takes up the order a cut pass left on disk, unless a call in this process has named one.
+    func goOn(with stored: PhotoQuery) {
+        start.withLock { $0 = $0 ?? stored }
+    }
+
+    /// A pass that started with `order` has ended well: the next one starts with the newest, unless a call has
+    /// named other photos since that pass last asked.
+    func endStart(_ order: PhotoQuery?) {
+        start.withLock { if $0 == order { $0 = nil } }
     }
 
     /// How many times a running pass said something new or did work in this process; it only grows.

@@ -142,6 +142,34 @@ final class HeldDownloader: Downloader {
         #expect(again.requests.compactMap(\.url) == [pins[0].url] && Models.isInstalled(in: data, pins: pins))
     }
 
+    /// The image model can compile as soon as its own files are placed; every other load waits for the whole install.
+    @Test func theImageModelCountsAsPlacedBeforeTheInstallIsCompleteOnlyWhenItIsThisBuilds() async throws {
+        defer { try? FileManager.default.removeItem(at: data) }
+        let image = "siglip2_base_patch16_224_image_batch.mlmodelc/weights/weight.bin"
+        let pins = try [(image, "vision"), ("text/weights.bin", "text")].map { path, body in
+            Models.Pin(relativePath: path, url: Self.url(path), byteCount: Int64(body.utf8.count), sha256: try Self.hash(body))
+        }
+        #expect(Models.imageModel(among: pins).map(\.relativePath) == [image])
+        #expect(Models.imageModel().count == 5 && Models.imageModel().reduce(0) { $0 + $1.byteCount } == 92_663_634)
+        #expect(!Models.isImageModelPlaced(in: data, pins: pins))
+
+        // Another build's file of the same size is not this build's image model.
+        let file = Models.directory(in: data).appending(path: image)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Placed by a rename, as an install places a file: a file that takes another's place is checked again.
+        try Data("noisiv".utf8).write(to: file, options: .atomic)
+        #expect(!Models.isImageModelPlaced(in: data, pins: pins))
+        #expect(!Models.isImageModelPlaced(in: data, pins: pins))
+
+        try Data("vision".utf8).write(to: file, options: .atomic)
+        #expect(Models.isImageModelPlaced(in: data, pins: pins) && !Models.isInstalled(in: data, pins: pins))
+        // The published files are not there: nothing to compile, and every load refuses.
+        let backend = SigLIPBackend(in: data, usesGPU: false)
+        #expect(await !backend.needsImageEncoderCompile())
+        #expect(throws: ModelError.notInstalled("siglip2")) { try Models.activate(in: data) }
+        await #expect(throws: ModelError.notInstalled("siglip2")) { _ = try await backend.imageEncoder(.neuralEngine) }
+    }
+
     @Test func eachModelDownloadFailureKeepsTheErrorItWasBefore() async throws {
         defer { try? FileManager.default.removeItem(at: data) }
         let offline = downloader()

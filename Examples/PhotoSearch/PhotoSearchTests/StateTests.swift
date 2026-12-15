@@ -274,3 +274,17 @@ import Testing
         #expect(GridItems.matches([match("a")]).update(to: .matches([match("b")])) == .reload)
     }
 }
+
+@Suite struct RereadScheduleTests {
+    @Test func theShortStepsStartWithTheFirstReadThatHasPhotos() {
+        var schedule = RereadSchedule()
+        // A model that takes half a minute to load: every read is empty, and none of them uses up a step.
+        for _ in 0..<15 { #expect(schedule.next(photosRead: 0) == .seconds(2)) }
+        #expect([624, 900, 1_400, 1_820, 2_927, 4_159].map { schedule.next(photosRead: $0) } == [2, 4, 8, 15, 15, 15].map { Duration.seconds($0) })
+    }
+
+    @Test func aLibraryThatIsIndexedAlreadyBacksOffAtOnce() {
+        var schedule = RereadSchedule()
+        #expect((0..<5).map { _ in schedule.next(photosRead: 9_327) } == [2, 4, 8, 15, 15].map { Duration.seconds($0) })
+    }
+}

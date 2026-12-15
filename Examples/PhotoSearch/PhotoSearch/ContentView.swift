@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var query = ""
     @State private var person: PersonSummary?
     @State private var showsReceipts = false
+    @State private var showsProfile = false
 
     var body: some View {
         NavigationStack {
@@ -15,6 +16,7 @@ struct ContentView: View {
                 .background { IndexFollower(library: library, query: query, person: person) }
                 .task(id: library.access) { await library.watchLibrary() }
                 .toolbar {
+                    Button("Profile", systemImage: "person.text.rectangle") { showsProfile = true }
                     if !library.newReceipts.isEmpty {
                         Button { showsReceipts = true } label: {
                             Label("\(library.newReceipts.count)", systemImage: "doc.text")
@@ -23,6 +25,7 @@ struct ContentView: View {
                         .accessibilityLabel("\(library.newReceipts.count) new receipts")
                     }
                 }
+                .sheet(isPresented: $showsProfile) { ProfileScreen(photos: library.photos) }
                 .sheet(isPresented: $showsReceipts) {
                     Task { await library.markReceiptsRead() }
                 } content: {

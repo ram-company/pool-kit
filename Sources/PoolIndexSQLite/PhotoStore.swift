@@ -887,6 +887,28 @@ extension String {
         "[" + boxes.map { "[\($0.maxLatitude),\($0.minLatitude),\($0.maxLongitude),\($0.minLongitude)]" }.joined(separator: ",") + "]"
     }
 
+    /// Where and when each located photo that passes `query`'s SQL filters was taken, newest first, undated last:
+    /// the id, the source, the coordinate and the date alone, so a library of tens of thousands reads in milliseconds.
+    public func locations(_ query: PhotoQuery) throws(IndexError) -> [PhotoLocation] {
+        var (clauses, arguments) = Self.filters(for: query, preferDateOrder: true)
+        clauses.append("photo.latitude IS NOT NULL")
+        let sql = """
+            SELECT photo.localIdentifier, photo.source, photo.latitude, photo.longitude, photo.creationDate FROM photo
+            WHERE \(clauses.joined(separator: " AND ")) ORDER BY photo.creationDate DESC, photo.rowid DESC
+            """
+        let statementArguments = arguments
+        return try read { db in
+            var located = [PhotoLocation]()
+            let rows = try Row.fetchCursor(db, sql: sql, arguments: statementArguments)
+            while let row = try rows.next() {
+                located.append(PhotoLocation(
+                    id: row[0], source: row[1], coordinate: Coordinate(latitude: row[2], longitude: row[3]),
+                    date: (row[4] as Double?).map(Date.init(timeIntervalSince1970:))))
+            }
+            return located
+        }
+    }
+
     /// Streams the photos that pass the metadata and R*Tree filters, one row at a time, so memory
     /// stays flat however large the library is. `vector` is the stored half-float vector when
     /// asked for; it is only valid inside the call.

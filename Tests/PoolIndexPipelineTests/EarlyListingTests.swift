@@ -323,4 +323,25 @@ struct EarlyListingTests {
         #expect(try store.listingReach(source: "memory") == .whole)
         #expect(!heard.withLock { $0 }.contains { if case .embedding = $0 { true } else { false } })
     }
+
+    @Test func onceTheListingHasEndedTheIndexIsCountedOnceAndThePassAddsItsOwn() {
+        let reads = Mutex(0)
+        let after = ProgressAfterListing()
+        func progress(embedded: Int, failed: Int, index: IndexProgress?) -> IndexProgress? {
+            after.progress(embedded: embedded, failed: failed) {
+                reads.withLock { $0 += 1 }
+                return index.map { ProgressAfterListing.Counted(progress: $0, embedded: embedded, failed: failed) }
+            }
+        }
+        // A count that cannot be read gives nothing, and is asked again at the next report.
+        #expect(progress(embedded: 10, failed: 0, index: nil) == nil)
+        // The index held 40 vectors of 100 photos when the pass had embedded 12 of them: an earlier pass made the rest.
+        let counted = IndexProgress(total: 100, embedded: 40, failed: 2, located: 7)
+        #expect(progress(embedded: 12, failed: 1, index: counted) == counted)
+        // From then on the pass's own counts move it, whatever the index would say.
+        let later = IndexProgress(total: 999, embedded: 999, failed: 999, located: 999)
+        #expect(progress(embedded: 60, failed: 3, index: later) == IndexProgress(total: 100, embedded: 88, failed: 4, located: 7))
+        #expect(progress(embedded: 70, failed: 3, index: later) == IndexProgress(total: 100, embedded: 98, failed: 4, located: 7))
+        #expect(reads.withLock { $0 } == 2)
+    }
 }

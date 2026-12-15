@@ -1,6 +1,7 @@
 import Darwin
 public import Foundation
 public import PoolSearch
+import Synchronization
 
 /// Work a call started and has not finished, kept on disk so reopening the app or a background wake can go
 /// on with it after a kill, a crash or a dead battery.
@@ -19,13 +20,37 @@ public struct UnfinishedWork: Sendable, Hashable, Codable {
     public var scope: PhotoQuery?
     /// How many of `scope`'s newest photos the job reads, as the call asked, counted again when it goes on; nil for all of them.
     public var newest: Int?
+    /// For a pass, the photos it was asked to embed first (`index(startingWith:)`): the pass that goes on with it
+    /// starts with them too. Nil for the newest first, and for a job that is not a pass.
+    public var startingWith: PhotoQuery?
     public var started: Date
 
-    public init(kind: Kind, scope: PhotoQuery? = nil, newest: Int? = nil, started: Date) {
+    public init(kind: Kind, scope: PhotoQuery? = nil, newest: Int? = nil, startingWith: PhotoQuery? = nil, started: Date) {
         self.kind = kind
         self.scope = scope
         self.newest = newest
+        self.startingWith = startingWith
         self.started = started
+    }
+}
+
+/// The start order a pass last wrote into its entry, so it writes the entry again only when a call names other photos.
+final class NotedStart: Sendable {
+    private let order: Mutex<PhotoQuery?>
+
+    init(_ order: PhotoQuery?) {
+        self.order = Mutex(order)
+    }
+
+    var value: PhotoQuery? { order.withLock { $0 } }
+
+    /// Has `write` store `asked` when it differs from what is noted, and notes it only once stored: a write that fails
+    /// is tried again at the next page. Held across the write, so of two askers the later order is the one on disk.
+    func note(_ asked: PhotoQuery?, _ write: (PhotoQuery?) -> Bool) {
+        order.withLock { noted in
+            guard noted != asked, write(asked) else { return }
+            noted = asked
+        }
     }
 }
 
@@ -95,14 +120,16 @@ struct WorkIntents: Sendable {
         String(work.started.timeIntervalSinceReferenceDate.bitPattern, radix: 16)
     }
 
-    /// Notes `work` as started, replacing an entry of its kind. Its own file is written first and the older ones
-    /// removed after, so a cut between the two leaves both, and the newer stands for the kind.
-    func begin(_ work: UnfinishedWork) {
-        guard let data = try? JSONEncoder().encode(work), (try? DurableFile.write(data, to: file(for: work))) != nil else { return }
+    /// Notes `work` as started, replacing an entry of its kind, and says whether it was written. Its own file is written
+    /// first and the older ones removed after, so a cut between the two leaves both, and the newer stands for the kind.
+    @discardableResult
+    func begin(_ work: UnfinishedWork) -> Bool {
+        guard let data = try? JSONEncoder().encode(work), (try? DurableFile.write(data, to: file(for: work))) != nil else { return false }
         // By name, so a torn file of its kind goes too.
         let own = file(for: work).lastPathComponent, kind = "\(Self.prefix)\(work.kind.rawValue)-"
         for name in names() where name.hasPrefix(kind) && name != own { unlink(directory.appending(path: name).path) }
         for older in olderEntries() where older.kind == work.kind && !isRetired(older) { try? DurableFile.write(Data(), to: retiredMarker(for: older)) }
+        return true
     }
 
     /// Removes `work`, its job having ended well; an entry another job wrote since stays.
