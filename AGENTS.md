@@ -74,10 +74,12 @@ Sources/PoolSearch                  Interface: PhotoQuery and its filters, Query
                                     FilterCoverage, AreaCollection, AreaSearchOptions, AreaResult and AreaHit, IndexProgress, SimilarGroup;
                                     SearchIndex (what search reads from an index), PeopleLookup (who a `--person` name is),
                                     PersonRef, PersonPhotos, SearchError (search's own refusals, or the Failure it wraps);
+                                    RowScanning and RowScan (`package`: an index's vectors by photo row in one read, ids for the few asked);
                                     Interpretation (one search text, its Candidates with their ranges in the text, and the one
                                     projection `query(accepting:)`), InterpretationContext, QueryVocabulary, QueryInterpreting
 Sources/PoolSearchScan              Implementation: Search (the index's filters, exact region tests, a streamed top-k scan
-                                    of the vectors on Accelerate, hybrid fusion with words, `rankedByWordsWhenRead`, the one
+                                    of the vectors on Accelerate, by row with ids read for the best only when the index
+                                    is a RowScanning, the same to the last bit; hybrid fusion with words, `rankedByWordsWhenRead`, the one
                                     rule by which a plain text search turns that fusion on, excluded texts, near-duplicate
                                     folding, the reasons of a page's matches, the vector normalisation) and AreaSearch, generic over the Failure their index,
                                     people lookup and backend share; SimilarGrouping, photos handed over oldest first gathered into
@@ -163,7 +165,11 @@ Sources/PoolIndexSQLite             Implementation: PhotoStore, the index as one
                                     The store opens read-only for search (nothing made or migrated); `stopWriting()` ends a
                                     store's writing at once (SQLite's progress handler interrupts, the busy wait ends, later
                                     writes fail as cancelled). The lock is a file beside the index; PoolKit sets the file
-                                    protection class on iOS and visionOS
+                                    protection class on iOS and visionOS.
+                                    Reading connections map up to 256 MB of the index (`PRAGMA mmap_size`); writers do not.
+                                    `scanningRows` (`PhotoStore+Rows.swift`) hands a search vectors by row in one read: the
+                                    vectors' table read through, or the passing photos first and their vectors looked up
+                                    when at most 2,048 pass
 Sources/PoolIndexTesting            InMemoryIndexStore tracks pending photos and job results. It filters by source and also
                                     by date, favourite and kind for the photos to embed first. InMemoryPeopleIndex holds faces,
                                     vectors and groups for PeopleIndex. FixedTextReader supplies text for tests.
