@@ -62,9 +62,8 @@ final class CoreMLEmbeddingEngine {
     /// Bumped by a deliberate image model unload (sign-out, a model change, memory), so a load that was in flight
     /// then is dropped instead of stored over it.
     private var imagePreparationGeneration: UInt = 0
-    /// The background Neural Engine compile that replaces the stand-in, and the mode it compiles.
-    private var neuralEngineUpgradeTask: Task<Void, Never>?
-    private var neuralEngineUpgradeMode: IndexingComputeMode?
+    /// The background Neural Engine compile that replaces the stand-in.
+    private var neuralEngineUpgrade: (state: NeuralEngineUpgrade, task: Task<Void, Never>)?
     private let compileMarker = NeuralEngineCompileMarker()
 
     private var imageInputName = "colorImage"
@@ -238,7 +237,7 @@ final class CoreMLEmbeddingEngine {
 
     /// Waits for a background Neural Engine compile started by a GPU stand-in, if one is running.
     func waitForNeuralEngineUpgrade() async {
-        await neuralEngineUpgradeTask?.value
+        await neuralEngineUpgrade?.task.value
     }
 
     func prepareTextSearch(mode: IndexingComputeMode = .foreground) async throws {
@@ -484,16 +483,20 @@ final class CoreMLEmbeddingEngine {
     /// nothing in flight is dropped or repeated. When the stand-in is gone by then (a mode change, an unload), the
     /// compile is still remembered, so the next load of that mode is direct.
     private func startNeuralEngineUpgrade(mode: IndexingComputeMode, generation: UInt) {
-        if neuralEngineUpgradeTask != nil, neuralEngineUpgradeMode == mode {
+        let (upgrade, starts) = NeuralEngineUpgrade.serving(
+            standInOf: mode,
+            generation: generation,
+            running: neuralEngineUpgrade?.state,
+        )
+        guard starts else {
+            neuralEngineUpgrade?.state = upgrade
             return
         }
         let modelName = descriptor.imageBatchModelName
-        neuralEngineUpgradeMode = mode
-        neuralEngineUpgradeTask = Task(priority: .background) { @EmbeddingActor [weak self] in
+        let task = Task(priority: .background) { @EmbeddingActor [weak self] in
             defer {
-                if let self, self.neuralEngineUpgradeMode == mode {
-                    self.neuralEngineUpgradeTask = nil
-                    self.neuralEngineUpgradeMode = nil
+                if let self, self.neuralEngineUpgrade?.state.mode == mode {
+                    self.neuralEngineUpgrade = nil
                 }
             }
             let startedAt = ContinuousClock.now
@@ -524,7 +527,7 @@ final class CoreMLEmbeddingEngine {
             compileMarker.markCompiled(model: modelName, mode: mode, fasterCompile: compiledFaster)
             let swaps = ImageModelLoadPlan.canSwap(
                 upgradeMode: mode,
-                upgradeGeneration: generation,
+                upgradeGeneration: neuralEngineUpgrade?.state.standInGeneration ?? generation,
                 currentGeneration: imagePreparationGeneration,
                 currentMode: imageComputeMode,
                 currentIsStandIn: isImageModelStandIn,
@@ -541,6 +544,7 @@ final class CoreMLEmbeddingEngine {
                 "swapped": "\(swaps)",
             ])
         }
+        neuralEngineUpgrade = (upgrade, task)
     }
 
     /// Loads the text model on `mode`. A model loaded on other compute units is replaced, so a query made while the
