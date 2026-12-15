@@ -2,8 +2,11 @@ import CoreGraphics
 import Foundation
 import ImageIO
 @_spi(PoolCLI) import PoolCategoriesTesting
+import PoolFacesTesting
+@_spi(PoolCLI) import PoolFaceGrouping
 import PoolDownloadsTesting
 import PoolFolderSource
+import PoolSourcesTesting
 @_spi(PoolCLI) import PoolIndexTesting
 @_spi(PoolCLI) @testable import PoolKit
 @_spi(PoolCLI) import PoolPeopleTesting
@@ -164,6 +167,33 @@ private struct TwoCities: PlaceLookupLoading {
         let waiting = try await unplaced.interpret("red in Paris", in: context)
         #expect(waiting.certain.isEmpty)
         #expect(waiting.candidates.map(\.reason) == [.incompleteIndex])
+    }
+
+    /// With people searchable, a place only photos the person stopped sharing hold is not read out of a text either.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func withFacesSetAPlaceOnlyUnsharedPhotosHoldIsNotRead() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let red = try #require(Colours.image((1, 0, 0)))
+        let records = [("tokyo", TwoCities.tokyo), ("paris", TwoCities.paris)].map { id, place in
+            PhotoRecord(
+                id: id, source: "photos", contentSignature: "1", creationDate: day(2024, 6, 10), modificationDate: nil,
+                location: place.coordinate, kind: .photo, isScreenshot: false, isFavorite: false, pixelWidth: 16, pixelHeight: 12, duration: .zero)
+        }
+        let library = SharingSource(records: records, images: ["tokyo": red, "paris": red])
+        var config = PoolConfig.testing(directory: directory)
+        config.photoLibrary = library
+        config.people = InMemoryPeopleStore()
+        config.makeEmbedding = { _ in WordColorBackend() }
+        config.downloader = CannedDownloader()
+        config.places = TwoCities()
+        config.textReader = FixedTextReader(text: nil)
+        config.makeScreenshotLabeler = { _ in FixedCategoryLabeler() }
+        config.makePhotoLabeler = { FixedCategoryLabeler() }
+        config.faces = FaceSetup(source: "made-up", makeReader: { FixedFaceReader { _ in [] } }) { _ in PoolFaceGrouper(options: FaceGrouping.Options(link: 0.85, minimumNeighbours: 3, accept: 0.6, merge: 0.85)) }
+        let index = PhotoIndex(config: config)
+        try await index.index()
+        #expect(try await index.interpret("red in Paris", in: context).candidates.map(\.payload) == [.place("Paris")])
+        library.share(.only(["tokyo"]))
+        #expect(try await index.interpret("red in Paris", in: context).candidates.isEmpty)
     }
 
     @Test func placesThatShareANameStayOneNameThatFiltersByAllOfThem() {

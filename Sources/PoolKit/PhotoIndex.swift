@@ -767,19 +767,19 @@ public final class PhotoIndex: Sendable, Observable {
 
     /// The interpreter for what the index can name now, read again after a pass or a removal. As for a search, photos
     /// the person no longer shares leave first, so none lends its place a name.
-    func readNames() async throws(PhotoIndexError) -> (QueryInterpreter, QueryNames) {
+    func readNames() async throws(PhotoIndexError) -> (interpreter: QueryInterpreter, names: QueryNames, read: (Int, ModelInstallation.InstallStamp)) {
         license.noteUse()
         // Read before the store is chosen, so names read from a store an install has replaced are never taken as current.
         let generation = installation.generation
         let store = try await readable()
         if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
         let stamp = (writer.revision, generation)
-        if let cached = names.withLock({ $0 }), cached.read == stamp { return (cached.interpreter, cached.names) }
+        if let cached = names.withLock({ $0 }), cached.read == stamp { return (cached.interpreter, cached.names, stamp) }
         let read: QueryNames
         do throws(IndexError) { read = try store.queryNames() } catch { throw .index(error) }
         let interpreter = QueryInterpreter(vocabulary: QueryVocabulary(read))
         names.withLock { $0 = (stamp, interpreter, read) }
-        return (interpreter, read)
+        return (interpreter, read, stamp)
     }
 
     /// The index for reading. One that does not exist yet or waits for a migration is made or migrated
