@@ -10,6 +10,7 @@ import Testing
 final class CompilingBackend: EmbeddingBackend, Sendable {
     let base: SlowBackend
     private let state = Mutex<(compiled: Bool, compiles: Int, failure: ModelError?, seenDuringLoad: [ModelLoad])>((false, 0, nil, []))
+    private let asked = Mutex(0)
     /// What the encoders see of the index while they load.
     let watch = Mutex<(@Sendable () -> ModelLoad)?>(nil)
     /// Whether the image model's files are placed: until they are, there is nothing to compile.
@@ -23,6 +24,13 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
     }
 
     var compiles: Int { state.withLock { $0.compiles } }
+    /// How often it was asked whether the model needs its compile.
+    var asks: Int { asked.withLock { $0 } }
+    /// Returns once it was asked again after `asks`: with a compile held open the answer was yes, so the call that
+    /// asked has decided what it does about it.
+    func asked(after asks: Int) async throws {
+        while self.asks == asks { try await Task.sleep(for: .milliseconds(1)) }
+    }
     func fail(with failure: ModelError?) { state.withLock { $0.failure = failure } }
     var seenDuringLoad: [ModelLoad] { state.withLock { $0.seenDuringLoad } }
 
@@ -36,7 +44,10 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
 
     func embed(text: String) async throws(ModelError) -> [Float] { try await base.embed(text: text) }
 
-    func needsImageEncoderCompile() async -> Bool { placed.withLock { $0 } && state.withLock { !$0.compiled } }
+    func needsImageEncoderCompile() async -> Bool {
+        asked.withLock { $0 += 1 }
+        return placed.withLock { $0 } && state.withLock { !$0.compiled }
+    }
 
     func compileImageEncoder() async throws(ModelError) {
         let failure = state.withLock { state in
@@ -114,10 +125,9 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
         let photos = try index(backend)
         let first = Task { try await photos.prepare() }
         await compiling.firstStarted()
+        let asks = backend.asks
         let second = Task { [config = photos.config] in try await PhotoIndex(config: config).prepare() }
-        // Long enough for the second call to start a compile of its own, if it would.
-        let deadline = ContinuousClock.now + .milliseconds(500)
-        while backend.compiles == 1, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        try await backend.asked(after: asks)
         compiling.release()
         try await first.value
         try await second.value
@@ -139,14 +149,34 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
         let photos = try index(backend)
         let first = Task { try await photos.prepare() }
         await compiling.firstStarted()
+        let asks = backend.asks
         let second = Task { [config = photos.config] in try await PhotoIndex(config: config).prepare() }
-        let deadline = ContinuousClock.now + .milliseconds(500)
-        while backend.compiles == 1, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        try await backend.asked(after: asks)
         first.cancel()
         let left = await first.result
         guard case .failure(let error) = left, (error as? PhotoIndexError)?.code == "model.cancelled" else { Issue.record("left with \(left)"); return }
         compiling.release()
         try await second.value
+        #expect(backend.compiles == 1 && photos.modelLoad == .loaded)
+    }
+
+    /// The load runs on in Core ML when its only caller leaves: a call that comes at once waits for it and starts no second one.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aCallRightAfterTheOnlyCallerLeftWaitsForTheCompileStillRunning() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let backend = CompilingBackend(base: SlowBackend(delay: .zero, batches: .init()))
+        let compiling = SlowBackend.Batches(held: true)
+        backend.whileCompiling.withLock { $0 = { await compiling.start() } }
+        let photos = try index(backend)
+        let first = Task { try await photos.prepare() }
+        await compiling.firstStarted()
+        first.cancel()
+        let left = await first.result
+        guard case .failure(let error) = left, (error as? PhotoIndexError)?.code == "model.cancelled" else { Issue.record("left with \(left)"); return }
+        let asks = backend.asks
+        let again = Task { try await photos.prepare() }
+        try await backend.asked(after: asks)
+        compiling.release()
+        try await again.value
         #expect(backend.compiles == 1 && photos.modelLoad == .loaded)
     }
 

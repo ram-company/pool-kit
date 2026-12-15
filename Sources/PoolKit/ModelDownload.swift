@@ -108,14 +108,8 @@ final class ModelInstallation: Sendable, Observable {
     private let state = Mutex(State())
     private let loadChanges = MainThreadChanges(\ModelInstallation.load)
     private let loadState = Mutex(ModelLoads())
-    private let compiling = Mutex<(running: Compile?, started: Int)>((nil, 0))
-
-    /// The compile under way and how many calls wait for it.
-    private struct Compile {
-        let id: Int
-        let task: Task<Void, Never>
-        var waiting = 1
-    }
+    /// The compile under way.
+    private let compiling = Mutex<Task<Void, Never>?>(nil)
 
     private struct State {
         var download = ModelDownload.notStarted
@@ -189,38 +183,19 @@ final class ModelInstallation: Sendable, Observable {
 
     /// Runs `compile`, the first load of the directory's image model, unless one is under way, and returns when it has
     /// ended: calls that overlap wait for the one compile and read how it ended from `load`, since a second load of
-    /// the model beside the first compiles it again. False for a call cancelled meanwhile; the compile is cancelled
-    /// with the last call that waits for it.
+    /// the model beside the first compiles it again. False for a call cancelled meanwhile, which leaves on its own:
+    /// the load runs on in Core ML whoever waits, so it stays the one under way until it ends.
     func compiled(_ compile: @escaping @Sendable () async -> Void) async -> Bool {
-        let (id, task) = compiling.withLock { state in
-            if let running = state.running {
-                state.running?.waiting += 1
-                return (running.id, running.task)
-            }
-            state.started += 1
-            let id = state.started
+        let task = compiling.withLock { running in
+            if let running { return running }
             let task = Task { [self] in
                 await compile()
-                compiling.withLock { if $0.running?.id == id { $0.running = nil } }
+                compiling.withLock { $0 = nil }
             }
-            state.running = Compile(id: id, task: task)
-            return (id, task)
+            running = task
+            return task
         }
-        if await Indexer<PhotoIndexError>.unlessCancelled({ await task.value }) != nil { return true }
-        let isLast = compiling.withLock { state in
-            guard state.running?.id == id else { return false }
-            state.running?.waiting -= 1
-            guard state.running?.waiting == 0 else { return false }
-            // Let go before it is cancelled, so a call that comes now starts a compile of its own.
-            state.running = nil
-            return true
-        }
-        if isLast {
-            task.cancel()
-            // It ends at once, leaving Core ML to finish on its own: `load` has heard of it when this returns.
-            await task.value
-        }
-        return false
+        return await Indexer<PhotoIndexError>.unlessCancelled { await task.value } != nil
     }
 
     /// Runs `install` once every earlier call in this process has ended, and hands `report` each state it

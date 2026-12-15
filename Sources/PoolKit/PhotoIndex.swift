@@ -179,7 +179,8 @@ public final class PhotoIndex: Sendable, Observable {
 
     /// The model's first load after an install, which compiles it: done here, so the first pass or search does not wait for it.
     /// Calls on one model directory that overlap share the compile, and each returns when it has ended.
-    /// A cold compile runs on in Core ML when the call is cancelled; the engine marks it when it ends, so the next call finds it done.
+    /// A cold compile runs on in Core ML when the call is cancelled: a call that comes meanwhile waits for it, and the
+    /// engine marks it when it ends, so the next call finds it done.
     private func compileModel() async throws(PhotoIndexError) {
         // A model the config cannot run is the error of the pass or search that needs it, as before.
         guard let backend = try? model(), await backend.needsImageEncoderCompile() else { return }
@@ -189,14 +190,12 @@ public final class PhotoIndex: Sendable, Observable {
             // The compile this call waited to start after may have been the one it asked for.
             guard await backend.needsImageEncoderCompile() else { return }
             installation.loadDid(.started(compiles: true, at: .now))
-            let compiled = await Indexer<PhotoIndexError>.unlessCancelled { () async -> Result<Void, PhotoIndexError> in
-                do throws(ModelError) { return .success(try await backend.base.compileImageEncoder()) } catch { return .failure(.lifted(error, installs: backend.installs)) }
-            }
-            switch compiled {
-            case nil: installation.loadDid(.cancelled)
-            // Best effort: `modelLoad` says it failed, and the pass loads the model as before, on a GPU stand-in where there is one.
-            case .failure(let error)?: installation.loadDid(.failed(error))
-            case .success?: installation.loadDid(.finished)
+            do throws(ModelError) {
+                try await backend.base.compileImageEncoder()
+                installation.loadDid(.finished)
+            } catch {
+                // Best effort: `modelLoad` says it failed, and the pass loads the model as before, on a GPU stand-in where there is one.
+                installation.loadDid(.failed(.lifted(error, installs: backend.installs)))
             }
         }
         if !ended { throw .model(.cancelled) }
