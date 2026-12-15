@@ -1,13 +1,13 @@
 import Foundation
 internal import GRDB
-@_spi(PoolCLI) package import PoolIndex
-@_spi(PoolCLI) package import PoolSearch
+@_spi(PoolCLI) public import PoolIndex
+@_spi(PoolCLI) public import PoolSearch
 import PoolSources
 internal import SQLite3
 
 extension PhotoStore: RowScanning {
     /// One read transaction for the whole of `body`: the rows it scores and the ids it then asks for are of one moment.
-    package func scanningRows<Result>(_ query: PhotoQuery, _ body: (RowScan) throws -> Result) throws(IndexError) -> Result? {
+    public func scanningRows<Result>(_ query: PhotoQuery, _ body: (RowScan) throws -> Result) throws(IndexError) -> Result? {
         let signature = signature
         return try read { db in
             try body(RowScan(
