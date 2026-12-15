@@ -377,7 +377,8 @@ internal import Synchronization
         let units: ComputeUnits
         let useFastTokenizer: Bool
         let tokenizers: (any TokenizerLoading)?
-        private var loaded: Loaded?
+        /// The load every call shares, from its start: calls that overlap it wait for it. Dropped when it fails, so the next call loads again.
+        private var loading: Task<Loaded, any Error>?
 
         private struct Loaded {
             let model: MLModel
@@ -462,7 +463,18 @@ internal import Synchronization
         }
 
         private func load() async throws -> Loaded {
-            if let loaded { return loaded }
+            if let loading { return try await loading.value }
+            let task = Task { try await made() }
+            loading = task
+            do {
+                return try await task.value
+            } catch {
+                if loading == task { loading = nil }
+                throw error
+            }
+        }
+
+        private func made() async throws -> Loaded {
             let url = folder.appending(path: "text.mlmodelc")
             async let model = CoreMLModelConfiguration.load(computeUnits: units.coreML) {
                 try await MLModel.load(contentsOf: url, configuration: $0)
@@ -494,9 +506,7 @@ internal import Synchronization
                     external.width,
                 )
             }
-            let result = Loaded(model: try await model, tokenize: tokenize, table: table)
-            loaded = result
-            return result
+            return Loaded(model: try await model, tokenize: tokenize, table: table)
         }
 
         private func requireTokenizers() throws(ModelError) -> any TokenizerLoading {

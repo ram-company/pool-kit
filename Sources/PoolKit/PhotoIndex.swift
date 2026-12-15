@@ -841,12 +841,24 @@ struct ModelBackend: EmbeddingBackend {
     let installs: Bool
     /// Told of every image-encoder load, a pass's, an embeddings call's or `prepare()`'s compile, as it starts and ends.
     var loads: ModelInstallation?
+    /// The passes' encoder load under way, which a pass after one stopped during it takes over.
+    let passLoad = EncoderLoad()
 
     var imageSide: CGFloat { base.imageSide }
     var encoderOrder: [ComputeUnits] { base.encoderOrder }
 
     func imageEncoders(count: Int) async throws(PhotoIndexError) -> [any ImageEncoding<PhotoIndexError>] {
-        try await reported { () throws(ModelError) in try await base.imageEncoders(count: count).map { Encoder(base: $0, installs: installs) } }
+        try await passLoad.encoders(count: count) { await loadEncoders(count: count) }
+    }
+
+    private func loadEncoders(count: Int) async -> Result<[any ImageEncoding<PhotoIndexError>], PhotoIndexError> {
+        do throws(PhotoIndexError) {
+            return .success(try await reported { () throws(ModelError) in
+                try await base.imageEncoders(count: count).map { Encoder(base: $0, installs: installs) }
+            })
+        } catch {
+            return .failure(error)
+        }
     }
 
     func imageEncoder(_ units: ComputeUnits) async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError> {
@@ -889,6 +901,57 @@ struct ModelBackend: EmbeddingBackend {
 
         func settle() async { await base.settle() }
         func unload() async { await base.unload() }
+    }
+}
+
+/// The encoders a pass loads, while they load. A cold load does not look at cancellation, so a pass stopped during it
+/// leaves it running: the next pass that asks for as many encoders while nobody waits for it takes it over, instead of
+/// loading the model a second time beside it. Nothing is kept once it ends.
+final class EncoderLoad: Sendable {
+    typealias Loaded = Result<[any ImageEncoding<PhotoIndexError>], PhotoIndexError>
+
+    private struct Running {
+        let id: UUID
+        let count: Int
+        let task: Task<Loaded, Never>
+        var waiting: Int
+    }
+
+    private let running = Mutex<Running?>(nil)
+
+    func encoders(count: Int, _ load: @escaping @Sendable () async -> Loaded) async throws(PhotoIndexError) -> [any ImageEncoding<PhotoIndexError>] {
+        let joined: (id: UUID, task: Task<Loaded, Never>)? = running.withLock { running in
+            if var left = running {
+                // Another caller's encoders are never shared: two passes would use and unload the same ones.
+                guard left.count == count, left.waiting == 0 else { return nil }
+                left.waiting = 1
+                running = left
+                return (left.id, left.task)
+            }
+            let id = UUID()
+            let task = Task { [self] in
+                let loaded = await load()
+                self.running.withLock { if $0?.id == id { $0 = nil } }
+                return loaded
+            }
+            running = Running(id: id, count: count, task: task, waiting: 1)
+            return (id, task)
+        }
+        guard let joined else { return try await load().get() }
+        // Left as the caller is cancelled, not once its task runs again: the next pass may ask before that.
+        let left = Mutex(false)
+        let leave = { @Sendable [self] in
+            guard !left.withLock({ defer { $0 = true }; return $0 }) else { return }
+            running.withLock { if $0?.id == joined.id { $0?.waiting -= 1 } }
+        }
+        let loaded = await withTaskCancellationHandler {
+            await Indexer<PhotoIndexError>.unlessCancelled { await joined.task.value }
+        } onCancel: {
+            leave()
+        }
+        leave()
+        guard let loaded else { throw .model(.cancelled) }
+        return try loaded.get()
     }
 }
 

@@ -60,6 +60,56 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
     }
 }
 
+/// A backend whose encoder loads count and wait for `release()` whatever cancels them, as a cold Core ML load does.
+final class HeldLoadBackend: EmbeddingBackend, Sendable {
+    let base: SlowBackend
+    private let state = Mutex<(loads: Int, released: Bool, held: [CheckedContinuation<Void, Never>], watchers: [(Int, CheckedContinuation<Void, Never>)])>(
+        (0, false, [], []))
+
+    init(base: SlowBackend) { self.base = base }
+
+    var loads: Int { state.withLock { $0.loads } }
+    var imageSide: CGFloat { base.imageSide }
+
+    func imageEncoders(count: Int) async throws(ModelError) -> [any ImageEncoding<ModelError>] {
+        await withCheckedContinuation { continuation in
+            let (released, met) = state.withLock { state in
+                state.loads += 1
+                let met = state.watchers.filter { $0.0 <= state.loads }.map(\.1)
+                state.watchers.removeAll { $0.0 <= state.loads }
+                if !state.released { state.held.append(continuation) }
+                return (state.released, met)
+            }
+            met.forEach { $0.resume() }
+            if released { continuation.resume() }
+        }
+        return try await base.imageEncoders(count: count)
+    }
+
+    func imageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> { try await base.imageEncoder(units) }
+    func embed(text: String) async throws(ModelError) -> [Float] { try await base.embed(text: text) }
+
+    /// Returns once `count` loads have begun.
+    func started(_ count: Int) async {
+        await withCheckedContinuation { continuation in
+            let met = state.withLock { state in
+                if state.loads >= count { return true }
+                state.watchers.append((count, continuation))
+                return false
+            }
+            if met { continuation.resume() }
+        }
+    }
+
+    func release() {
+        state.withLock { state in
+            state.released = true
+            defer { state.held.removeAll() }
+            return state.held
+        }.forEach { $0.resume() }
+    }
+}
+
 @Suite(.timeLimit(.minutes(1))) struct ModelLoadTests {
     let directory = FileManager.default.temporaryDirectory.appending(path: "poolkit-model-load-\(UUID().uuidString)")
 
@@ -220,6 +270,33 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
         await mainThreadCaughtUp()
         guard case .compiling? = backend.seenDuringLoad.first else { Issue.record("seen \(backend.seenDuringLoad)"); return }
         #expect(photos.modelLoad == .loaded)
+    }
+
+    /// A cold load does not look at cancellation: a pass stopped during it leaves it running, and the next pass takes it
+    /// over instead of loading the model a second time beside it.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aPassAfterOneStoppedDuringItsLoadTakesThatLoadOver() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let backend = HeldLoadBackend(base: SlowBackend(delay: .zero, batches: .init()))
+        var config = try writerConfig(directory: directory, count: 4, backend: SlowBackend(delay: .zero, batches: .init()))
+        config.makeEmbedding = { _ in backend }
+        config.installMissing = nil
+        config.resumesUnfinishedWork = false
+        let photos = PhotoIndex(config: config)
+        let first = Task { try await photos.index() }
+        await backend.started(1)
+        first.cancel()
+        await #expect(throws: PhotoIndexError.self) { try await first.value }
+        let waiting = Mutex(false)
+        let second = Task {
+            try await photos.index(options: config.indexOptions, origin: .app) { status in
+                if status == .loadingModel { waiting.withLock { $0 = true } }
+            }
+        }
+        // It waits for its encoders, saying so once a second: by then it has decided where they come from.
+        while !waiting.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+        backend.release()
+        #expect(try await second.value.embedded == 4)
+        #expect(backend.loads == 1)
     }
 
     @Test func aCancelledLoadPutsBackWhatCameBefore() {
