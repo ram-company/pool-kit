@@ -162,6 +162,22 @@ import Testing
         #expect(await FileThumbnailStore(directory: directory, limits: limits).thumbnail(for: key("p9")) != nil)
     }
 
+    @Test func aFileAnotherProcessEmptiedTakesTheSizeThatFilledItAgain() async throws {
+        let directory = try temporaryDirectory()
+        let limits = FileThumbnailStore.Limits(diskBytes: 64 * 1024, minimumFreeBytes: 0)
+        let store = FileThumbnailStore(directory: directory, limits: limits, fileCheckInterval: .zero)
+        for seed in 0..<4 {
+            store.insert(try noise(seed: UInt64(100 + seed)), for: key("p\(seed)"))
+            await store.flush()
+        }
+        #expect(await FileThumbnailStore(directory: directory, limits: limits).thumbnail(for: key("p3")) == nil)
+        await FileThumbnailStore(directory: directory, limits: limits).removeAll(source: nil)
+        #expect(await store.thumbnail(for: key("p0")) == nil)
+        store.insert(try noise(seed: 300), for: key("p3"))
+        await store.flush()
+        #expect(await FileThumbnailStore(directory: directory, limits: limits).thumbnail(for: key("p3")) != nil)
+    }
+
     @Test func whatThePersonStoppedSharingIsForgottenAndOverwrittenInTheFile() async throws {
         let directory = try temporaryDirectory()
         let store = FileThumbnailStore(directory: directory)
