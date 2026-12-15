@@ -77,8 +77,6 @@ final class CoreMLEmbeddingEngine {
     private let model: any CoreMLEmbeddingModel
     private let descriptor: EmbeddingModelDescriptor
     private let inferenceScheduler: InferenceScheduler
-    private let textInputPool: MLMultiArrayPool
-    private let textAttentionMaskPool: MLMultiArrayPool
     private var textEmbeddingCache = [String: [Float]]()
     private var textEmbeddingCacheOrder = [String]()
 
@@ -90,9 +88,6 @@ final class CoreMLEmbeddingEngine {
         self.inferenceScheduler = inferenceScheduler
         descriptor = model.descriptor
         dimension = model.descriptor.dimension
-        let textInputShape = [NSNumber(value: 1), NSNumber(value: model.descriptor.textTokenCount)]
-        textInputPool = MLMultiArrayPool(shape: textInputShape, dataType: .int32)
-        textAttentionMaskPool = MLMultiArrayPool(shape: textInputShape, dataType: .int32)
     }
 
     // MARK: Static Functions
@@ -708,21 +703,7 @@ final class CoreMLEmbeddingEngine {
                              outputFeatureName: String) async throws -> [Float] {
         try Task.checkCancellation()
 
-        let textInputArray = try textInputPool.checkoutBuffer()
-        let attentionMaskArray = try textAttentionMaskPool.checkoutBuffer()
-        defer {
-            textInputPool.returnBuffer(textInputArray)
-            textAttentionMaskPool.returnBuffer(attentionMaskArray)
-        }
-
-        let input = try await model.makeTextInput(
-            text: text,
-            context: TextInputContext(
-                inputNames: inputNames,
-                textInputArray: textInputArray,
-                attentionMaskArray: attentionMaskArray,
-            ),
-        )
+        let input = try await model.makeTextInput(text: text, context: TextInputContext(inputNames: inputNames))
         try Task.checkCancellation()
 
         let extracted = try await inferenceScheduler.run(priority: .interactive) {
