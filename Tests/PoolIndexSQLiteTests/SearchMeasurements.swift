@@ -27,7 +27,12 @@ struct SearchMeasurements {
         do {
             let writer = try PhotoStore(url: url, signature: "measure")
             // As long as a Photos identifier, so each one is a heap string as in a real library.
-            let records = (0..<count).map { record(String(format: "%08X-0000-4000-8000-%012X/L0/001", $0, $0), source: "photos", date: start.addingTimeInterval(Double($0) * 600)) }
+            let records = (0..<count).map { index in
+                var photo = record(String(format: "%08X-0000-4000-8000-%012X/L0/001", index, index), source: "photos", date: start.addingTimeInterval(Double(index) * 600))
+                // Half the library with a place, as a phone's camera roll often has.
+                if index.isMultiple(of: 2) { photo.location = Coordinate(latitude: 41 + Double(index % 1_000) / 1_000, longitude: 44) }
+                return photo
+            }
             _ = try writer.sync(records, source: "photos", position: nil)
             saving = try writer.embedPending(dimension: 768, using: &generator)
         }

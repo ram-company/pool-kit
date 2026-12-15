@@ -2,6 +2,7 @@ public struct IndexProgress: Sendable, Hashable, Codable {
     public var total: Int
     public var embedded: Int
     public var failed: Int
+    /// The photos listed so far that have a coordinate, embedded or not.
     public var located: Int
 
     public init(total: Int, embedded: Int, failed: Int, located: Int) {

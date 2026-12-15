@@ -656,7 +656,8 @@ extension PhotoStore {
                 db, sql: "SELECT COUNT(*) FROM embedding WHERE signature = ?", arguments: [signature]) ?? 0
             let failed = try Int.fetchOne(
                 db, sql: "SELECT COUNT(DISTINCT photoID) FROM embedding_failure WHERE signature IN ('', ?)", arguments: [signature]) ?? 0
-            let located = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo WHERE latitude IS NOT NULL") ?? 0
+            // The R*Tree holds a row for each photo with a coordinate, and is far smaller to read than the photo table.
+            let located = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo_location") ?? 0
             return IndexProgress(total: total, embedded: embedded, failed: failed, located: located)
         }
     }
