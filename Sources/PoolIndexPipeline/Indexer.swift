@@ -1687,7 +1687,11 @@ extension Indexer {
             await withCheckedContinuation { continuation in
                 answer.withLock { $0 = continuation }
                 task.withLock { $0 = Task { finish(await work()) } }
-                if Task.isCancelled { finish(nil) }
+                // A caller cancelled before this ran had its handler run first, when there was no work to cancel.
+                if Task.isCancelled {
+                    finish(nil)
+                    task.withLock { $0 }?.cancel()
+                }
             }
         } onCancel: {
             finish(nil)

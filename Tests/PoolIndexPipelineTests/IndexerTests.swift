@@ -184,6 +184,24 @@ struct IndexerTests {
         #expect(unreadable == 0 && saved.sorted() == [1, 2, 3])
     }
 
+    /// Work handed over by a caller already cancelled is cancelled too, and the caller gets nothing.
+    @Test(.timeLimit(.minutes(1)))
+    func workFromACallerCancelledBeforeItRanIsCancelled() async throws {
+        let sawCancel = Mutex<Bool?>(nil)
+        let caller = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await Indexer<ModelError>.unlessCancelled {
+                // Long enough for any cancel to reach the work; a sleep that ends early says it did.
+                let slept = (try? await Task.sleep(for: .seconds(5))) != nil
+                sawCancel.withLock { $0 = !slept }
+                return 1
+            }
+        }
+        #expect(await caller.value == nil)
+        while sawCancel.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(sawCancel.withLock { $0 } == true)
+    }
+
     @Test func aPhotoWithAVectorAndAFailureDoesNotHideAPendingOne() async throws {
         let pair = InMemoryAssetSource(
             records: [record("red", date: 2), record("green", date: 1)],
