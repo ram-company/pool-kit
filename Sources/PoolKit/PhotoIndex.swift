@@ -901,7 +901,7 @@ struct PlacesAdapter: PlaceLookupLoading {
 }
 
 /// The index as search reads it, with its errors as the facade's.
-struct StoreAdapter: SearchIndex {
+struct StoreAdapter: SearchIndex, RowScanning {
     let store: any SearchIndex<IndexError>
 
     func settled(_ query: PhotoQuery) throws(PhotoIndexError) -> PhotoQuery { try lift { () throws(IndexError) in try store.settled(query) } }
@@ -928,6 +928,11 @@ struct StoreAdapter: SearchIndex {
 
     func locations(_ query: PhotoQuery) throws(PhotoIndexError) -> [PhotoLocation] {
         try lift { () throws(IndexError) in try store.locations(query) }
+    }
+
+    func scanningRows<Result>(_ query: PhotoQuery, _ body: (RowScan) throws -> Result) throws(PhotoIndexError) -> Result? {
+        guard let rows = store as? any RowScanning<IndexError> else { return nil }
+        return try lift { () throws(IndexError) in try rows.scanningRows(query, body) }
     }
 
     func scanFrames(_ visit: (String, Double, UnsafeBufferPointer<Float16>) throws -> Void) throws(PhotoIndexError) {
