@@ -54,7 +54,23 @@ nonisolated final class CoreMLModelPreparationGate: Sendable {
         guard await acquire() else {
             throw CancellationError()
         }
-        defer { release() }
+        // Given up once: by the operation's end, or by the limit when it has not ended by then.
+        let givenUp = Atomic(false)
+        let giveUp = { @Sendable in
+            if !givenUp.exchange(true, ordering: .acquiringAndReleasing) {
+                self.release()
+            }
+        }
+        let limit = Task { [permitLimit] in
+            guard (try? await Task.sleep(for: permitLimit)) != nil else {
+                return
+            }
+            giveUp()
+        }
+        defer {
+            limit.cancel()
+            giveUp()
+        }
 
         try Task.checkCancellation()
         return try await operation()

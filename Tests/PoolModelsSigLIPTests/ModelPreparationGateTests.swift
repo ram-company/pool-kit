@@ -21,16 +21,29 @@ import Testing
         }
         #expect(try await next.value)
         waited.cancel()
-        // The first returns late: its turn is not given up twice, so a third still waits for whoever holds it.
+        // The first returns late, with its turn long given up: it must not end the turn of whoever holds one now.
+        let running = Running()
         let (held, hold) = AsyncStream.makeStream(of: Void.self)
-        let third = Task { try await gate.withPermit { for await _ in held { } } }
+        let third = Task {
+            try await gate.withPermit {
+                await running.enter()
+                for await _ in held { }
+                await running.leave()
+            }
+        }
         stuck.finish()
         try await first.value
-        let order = Task { try await gate.withPermit { true } }
+        let fourth = Task {
+            try await gate.withPermit {
+                await running.enter()
+                await running.leave()
+            }
+        }
         try await Task.sleep(for: .milliseconds(30))
         hold.finish()
         try await third.value
-        #expect(try await order.value)
+        try await fourth.value
+        #expect(await running.most == 1)
     }
 
     @Test func preparationsWithinTheLimitRunOneAtATime() async throws {
