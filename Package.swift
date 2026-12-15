@@ -263,6 +263,7 @@ let package = Package(
             name: "PoolIndexSQLiteTests",
             dependencies: [
                 "PoolIndexSQLite", "PoolIndex", "PoolSources", "PoolSearch", "PoolPlaces", "PoolCategories", "PoolFaces", "PoolPeopleTesting", "PoolPlacesTesting",
+                "PoolSearchScan", "PoolSearchTesting", "PoolModels",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             // An index the store wrote before it moved into PoolKit.
