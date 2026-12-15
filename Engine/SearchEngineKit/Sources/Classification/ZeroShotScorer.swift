@@ -31,15 +31,12 @@ struct ZeroShotScorer: Sendable {
     }
 
     private let concepts: [Concept]
-    /// Aligned with `concepts`; each L2-normalized, dimension `dimension`.
-    private let prototypes: [Float]
     /// `dimension × concepts` layout, the right operand for `vDSP_mmul`.
     private let transposedPrototypes: [Float]
     private let dimension: Int
 
     init(concepts: [Concept], prototypes: [Float], dimension: Int) {
         self.concepts = concepts
-        self.prototypes = prototypes
         self.dimension = dimension
 
         var transposed = [Float](repeating: 0, count: prototypes.count)

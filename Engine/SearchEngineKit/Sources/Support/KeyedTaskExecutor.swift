@@ -58,26 +58,4 @@ nonisolated final class KeyedTaskExecutor<
 
         return try await current.task.value.get()
     }
-
-    func cancelTask(for key: Key) {
-        let task = currentTasks.withLock { currentTasks in
-            defer {
-                currentTasks[key] = nil
-            }
-            return currentTasks[key]?.task
-        }
-        task?.cancel()
-    }
-
-    func cancelAllTasks() {
-        let tasks = currentTasks.withLock { currentTasks in
-            defer {
-                currentTasks.removeAll()
-            }
-            return currentTasks.values.map(\.task)
-        }
-        for task in tasks {
-            task.cancel()
-        }
-    }
 }
