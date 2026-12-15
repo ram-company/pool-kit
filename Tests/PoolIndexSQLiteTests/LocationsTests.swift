@@ -33,6 +33,18 @@ import Testing
         #expect(try store.progress().embedded == 0)
     }
 
+    /// The progress's located count is the photos that have a coordinate now: a photo that loses its place or leaves
+    /// the library leaves the count.
+    @Test func theLocatedCountFollowsTheLibrary() throws {
+        #expect(try store.progress().located == 4)
+        var moved = record("old", date: Date(timeIntervalSince1970: 100))
+        moved.location = nil
+        var placed = record("nowhere", date: Date(timeIntervalSince1970: 250))
+        placed.location = Self.tbilisi
+        _ = try store.sync([moved, placed, record("mid", date: Date(timeIntervalSince1970: 200))], source: "a")
+        #expect(try store.progress().located == 1)
+    }
+
     @Test func theQuerysFiltersNarrowIt() throws {
         var dates = PhotoQuery()
         (dates.from, dates.to) = (Date(timeIntervalSince1970: 150), Date(timeIntervalSince1970: 300))
