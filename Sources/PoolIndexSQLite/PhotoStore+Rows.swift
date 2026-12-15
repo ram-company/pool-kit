@@ -13,18 +13,18 @@ extension PhotoStore: RowScanning {
             try body(RowScan(
                 vectors: { visit in
                     let (clauses, arguments) = Self.filters(for: query)
-                    // Without filters every vector of the model passes, and its own table holds all a search scores.
+                    // Without filters every vector of the model passes: a vector's photo exists, by the foreign key.
                     guard !clauses.isEmpty else {
                         return try Self.step(db, sql: "SELECT photoID, vector FROM embedding WHERE +signature = ?", arguments: [signature]) { row in
                             visit(sqlite3_column_int64(row, 0), nil, Self.vector(row, 1))
                         }
                     }
-                    // The photos that pass first, from their own table, then their vectors: one by one when they
-                    // are few, else from the vectors' table read through, which is the faster for a large share.
+                    // Passing photos first, then their vectors: looked up when few, else the vectors' table read through.
                     var passing = [Int64: Coordinate?]()
                     try Self.step(db, sql: "SELECT rowid, latitude, longitude FROM photo WHERE " + clauses.joined(separator: " AND "), arguments: arguments) { row in
                         let located = sqlite3_column_type(row, 1) != SQLITE_NULL && sqlite3_column_type(row, 2) != SQLITE_NULL
-                        passing[sqlite3_column_int64(row, 0)] = located ? Coordinate(latitude: sqlite3_column_double(row, 1), longitude: sqlite3_column_double(row, 2)) : nil
+                        passing.updateValue(
+                            located ? Coordinate(latitude: sqlite3_column_double(row, 1), longitude: sqlite3_column_double(row, 2)) : nil, forKey: sqlite3_column_int64(row, 0))
                     }
                     guard passing.count > Self.fewRows else {
                         let vector = try db.makeStatement(sql: "SELECT vector FROM embedding WHERE photoID = ? AND signature = ?")
@@ -87,12 +87,10 @@ extension PhotoStore: RowScanning {
             count: Int(sqlite3_column_bytes(row, column)) / MemoryLayout<Float16>.size)
     }
 
-    /// Up to this many passing photos have their vectors looked up one by one. Measured on 50,000 photos, where
-    /// reading the whole table costs about what 3,000 lookups do.
+    /// Up to this many passing photos have their vectors looked up: reading the table of 50,000 cost about 3,000 lookups.
     private static let fewRows = 2_048
 
-    /// Steps a statement row by row with SQLite's own column readers: making a row value of each of tens of
-    /// thousands of rows costs several times the read.
+    /// Steps a statement with SQLite's own column readers: a row value for each of 50,000 rows cost more than the read.
     private static func step(_ db: Database, sql: String, arguments: StatementArguments, _ visit: (OpaquePointer) -> Void) throws {
         try step(db.makeStatement(sql: sql), arguments: arguments, in: db, visit)
     }

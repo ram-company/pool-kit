@@ -482,9 +482,8 @@ struct TopK<Element> {
     }
 }
 
-/// One stored vector as floats, in memory a whole scan reuses: a scan that widens each of tens of thousands of rows
-/// into memory of its own spends more on the memory than on the scores. The arithmetic is `Search.dot`'s, half floats
-/// widened and then one dot product, so a photo scores the same to the last bit either way.
+/// One stored vector as floats, in memory a whole scan reuses. The arithmetic is `Search.dot`'s, so a photo scores
+/// the same to the last bit either way.
 private final class WidenedRow {
     private let floats: UnsafeMutablePointer<Float>
     private let dimension: Int

@@ -89,6 +89,20 @@ struct RowScanTests {
         try await expectSame(query { $0.hasLocation = false; $0.limit = 500 }, in: store, texts: texts)
     }
 
+    @Test func aFilterThatLeavesManyPhotosRanksAsWithIDs() async throws {
+        var generator = SeededGenerator(seed: 15)
+        let store = try PhotoStore(url: url, signature: "test")
+        // More than are looked up one by one, a third of them without a place.
+        _ = try store.sync((0..<3_000).map { photo($0) }, source: "a", position: nil)
+        try store.embedPending(dimension: 8, using: &generator)
+        let texts = ["a dog": generator.unitVector(dimension: 8)]
+        #expect(try store.scanningRows(PhotoQuery()) { _ in true } == true)
+        try await expectSame(query { $0.from = start.addingTimeInterval(300 * 3_600) }, in: store, texts: texts)
+        try await expectSame(query { $0.hasLocation = false; $0.from = start.addingTimeInterval(300 * 3_600); $0.limit = 900 }, in: store, texts: texts)
+        try await expectSame(query { $0.boxes = [BoundingBox(minLatitude: 52.5, maxLatitude: 52.9, minLongitude: 13, maxLongitude: 14)]; $0.limit = 2_500 }, in: store, texts: texts)
+        #expect(try await store.search(texts: texts).results(for: query { $0.from = start.addingTimeInterval(300 * 3_600) }).totalCount == 2_700)
+    }
+
     @Test func wordsRankBesideRowsAsBesideIDs() async throws {
         var generator = SeededGenerator(seed: 8)
         let store = try library(&generator), texts = texts(&generator)
