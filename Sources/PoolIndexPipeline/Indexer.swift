@@ -605,7 +605,7 @@ import os
         }
         state.send(.readingLibrary(nil))
         StepLog.pass()
-        let encoderCount = max(1, options.encoders)
+        let encoderCount = options.encoders
         let embedding = embedding
         let gate = StatusGate(state)
         let load = { @Sendable in Task { await Self.unlessCancelled { await Self.loadEncoders(embedding, count: encoderCount) } } }
@@ -1242,6 +1242,8 @@ extension Indexer {
         work: @escaping @Sendable (Item) async -> Result<Output, Failure>?,
         save: ([(rowID: Int64, output: Output)]) throws(IndexError) -> Void,
     ) async throws(IndexingError<Failure>) -> Int {
+        // Less than one at once would read nothing, and a range that ends below zero ends the process.
+        let width = max(1, width)
         var unreadable = 0
         var cursor: Cursor?
         while !Task.isCancelled {
@@ -1398,7 +1400,7 @@ extension Indexer {
                 }
                 left = try await runJob(
                     // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
-                    width: max(1, width), batch: 32,
+                    width: width, batch: 32,
                     preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
                     shouldStop: pause.map { pause in
                         {

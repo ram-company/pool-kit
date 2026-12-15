@@ -162,6 +162,28 @@ struct IndexerTests {
         #expect(again.encoders == 0)
     }
 
+    /// A count below the least a pass can run with counts as that least: it never ends the process or leaves the pass
+    /// waiting. With no iCloud fetch at once, every photo on the device is still embedded.
+    @Test(.timeLimit(.minutes(1)), arguments: [[-1, 48, 3], [0, 48, 3], [16, -1, 3], [16, 0, 3], [16, 48, 0], [16, 48, -1]])
+    func aPassRunsWithTheLeastItCanWhenACountIsBelowIt(counts: [Int]) async throws {
+        var options = Indexer<ModelError>.Options()
+        (options.localWorkers, options.remoteWorkers, options.encoders) = (counts[0], counts[1], counts[2])
+        let summary = try await indexer().update(sources: [source], options: options)
+        #expect((summary.embedded, summary.fromLocal, summary.unavailable) == (3, 3, 0))
+    }
+
+    /// As a pass: a job asked to do less than one thing at once does one at a time.
+    @Test(.timeLimit(.minutes(1)), arguments: [-1, 0])
+    func aJobAskedForLessThanOneAtOnceWorksOneAtATime(width: Int) async throws {
+        var saved = [Int64]()
+        let unreadable = try await indexer().runJob(
+            width: width, batch: 2,
+            page: { (after: Int64) throws(IndexError) in after == 0 ? ([(1, "a"), (2, "b"), (3, "c")], 3) : ([], nil) },
+            work: { (item: String) -> Result<String, ModelError>? in .success(item) },
+            save: { answers throws(IndexError) in saved += answers.map(\.rowID) })
+        #expect(unreadable == 0 && saved.sorted() == [1, 2, 3])
+    }
+
     @Test func aPhotoWithAVectorAndAFailureDoesNotHideAPendingOne() async throws {
         let pair = InMemoryAssetSource(
             records: [record("red", date: 2), record("green", date: 1)],
