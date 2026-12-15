@@ -566,6 +566,17 @@ import Testing
         byPerson.people = ["Maya"]
         await #expect(throws: PhotoIndexError.self) { try await index.readFaces(in: byPerson) }
         #expect(index.unfinished.first { $0.kind == .faces }?.scope == PhotoQuery())
+        // A name the index still lacks once the library is listed is refused as well.
+        var album = PhotoQuery()
+        album.albums = ["No such album"]
+        await #expect { try await index.readFaces(in: album) } throws: { ($0 as? PhotoIndexError)?.code == "index.unknown_name" }
+        #expect(index.unfinished.first { $0.kind == .faces }?.scope == PhotoQuery())
+        // A library that refuses is found before the entry is written again.
+        let owed = index.unfinished
+        var denied = broken
+        denied.photoLibrary = InMemoryAssetSource(failure: .access(.denied))
+        await #expect { try await PhotoIndex(config: denied).readFaces() } throws: { ($0 as? PhotoIndexError)?.code == "source.access_denied" }
+        #expect(index.unfinished == owed)
     }
 }
 

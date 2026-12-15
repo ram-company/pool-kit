@@ -240,8 +240,7 @@ public final class PhotoIndex: Sendable, Observable {
 
     /// Runs `pass` with `query` as where the directory's passes start.
     func starting(with query: PhotoQuery, _ pass: () async throws(PhotoIndexError) -> IndexSummary) async throws(PhotoIndexError) -> IndexSummary {
-        do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
-        guard query.people.isEmpty else { throw .notSupported("Starting with a person's photos is not built yet.") }
+        try query.requireJobScope(byPerson: "Starting with a person's photos is not built yet.")
         writer.start(with: query)
         return try await pass()
     }
@@ -439,6 +438,7 @@ public final class PhotoIndex: Sendable, Observable {
     /// a larger `newest` reads only those not read yet. Inside them the order is `readText(in:)`'s. A `newest` below 1 is
     /// refused as `.search(.invalidQuery(.limitOutOfRange))`. Until it ends well, `unfinished` holds a `.text` entry
     /// with `query` and `newest`, so a job that goes on later reads the newest `newest` again, counted when it starts.
+    /// A call that is refused for what it asks changes nothing there.
     @discardableResult
     @concurrent public func readText(in query: PhotoQuery = PhotoQuery(), newest: Int) async throws(PhotoIndexError) -> TextSummary {
         try await readText(in: query, newest: newest, counts: nil)
@@ -479,22 +479,27 @@ public final class PhotoIndex: Sendable, Observable {
         in query: PhotoQuery, newest: Int? = nil, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, time: BackgroundTime,
         origin: PowerConditions.Origin,
     ) async throws(PhotoIndexError) -> (summary: TextSummary, paused: IndexPause?) {
-        if let newest, newest < 1 { throw .search(.invalidQuery(.limitOutOfRange(newest))) }
+        let request = try ReadingRequest.text(in: query, newest: newest)
         license.noteUse()
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
         let network = !time.isWake
         return try await writer.pass(for: nil, time: time, open: opener(.writing), progress: { _ in }) { [self] store, publish in
             let intents = WorkIntents(directory: config.directory)
-            let intent = UnfinishedWork(kind: .text, scope: query, newest: newest, started: .now)
-            intents.begin(intent)
             let job = IndexingSignposts.begin("Read text")
             defer { IndexingSignposts.end(job) }
             do throws(PhotoIndexError) {
+                // Every refusal comes before the entry is written: a call that is refused leaves the unfinished job as it was asked.
+                if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
+                guard let source = config.photoLibrary else { return .success((TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero), nil)) }
+                // The job lists nothing: without this, a source that refuses would read as photos that cannot be loaded.
+                do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
+                let scope = try request.scope(in: store, of: source)
+                let intent = request.begin(in: intents)
                 let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
                 let (summary, paused) = try await readText(
-                    store, query: query, newest: newest, counts: counts, network: network, pause: pause, publish: publish)
+                    store, source, scope: scope, newest: request.newest, counts: counts, network: network, pause: pause, publish: publish)
                 // Without the network, photos only in iCloud are left unread: the job stays for an opening that may fetch them.
-                if paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
+                if let intent, paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
                 return .success((summary, paused))
             } catch PhotoIndexError.index(.cancelled) {
                 return .failure(.indexing(.cancelled))
@@ -506,21 +511,11 @@ public final class PhotoIndex: Sendable, Observable {
     }
 
     private func readText(
-        _ store: OpenedIndex, query: PhotoQuery, newest: Int?, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool,
+        _ store: OpenedIndex, _ source: any AssetSource, scope: PhotoQuery, newest: Int?,
+        counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool,
         pause: @escaping @Sendable (_ remaining: Int) -> IndexPause?, publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> (summary: TextSummary, paused: IndexPause?) {
-        if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
-        do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
-        guard query.people.isEmpty else { throw .notSupported("Filtering by person is not built yet.") }
-        guard let source = config.photoLibrary else { return (TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero), nil) }
-        // The job lists nothing: without this, a source that refuses would read as photos that cannot be loaded.
-        do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
-        let scope: PhotoQuery, unread: Int, oldest: PendingCursor?
-        do throws(IndexError) { scope = try store.settled(query) } catch { throw .index(error) }
-        // Another indexed source would otherwise read as a library with nothing left to read.
-        guard scope.sources.isEmpty || scope.sources.contains(source.id) else {
-            throw .notSupported("Reading the text of a source other than the config's photo library is not built yet.")
-        }
+        let unread: Int, oldest: PendingCursor?
         do throws(IndexError) {
             if let newest, let scoped = Indexer<PhotoIndexError>.scope(scope, to: source) {
                 oldest = try Indexer<PhotoIndexError>.oldest(ofNewest: newest, in: scoped, store)
