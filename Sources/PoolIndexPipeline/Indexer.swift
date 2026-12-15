@@ -1690,8 +1690,13 @@ extension Indexer {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 answer.withLock { $0 = continuation }
-                task.withLock { $0 = Task { finish(await work()) } }
                 // A caller cancelled before this ran had its handler run first, when there was no work to cancel.
+                guard !Task.isCancelled else {
+                    finish(nil)
+                    return
+                }
+                task.withLock { $0 = Task { finish(await work()) } }
+                // Cancelled between the two: the handler may have found no work yet.
                 if Task.isCancelled {
                     finish(nil)
                     task.withLock { $0 }?.cancel()

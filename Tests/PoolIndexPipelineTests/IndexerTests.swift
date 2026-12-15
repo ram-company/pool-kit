@@ -226,22 +226,20 @@ struct IndexerTests {
         #expect(!half.framesUnreadable && half.frames?.count == 1)
     }
 
-    /// Work handed over by a caller already cancelled is cancelled too, and the caller gets nothing.
+    /// Work handed over by a caller already cancelled is never started, so it neither runs on nor answers.
     @Test(.timeLimit(.minutes(1)))
-    func workFromACallerCancelledBeforeItRanIsCancelled() async throws {
-        let sawCancel = Mutex<Bool?>(nil)
+    func workFromACallerCancelledBeforeItRanNeitherRunsNorAnswers() async throws {
+        let ran = Mutex(false)
         let caller = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return await Indexer<ModelError>.unlessCancelled {
-                // Long enough for any cancel to reach the work; a sleep that ends early says it did.
-                let slept = (try? await Task.sleep(for: .seconds(5))) != nil
-                sawCancel.withLock { $0 = !slept }
+                ran.withLock { $0 = true }
                 return 1
             }
         }
         #expect(await caller.value == nil)
-        while sawCancel.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(sawCancel.withLock { $0 } == true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!ran.withLock { $0 })
     }
 
     @Test func aPhotoWithAVectorAndAFailureDoesNotHideAPendingOne() async throws {
