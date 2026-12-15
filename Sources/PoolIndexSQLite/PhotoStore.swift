@@ -100,8 +100,11 @@ extension String {
             configuration.busyMode = .callback(busy)
             // SQLite's own lower() folds ASCII only and knows nothing of composed letters.
             configuration.prepareDatabase { db in
-                // Mapped, a search's read of every vector took 32 ms instead of 54 on 50,000 photos; writing gained nothing.
+                #if os(macOS)
+                // Mapped, a search of 50,000 photos took 10 ms instead of 26 on a Mac; writing gained nothing. Not on a
+                // phone until measured there: a failed read of a mapped page ends the process, and each reader maps.
                 if db.configuration.readonly { try db.execute(sql: "PRAGMA mmap_size = \(Self.readerMappedBytes)") }
+                #endif
                 db.add(function: DatabaseFunction("name_key", argumentCount: 1, pure: true) { values in
                     String.fromDatabaseValue(values[0])?.nameKey
                 })
@@ -147,8 +150,10 @@ extension String {
     /// What the log file is cut back to when the writer starts it over after a copy.
     static let walBytesKept = 4 * 1_048_576
 
+    #if os(macOS)
     /// The most a reading connection maps of the index, about 100,000 photos' worth; the rest is read as before.
     static let readerMappedBytes = 256 * 1_048_576
+    #endif
 
     /// Opening waits at most 2 s for another writer: nothing can stop it before the store exists.
     static let openingBusyTries = 200
