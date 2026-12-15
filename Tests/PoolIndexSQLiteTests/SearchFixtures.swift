@@ -41,11 +41,11 @@ struct SeededGenerator: RandomNumberGenerator {
 }
 
 extension PhotoStore {
-    /// A search over this store with nobody named, where each text has the vector given. With `readingRows` it
-    /// reads every row, as an index with no block of vectors does.
-    func search(texts: [String: [Float]], readingRows: Bool = false) -> Search<IndexError> {
+    /// A search over this store with nobody named, where each text has the vector given. With `byID` the store
+    /// hands over every photo's id, as an index that cannot scan by row does.
+    func search(texts: [String: [Float]], byID: Bool = false) -> Search<IndexError> {
         Search(
-            index: readingRows ? RowsOnly(store: self) : self, people: FixedPeopleLookup<IndexError>([:]) { .io("nobody is called \($0)") }, model: .siglip2,
+            index: byID ? ByID(store: self) : self, people: FixedPeopleLookup<IndexError>([:]) { .io("nobody is called \($0)") }, model: .siglip2,
             backend: TextVectors(vectors: texts), isIndexing: { false })
     }
 
@@ -64,8 +64,8 @@ extension PhotoStore {
     }
 }
 
-/// A store as an index that keeps no block of vectors: every search over it reads the rows.
-struct RowsOnly: SearchIndex {
+/// A store as an index that cannot scan by row: every search over it is handed each photo's id.
+struct ByID: SearchIndex {
     let store: PhotoStore
 
     func settled(_ query: PhotoQuery) throws(IndexError) -> PhotoQuery { try store.settled(query) }
