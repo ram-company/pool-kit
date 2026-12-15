@@ -16,7 +16,7 @@ public struct PhotoLibrarySource: AssetSource {
     public static let sourceID = "photos"
     public var id: String { Self.sourceID }
 
-    /// Whether a thumbnail missing on this device may be fetched from iCloud.
+    /// Whether a picture, video or original missing on this device may be fetched from iCloud, to index or to show.
     public var fetchesFromICloud: Bool
     /// What the host has of the interfaces macOS does not document; nil reads through PhotoKit alone.
     let internals: (any PhotoLibraryInternals)?
@@ -464,16 +464,17 @@ public struct PhotoLibrarySource: AssetSource {
     @concurrent
     public func videoFrame(for asset: PhotoRecord, at time: Duration, longSide: CGFloat) async -> CGImage? {
         let loader = loader
+        let network = fetchesFromICloud
         guard case .success(let url)? = try? await Self.within(.seconds(60), { () async throws(ImageFailure) in
-            try await loader.videoFile(for: asset, allowsNetwork: true)
+            try await loader.videoFile(for: asset, allowsNetwork: network)
         }) else { return nil }
         return await VideoSampler.frame(at: url, time: time, longSide: longSide)
     }
 
-    /// Downloads from iCloud when needed.
+    /// Downloads from iCloud when needed and `fetchesFromICloud` allows it.
     @concurrent
     public func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage {
-        try await viewingImage(for: asset, longSide: longSide, network: true, timeout: .seconds(120))
+        try await viewingImage(for: asset, longSide: longSide, network: fetchesFromICloud, timeout: .seconds(120))
     }
 
     /// What Photos keeps on this device, without the network: a few seconds at most.

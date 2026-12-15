@@ -63,6 +63,20 @@ struct ImageLoadingTests {
         ])
     }
 
+    /// A source that may not fetch from iCloud asks for no download to show a photo or a video's frame either.
+    @Test func aSourceThatDoesNotFetchShowsOnlyWhatIsOnTheDevice() async {
+        let loader = FixedImageLoader(failure: .notOnDevice)
+        let source = PhotoLibrarySource(fetchesFromICloud: false, images: loader)
+
+        await #expect(throws: ImageFailure.notOnDevice) { try await source.image(for: Self.record("a"), longSide: 200) }
+        _ = await source.videoFrame(for: Self.record("v", kind: .video), at: .seconds(1), longSide: 200)
+
+        #expect(loader.calls == [
+            .image("a", ImageRequest(size: CGSize(width: 200, height: 150))),
+            .videoFile("v", allowsNetwork: false),
+        ])
+    }
+
     @Test func aLoadersFailureIsWhatTheViewerHears() async {
         let source = PhotoLibrarySource(images: FixedImageLoader(failure: .notOnDevice))
         await #expect(throws: ImageFailure.notOnDevice) { try await source.onDeviceImage(for: Self.record("a"), longSide: 200) }
