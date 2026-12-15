@@ -70,12 +70,11 @@ extension PhotoIndex {
         case paused
         /// A call was stopped, and none started after it.
         case stopped
+        /// Each call left waits for a change no wait on the clock brings: the face model installed, or what refused it
+        /// (`PhotoIndexError.isRetryable` false), such as a name the index lacks or access to the library.
+        case blocked
     }
 
-    /// Goes on with the text and face reading calls left unfinished, over the photos each named. A wake
-    /// reads text only from what is on the device, never fetching from iCloud, and never reads faces;
-    /// without `config.faces` nothing can read them, so their entry is dropped. Faces wait for their model, and the power
-    /// setting holds both as it holds a pass: a paused call starts none after it.
     /// Removes a text or face entry that asks what no job can ever read, and says whether it did: a version that
     /// wrote entries before checking them left such ones, and going on with one fails the same way each time.
     private func retiredAsUnreadable(_ work: UnfinishedWork) -> Bool {
@@ -93,31 +92,48 @@ extension PhotoIndex {
         }
     }
 
+    /// Goes on with the text and face reading calls left unfinished, over the photos each named. A wake
+    /// reads text only from what is on the device, never fetching from iCloud, and never reads faces;
+    /// without `config.faces` nothing can read them, so their entry is dropped. Faces wait for their model, and the power
+    /// setting holds both as it holds a pass: a paused call starts none after it.
     @discardableResult
     func resumeUnfinished(time: BackgroundTime) async -> ResumeOutcome {
         guard config.resumesUnfinishedWork else { return .went }
         let work = unfinished.filter { !retiredAsUnreadable($0) }
+        var ends = [ResumeOutcome]()
         if let text = work.first(where: { $0.kind == .text }) {
-            do throws(PhotoIndexError) {
-                let origin: PowerConditions.Origin = time.isWake ? .backgroundWake : .poolKit
-                if try await readTextJob(in: text.scope ?? PhotoQuery(), newest: text.newest, counts: nil, time: time, origin: origin).paused != nil { return .paused }
-            } catch {
-                if error.stopped { return .stopped }
+            let origin: PowerConditions.Origin = time.isWake ? .backgroundWake : .poolKit
+            let end = await Self.outcome { () async throws(PhotoIndexError) in
+                try await readTextJob(in: text.scope ?? PhotoQuery(), newest: text.newest, counts: nil, time: time, origin: origin).paused
+            }
+            if end == .paused || end == .stopped { return end }
+            ends.append(end)
+        }
+        if !time.isWake, let faces = work.first(where: { $0.kind == .faces }) {
+            if config.faces == nil {
+                WorkIntents(directory: config.directory).end(faces)
+            } else if config.faces?.isInstalled() != true {
+                // Not before the model is there.
+                ends.append(.blocked)
+            } else {
+                // PoolKit's run follows the power setting as a pass does.
+                let end = await Self.outcome { () async throws(PhotoIndexError) in
+                    try await readFaces(in: faces.scope ?? PhotoQuery(), newest: faces.newest, counts: nil, origin: .poolKit).paused
+                }
+                if end == .paused || end == .stopped { return end }
+                ends.append(end)
             }
         }
-        guard !time.isWake, let faces = work.first(where: { $0.kind == .faces }) else { return .went }
-        guard config.faces != nil else {
-            WorkIntents(directory: config.directory).end(faces)
-            return .went
-        }
-        // Not before the model is there; PoolKit's run follows the power setting as a pass does.
-        guard config.faces?.isInstalled() == true else { return .went }
+        return !ends.isEmpty && ends.allSatisfy { $0 == .blocked } ? .blocked : .went
+    }
+
+    /// How one call went on: paused, stopped, blocked by a refusal no wait changes, or went (a failure that may not recur included).
+    private static func outcome(of call: () async throws(PhotoIndexError) -> IndexPause?) async -> ResumeOutcome {
         do throws(PhotoIndexError) {
-            if try await readFaces(in: faces.scope ?? PhotoQuery(), newest: faces.newest, counts: nil, origin: .poolKit).paused != nil { return .paused }
+            return try await call() == nil ? .went : .paused
         } catch {
-            return error.stopped ? .stopped : .went
+            return error.stopped ? .stopped : error.isRetryable ? .went : .blocked
         }
-        return .went
     }
 
     func maintenance() throws(PhotoIndexError) -> Maintenance {
