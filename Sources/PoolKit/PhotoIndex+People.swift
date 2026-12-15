@@ -77,8 +77,9 @@ extension PhotoIndex {
     /// next call. It reads the stills `query`'s filters leave in (every one by default; its texts, order
     /// and paging are not used), newest first, screenshots only when its `kinds` ask for them, and each
     /// photo once for each model. A photo that cannot be loaded or read now counts as `unreadable` and
-    /// waits for the next call. Photos on the device are read first and photos only in iCloud after, those most likely to
-    /// show a person first (scored once from their search vectors, when the index holds them). Once the app reads
+    /// waits for the next call. Unread stills are read a run of the newest 1,000 at a time, newest run first: inside a run
+    /// the photos on the device first, then the photos only in iCloud, those most likely to show a person first (scored
+    /// once from their search vectors, when the index holds them). Once the app reads
     /// text (`readText(in:)` has read some), each photo's unread text is read from the same picture, so a photo only in
     /// iCloud is downloaded once for both.
     ///

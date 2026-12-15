@@ -425,9 +425,10 @@ public final class PhotoIndex: Sendable, Observable {
     /// It goes through the same writer as `index()`: asked while a pass or another text job of the
     /// directory runs in this process, it waits for its turn, and while another process indexes the
     /// directory it throws `IndexError.indexerRunning`. Cancel the task to leave: the call throws
-    /// `.indexing(.cancelled)`, the text saved so far stays, and the next call reads the rest. Photos on the device
-    /// are read first, newest first, and photos only in iCloud after, those most likely to hold text first (scored once
-    /// from their search vectors, when the index holds them). As before a
+    /// `.indexing(.cancelled)`, the text saved so far stays, and the next call reads the rest. Unread photos
+    /// are read a run of the newest 1,000 at a time, newest run first: inside a run the photos on the device first, newest
+    /// first, then the photos only in iCloud, those most likely to hold text first (scored once from their search
+    /// vectors, when the index holds them). As before a
     /// pass, photos the person no longer shares leave the index first. A filter by person is refused.
     /// When `config.power` pauses it (by default only when the device is seriously hot), the call returns with the text
     /// read so far and `paused` set, `status` says `.paused`, and the job stays in `unfinished` for later.
