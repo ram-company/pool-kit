@@ -100,6 +100,9 @@ extension String {
             configuration.busyMode = .callback(busy)
             // SQLite's own lower() folds ASCII only and knows nothing of composed letters.
             configuration.prepareDatabase { db in
+                // A search reads every vector: mapped, a reader takes them from the file's own pages instead of
+                // copying each into its cache. Measured on 50,000 photos; a writer gains nothing from it.
+                if db.configuration.readonly { try db.execute(sql: "PRAGMA mmap_size = \(Self.readerMappedBytes)") }
                 db.add(function: DatabaseFunction("name_key", argumentCount: 1, pure: true) { values in
                     String.fromDatabaseValue(values[0])?.nameKey
                 })
@@ -144,6 +147,10 @@ extension String {
     static let walPagesBeforeCopy = 10_000
     /// What the log file is cut back to when the writer starts it over after a copy.
     static let walBytesKept = 4 * 1_048_576
+
+    /// How much of the index a reading connection maps at most: the whole of one of some 100,000 photos. What lies
+    /// beyond it is read as before.
+    static let readerMappedBytes = 256 * 1_048_576
 
     /// Opening waits at most 2 s for another writer: nothing can stop it before the store exists.
     static let openingBusyTries = 200
