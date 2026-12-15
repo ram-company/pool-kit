@@ -30,9 +30,11 @@ Sources/PoolPhotoLibrary            Implementation: the Apple Photos library on 
                                     and every kind of change to it, one change block each; each photo's bytes, every resource summed
                                     (`PHAssetResource.dataSize`, OS 27 only); Photos' history of changes
                                     under full access (the saved position is the archived token after a byte for the fields its listing read);
-                                    a first listing sorted newest first and handed over in runs of 256, then 1,024, the photos a start
-                                    order's dates, kinds and favourites name fetched ahead of it by predicate, 4,096 at most;
-                                    its content signature's format is the interface's, since pool-kit-spi reads it too
+                                    The first listing returns the newest photos first in runs of 256, then 1,024. Date, kind and
+                                    favourite predicates can fetch up to 4,096 priority photos ahead of the listing.
+                                    The source shares its content signature format with pool-kit-spi. For iCloud photos, jobs ask
+                                    Photos for an image at the requested size. They fetch the file only if that image is too small.
+                                    A network failure or timeout ends the request.
 Sources/PoolSourcesTesting          InMemoryAssetSource, a fake source for tests and previews; ChangeableSource, one
                                     that makes changes to photos and albums held in memory; SharingSource, one whose person
                                     changes which photos they share; FixedImageLoader, which records what it is asked;
@@ -170,14 +172,15 @@ Sources/PoolIndexPipeline           Implementation: Indexer<Failure>, the pass (
                                     its saved position, else a whole listing with the position asked before it; the local and remote lanes,
                                     one encoder per compute unit at once) and its jobs (runJob, creators, places, text, faces through a FaceReading,
                                     categories) on the IndexStore protocols, generic over what its collaborators throw.
-                                    A source never listed whole that can chunk its listing is embedded beside it: the listing
-                                    and its saves on one side, the lanes on the other (`EarlyListing`), the lanes waiting for
-                                    the listing when they have caught up and looking once more from the top when it ends; one
-                                    `StatusGate`, so a status never goes back from the embedding to the listing; a vector made
-                                    from pixels the listing found changed is never saved. The feeder takes the photos
-                                    `IndexOptions.startingWith` (`package`) names first, asked before every page of 256, then the
-                                    rest, newest first. A text or face job that may download reads its unread stills a run of
-                                    1,000 at a time, newest run first, the device's photos first inside each (`runs`);
+                                    EarlyListing lets the first listing and embedding run together. Workers wait when they catch
+                                    up and scan again from the top when listing ends. StatusGate prevents a return to listing
+                                    status after embedding starts. Changes to the pixels invalidate any vector made from the old image.
+                                    The feeder checks IndexOptions.startingWith before each page of 256. It embeds matches first,
+                                    then the remaining photos, newest first.
+                                    With downloads enabled, face and text jobs process unread stills in runs of 1,000, newest run
+                                    first. Each run reads local photos before iCloud photos. With alsoText, a face job reads unread
+                                    text from the same image. PoolKit enables this when the index has read text or a text job is
+                                    unfinished. Text reads leave two pool threads free on a phone and four on a Mac.
                                     WorkQueue. Defaults of 3 encoders and 16/48 workers are Mac measurements: PoolConfig's
                                     standard IndexOptions on iOS and visionOS has 1 encoder and 10/10 workers
 Sources/PoolTextVision              Implementation: TextReader, PoolIndex's TextReading on Vision's RecognizeTextRequest
