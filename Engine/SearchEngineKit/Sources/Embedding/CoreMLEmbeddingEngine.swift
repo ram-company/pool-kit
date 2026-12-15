@@ -30,8 +30,9 @@ final class CoreMLEmbeddingEngine {
 
     // MARK: Computed Properties
 
+    /// True too for a GPU stand-in let go early: its batches wait for the Neural Engine version.
     var isImageModelLoaded: Bool {
-        imageModel != nil
+        imageComputeMode != nil
     }
 
     var isTextModelLoaded: Bool {
@@ -52,7 +53,8 @@ final class CoreMLEmbeddingEngine {
     private(set) var textComputeMode: IndexingComputeMode?
 
     /// The loaded image model is a CPU + GPU copy standing in for `imageComputeMode` while the Neural Engine version
-    /// compiles in the background (`ImageModelLoadPlan.gpuStandIn`).
+    /// compiles in the background (`ImageModelLoadPlan.gpuStandIn`). It stays set with no `imageModel` once
+    /// `releaseGPUStandIn()` let the copy go, until the Neural Engine version takes its place.
     private(set) var isImageModelStandIn = false
 
     private var imageModel: MLModel?
@@ -230,7 +232,7 @@ final class CoreMLEmbeddingEngine {
             }
             try self.install(loaded, mode: mode, isStandIn: plan == .gpuStandIn)
             if plan == .gpuStandIn {
-                self.startNeuralEngineUpgrade(mode: mode, generation: generation)
+                self.startNeuralEngineUpgrade(mode: mode)
             }
             try Task.checkCancellation()
         }
@@ -343,6 +345,16 @@ final class CoreMLEmbeddingEngine {
         releaseImageModel()
     }
 
+    /// Lets a GPU stand-in go at once: iOS refuses the GPU to an app that left the foreground, and the copy is the
+    /// first memory to give back. Its mode stays loaded, so batches wait for the Neural Engine version.
+    func releaseGPUStandIn() {
+        guard isImageModelStandIn, imageModel != nil else {
+            return
+        }
+        imageModel = nil
+        log.info("LocalSearch: image model GPU stand-in released")
+    }
+
     /// Whether this install has compiled the image model for `mode`'s Neural Engine load, so loading it again is quick.
     func isImageModelCompiled(mode: IndexingComputeMode) -> Bool {
         let fasterCompile = CoreMLModelConfiguration.appliesFasterCompile(to: mode.mlComputeUnits)
@@ -373,7 +385,7 @@ final class CoreMLEmbeddingEngine {
     }
 
     func prepareImageBatch(_ images: [PlatformImage]) async throws -> ImageBatchInput {
-        guard imageModel != nil, let batchSize = imageBatchSize else {
+        guard let batchSize = imageBatchSize else {
             throw EmbedderError.modelResourcesMissing
         }
         let multiArray = try imageInputPool?.checkoutBuffer() ?? Self.makeImageBatchBuffer(
@@ -404,11 +416,14 @@ final class CoreMLEmbeddingEngine {
     }
 
     func runImageBatchPrediction(_ input: ImageBatchInput) async throws -> [[Float]?] {
-        guard let imageModel else {
-            imageInputPool?.returnBuffer(input.multiArray)
-            throw EmbedderError.modelResourcesMissing
-        }
         let pool = imageInputPool
+        let imageModel: MLModel
+        do {
+            imageModel = try await servingImageModel()
+        } catch {
+            pool?.returnBuffer(input.multiArray)
+            throw error
+        }
         let outputFeatureName = imageOutputFeatureName
         let predictState = signposter.beginInterval(
             "ane.predict",
@@ -434,11 +449,22 @@ final class CoreMLEmbeddingEngine {
     }
 
     func embed(image: [PlatformImage]) async throws -> [[Float]?] {
-        guard let imageModel, let batchSize = imageBatchSize else {
+        let servedByStandIn = isImageModelStandIn
+        do {
+            return try await embed(image, on: servingImageModel())
+        } catch where servedByStandIn && error.indicatesBackgroundGPUDenial {
+            // The app left the foreground with the batch on the GPU: it runs again on the Neural Engine version.
+            releaseGPUStandIn()
+            return try await embed(image, on: servingImageModel())
+        }
+    }
+
+    private func embed(_ images: [PlatformImage], on imageModel: MLModel) async throws -> [[Float]?] {
+        guard let batchSize = imageBatchSize else {
             throw EmbedderError.modelResourcesMissing
         }
         return try await Self.embedImageBatch(
-            image,
+            images,
             coreMLModel: imageModel,
             batchSize: batchSize,
             inputName: imageInputName,
@@ -447,6 +473,18 @@ final class CoreMLEmbeddingEngine {
             inferenceScheduler: inferenceScheduler,
             embeddingModel: model,
         )
+    }
+
+    /// The model a batch runs on. After `releaseGPUStandIn()` that is the Neural Engine version, once its compile ends.
+    private func servingImageModel() async throws -> MLModel {
+        // Polled: a task's value cannot be left when the caller is cancelled, and the compile runs for half a minute.
+        while imageModel == nil, isImageModelStandIn, neuralEngineUpgradeTask != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard let imageModel else {
+            throw EmbedderError.modelResourcesMissing
+        }
+        return imageModel
     }
 
     private func releaseImageModel() {
@@ -481,13 +519,15 @@ final class CoreMLEmbeddingEngine {
 
     /// Compiles `mode` for the Neural Engine at background priority on its own permit, then replaces the GPU stand-in
     /// between batches. A batch already running keeps the model it started with, and the input buffers stay, so
-    /// nothing in flight is dropped or repeated. When the stand-in is gone by then (a mode change, an unload), the
-    /// compile is still remembered, so the next load of that mode is direct.
-    private func startNeuralEngineUpgrade(mode: IndexingComputeMode, generation: UInt) {
+    /// nothing in flight is dropped or repeated. When the stand-in is gone by then (a mode change, an unload, the
+    /// engine itself), the compile is still remembered, so the next load of that mode is direct. A stand-in loaded
+    /// while a compile of its mode is under way is replaced by that one.
+    private func startNeuralEngineUpgrade(mode: IndexingComputeMode) {
         if neuralEngineUpgradeTask != nil, neuralEngineUpgradeMode == mode {
             return
         }
         let modelName = descriptor.imageBatchModelName
+        let compileMarker = compileMarker
         neuralEngineUpgradeMode = mode
         neuralEngineUpgradeTask = Task(priority: .background) { @EmbeddingActor [weak self] in
             defer {
@@ -515,17 +555,19 @@ final class CoreMLEmbeddingEngine {
                     "mode": "\(mode)",
                     "error": error.localizedDescription,
                 ])
+                // A stand-in let go early has nothing left to serve its mode: the next load starts over.
+                if let self, self.imageModel == nil, self.isImageModelStandIn, self.imageComputeMode == mode {
+                    self.releaseImageModel()
+                }
                 return
             }
             let milliseconds = Int(startedAt.duration(to: .now) / .milliseconds(1))
+            compileMarker.markCompiled(model: modelName, mode: mode, fasterCompile: compiledFaster)
             guard let self else {
                 return
             }
-            compileMarker.markCompiled(model: modelName, mode: mode, fasterCompile: compiledFaster)
             let swaps = ImageModelLoadPlan.canSwap(
                 upgradeMode: mode,
-                upgradeGeneration: generation,
-                currentGeneration: imagePreparationGeneration,
                 currentMode: imageComputeMode,
                 currentIsStandIn: isImageModelStandIn,
                 currentBatchSize: imageBatchSize,

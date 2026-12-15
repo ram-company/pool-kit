@@ -34,16 +34,14 @@ enum ImageModelLoadPlan: Equatable, Sendable {
 
     /// Whether a finished Neural Engine load may replace the stand-in. Each batch holds its own model reference from
     /// the moment it starts, so the swap never drops or repeats a batch in flight; the packed input buffers are
-    /// shared, so the batch size must match.
+    /// shared, so the batch size must match. An unload leaves no stand-in, so nothing comes back after one; a
+    /// stand-in loaded again since is replaced like the first.
     static func canSwap(upgradeMode: IndexingComputeMode,
-                        upgradeGeneration: UInt,
-                        currentGeneration: UInt,
                         currentMode: IndexingComputeMode?,
                         currentIsStandIn: Bool,
                         currentBatchSize: Int?,
                         upgradeBatchSize: Int?) -> Bool {
-        upgradeGeneration == currentGeneration
-            && currentIsStandIn
+        currentIsStandIn
             && currentMode == upgradeMode
             && currentBatchSize != nil
             && currentBatchSize == upgradeBatchSize
