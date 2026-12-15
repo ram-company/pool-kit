@@ -79,8 +79,8 @@ enum GPUStandIn: Equatable, Sendable {
     func after(_ event: Event) -> GPUStandIn {
         switch (self, event) {
         case (_, .memoryWarning), (.released, _): .released
-        case (_, .enteredBackground): .released
-        case (_, .enteredForeground): self
+        case (_, .enteredBackground): .held
+        case (_, .enteredForeground): .serving
         }
     }
 
