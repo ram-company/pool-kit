@@ -33,10 +33,10 @@ nonisolated final class CoreMLModelPreparationGate: Sendable {
 
     // MARK: Properties
 
-    /// How long one preparation keeps the others waiting. A Core ML load cannot be cancelled, and one that never
-    /// returns would otherwise hold its permit for the life of the process. Twice the longest compile on record,
-    /// 330 s on an iPhone Air.
-    private let permitLimit: Duration
+    /// How long one preparation keeps the others waiting, counted while the process runs. A Core ML load cannot be
+    /// cancelled, and one that never returns would otherwise hold its permit for the life of the process; past the
+    /// limit the next preparation runs beside it. Twice the longest compile on record, 330 s on an iPhone Air.
+    let permitLimit: Duration
 
     private let state = Mutex(State())
 
@@ -62,7 +62,7 @@ nonisolated final class CoreMLModelPreparationGate: Sendable {
             }
         }
         let limit = Task { [permitLimit] in
-            guard (try? await Task.sleep(for: permitLimit)) != nil else {
+            guard (try? await Task.sleep(for: permitLimit, clock: .suspending)) != nil else {
                 return
             }
             giveUp()

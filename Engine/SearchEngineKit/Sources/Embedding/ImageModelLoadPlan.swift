@@ -84,12 +84,11 @@ enum GPUStandIn: Equatable, Sendable {
         }
     }
 
-    /// A released copy has only the compile to wait for; a held one serves again when the app comes back.
+    /// A copy that takes no batch is worth waiting behind only while the Neural Engine version still compiles.
     func batch(compiling: Bool) -> Batch {
         switch self {
         case .serving: .runsOnGPU
-        case .held: .waits
-        case .released: compiling ? .waits : .fails
+        case .held, .released: compiling ? .waits : .fails
         }
     }
 }

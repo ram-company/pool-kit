@@ -70,6 +70,9 @@ final class CoreMLEmbeddingEngine {
     /// The background Neural Engine compile that replaces the stand-in, and the mode it compiles.
     private var neuralEngineUpgradeTask: Task<Void, Never>?
     private var neuralEngineUpgradeMode: IndexingComputeMode?
+    private var neuralEngineUpgradeStart = SuspendingClock.now
+    /// Counts the app's returns to the foreground, so a GPU refusal from before one does not hold the copy after it.
+    private var foregroundReturns: UInt = 0
     private let compileMarker = NeuralEngineCompileMarker()
 
     private var imageInputName = "colorImage"
@@ -353,13 +356,16 @@ final class CoreMLEmbeddingEngine {
         guard let before = standIn else {
             return
         }
+        if event == .enteredForeground {
+            foregroundReturns &+= 1
+        }
         let after = before.after(event)
         guard after != before else {
             return
         }
         log.info("LocalSearch: image model GPU stand-in \(after)")
-        // A copy released after its compile failed leaves nothing to wait for: the next load starts over.
-        if after == .released, !isCompilingStandInsMode {
+        // A copy that stops serving after its compile failed leaves nothing to wait for: the next load starts over.
+        if after.batch(compiling: isCompilingStandInsMode) == .fails {
             releaseImageModel()
             return
         }
@@ -464,11 +470,15 @@ final class CoreMLEmbeddingEngine {
 
     func embed(image: [PlatformImage]) async throws -> [[Float]?] {
         let servedByStandIn = isImageModelStandIn
+        let returnsBefore = foregroundReturns
         do {
             return try await embed(image, on: servingImageModel())
         } catch where servedByStandIn && error.indicatesBackgroundGPUDenial {
-            // The app left the foreground with the batch on the GPU: it runs again once a model may take it.
-            standInHeard(.enteredBackground)
+            // The app left the foreground with the batch on the GPU: it runs again once a model may take it. A refusal
+            // that arrives after the app came back holds nothing.
+            if foregroundReturns == returnsBefore {
+                standInHeard(.enteredBackground)
+            }
             return try await embed(image, on: servingImageModel())
         }
     }
@@ -489,8 +499,10 @@ final class CoreMLEmbeddingEngine {
         )
     }
 
+    /// A compile past the limit of its turn is taken for one that never returns: nothing waits behind it any longer.
     private var isCompilingStandInsMode: Bool {
         neuralEngineUpgradeTask != nil && neuralEngineUpgradeMode == imageComputeMode
+            && neuralEngineUpgradeStart.duration(to: .now) < CoreMLModelPreparationGate.neuralEngineUpgrade.permitLimit
     }
 
     /// The model a batch runs on: never a GPU copy that is not serving.
@@ -500,6 +512,10 @@ final class CoreMLEmbeddingEngine {
             try await Task.sleep(for: .milliseconds(50))
         }
         guard let imageModel, standIn?.batch(compiling: isCompilingStandInsMode) != .fails else {
+            // A copy with nothing to wait for is unloaded, so the next load starts over.
+            if standIn != nil {
+                releaseImageModel()
+            }
             throw EmbedderError.modelResourcesMissing
         }
         return imageModel
@@ -547,6 +563,7 @@ final class CoreMLEmbeddingEngine {
         let modelName = descriptor.imageBatchModelName
         let compileMarker = compileMarker
         neuralEngineUpgradeMode = mode
+        neuralEngineUpgradeStart = .now
         neuralEngineUpgradeTask = Task(priority: .background) { @EmbeddingActor [weak self] in
             defer {
                 if let self, self.neuralEngineUpgradeMode == mode {
@@ -573,8 +590,8 @@ final class CoreMLEmbeddingEngine {
                     "mode": "\(mode)",
                     "error": error.localizedDescription,
                 ])
-                // A released copy has nothing left to serve its mode: the next load starts over.
-                if let self, self.standIn == .released, self.imageComputeMode == mode {
+                // A copy that is not serving has nothing left to wait for: the next load starts over.
+                if let self, let standIn = self.standIn, standIn != .serving, self.imageComputeMode == mode {
                     self.releaseImageModel()
                 }
                 return

@@ -4,7 +4,7 @@ import Testing
 /// Model loads take turns; a Core ML load cannot be cancelled, so one that never returns must not keep its turn for good.
 @Suite struct ModelPreparationGateTests {
     @Test(.timeLimit(.minutes(1))) func aPreparationThatNeverReturnsGivesUpItsTurnAfterTheLimit() async throws {
-        let gate = CoreMLModelPreparationGate(permitLimit: .milliseconds(100))
+        let gate = CoreMLModelPreparationGate(permitLimit: .seconds(2))
         let (never, stuck) = AsyncStream.makeStream(of: Void.self)
         let (entered, enter) = AsyncStream.makeStream(of: Void.self)
         let first = Task {
@@ -16,7 +16,7 @@ import Testing
         for await _ in entered { break }
         let next = Task { try await gate.withPermit { true } }
         let waited = Task {
-            try await Task.sleep(for: .seconds(5))
+            try await Task.sleep(for: .seconds(20))
             next.cancel()
         }
         #expect(try await next.value)
@@ -24,13 +24,16 @@ import Testing
         // The first returns late, with its turn long given up: it must not end the turn of whoever holds one now.
         let running = Running()
         let (held, hold) = AsyncStream.makeStream(of: Void.self)
+        let (holding, holds) = AsyncStream.makeStream(of: Void.self)
         let third = Task {
             try await gate.withPermit {
                 await running.enter()
+                holds.yield()
                 for await _ in held { }
                 await running.leave()
             }
         }
+        for await _ in holding { break }
         stuck.finish()
         try await first.value
         let fourth = Task {
@@ -39,7 +42,8 @@ import Testing
                 await running.leave()
             }
         }
-        try await Task.sleep(for: .milliseconds(30))
+        // Well inside the third's own limit.
+        try await Task.sleep(for: .milliseconds(100))
         hold.finish()
         try await third.value
         try await fourth.value

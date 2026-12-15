@@ -68,9 +68,14 @@ import Testing
     @Test func aCopyLetGoForMemoryWaitsForTheCompileAndNeverComesBack() {
         let released = GPUStandIn.serving.after(.memoryWarning)
         #expect(released.batch(compiling: true) == .waits)
-        #expect(released.batch(compiling: false) == .fails)
         #expect(released.after(.enteredBackground).after(.enteredForeground) == released)
         #expect(GPUStandIn.held.after(.memoryWarning) == released)
+    }
+
+    /// A compile that failed, or never returns, leaves a copy that takes no batch with nothing to wait for.
+    @Test func aCopyThatTakesNoBatchIsNotWaitedBehindOnceNothingCompiles() {
+        #expect(GPUStandIn.released.batch(compiling: false) == .fails)
+        #expect(GPUStandIn.held.batch(compiling: false) == .fails)
     }
 
     @Test func theCompiledModelReplacesOnlyAStandInOfItsModeAndBatchSize() {
