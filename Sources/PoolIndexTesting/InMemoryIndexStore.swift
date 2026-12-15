@@ -483,9 +483,9 @@ import Synchronization
         }
     }
 
-    public func photosAwaitingWatches(limit: Int) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, firstStored: Date?, vector: [Float]?)] {
+    public func photosAwaitingWatches(limit: Int, vectors: Bool) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, firstStored: Date?, vector: [Float]?)] {
         try access { state in
-            state.awaitingWatches.sorted().prefix(limit).compactMap { row in state.photos[row].map { (row, $0.record, $0.firstStored, $0.vector) } }
+            state.awaitingWatches.sorted().prefix(limit).compactMap { row in state.photos[row].map { (row, $0.record, $0.firstStored, vectors ? $0.vector : nil) } }
         }
     }
 

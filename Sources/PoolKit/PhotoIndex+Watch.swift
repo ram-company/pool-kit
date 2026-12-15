@@ -107,12 +107,17 @@ extension PhotoIndex {
         var targets: [(watch: Watch, vector: [Float], bar: Double)]?
         while true {
             if Task.isCancelled { throw .indexing(.cancelled) }
-            let waiting: [(rowID: Int64, record: PhotoRecord, firstStored: Date?, vector: [Float]?)]
-            do throws(IndexError) { waiting = try store.photosAwaitingWatches(limit: 512) } catch { throw .index(error) }
+            var waiting: [(rowID: Int64, record: PhotoRecord, firstStored: Date?, vector: [Float]?)]
+            do throws(IndexError) { waiting = try store.photosAwaitingWatches(limit: 512, vectors: false) } catch { throw .index(error) }
             guard !waiting.isEmpty else { return }
-            // Only a photo added after a watch began can match it: a first index of a library asks the model nothing.
+            // Only a photo added after a watch began can match it: a first index of a library reads no vector and asks
+            // the model nothing.
             let earliest = stored.map(\.since).min() ?? .distantFuture
             let mayMatch = waiting.contains { Self.joined($0.record, firstStored: $0.firstStored).map { $0 >= earliest } ?? false }
+            if mayMatch {
+                // The same page: this writer is the only one that ends a wait.
+                do throws(IndexError) { waiting = try store.photosAwaitingWatches(limit: 512, vectors: true) } catch { throw .index(error) }
+            }
             if mayMatch, targets == nil { targets = try await watchTargets(stored) }
             let targets = mayMatch ? targets ?? [] : []
             var matches = [(id: String, watch: String, rowID: Int64, score: Double)]()
