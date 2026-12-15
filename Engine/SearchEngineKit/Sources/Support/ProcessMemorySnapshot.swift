@@ -5,23 +5,9 @@ import Foundation
 
 struct ProcessMemorySnapshot: Sendable, Equatable {
 
-    // MARK: Computed Properties
-
-    var breadcrumbData: [String: Int] {
-        var data = [String: Int]()
-        if let availableBytes {
-            data["available_mb"] = Int(availableBytes / 1_048_576)
-        }
-        if let footprintBytes {
-            data["footprint_mb"] = Int(footprintBytes / 1_048_576)
-        }
-        return data
-    }
-
     // MARK: Properties
 
     let footprintBytes: UInt64? // task_vm_info.phys_footprint, the value jetsam kills on
-    let availableBytes: UInt64? // os_proc_available_memory(); nil on macOS, which has no per-process limit
 
     // MARK: Static Functions
 
@@ -57,16 +43,7 @@ struct ProcessMemorySnapshot: Sendable, Equatable {
                 task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), rebound, &count)
             }
         }
-        let footprintBytes = result == KERN_SUCCESS ? info.phys_footprint : nil
-        #if os(macOS)
-        let availableBytes: UInt64? = nil
-        #else
-        let availableBytes: UInt64? = UInt64(os_proc_available_memory())
-        #endif
-        return ProcessMemorySnapshot(
-            footprintBytes: footprintBytes,
-            availableBytes: availableBytes,
-        )
+        return ProcessMemorySnapshot(footprintBytes: result == KERN_SUCCESS ? info.phys_footprint : nil)
     }
 
 }
