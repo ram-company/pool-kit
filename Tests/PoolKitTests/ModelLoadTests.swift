@@ -23,6 +23,7 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
     }
 
     var compiles: Int { state.withLock { $0.compiles } }
+    func fail(with failure: ModelError?) { state.withLock { $0.failure = failure } }
     var seenDuringLoad: [ModelLoad] { state.withLock { $0.seenDuringLoad } }
 
     var imageSide: CGFloat { base.imageSide }
@@ -101,6 +102,52 @@ final class CompilingBackend: EmbeddingBackend, Sendable {
         try await installing.prepare()
         #expect(startedBeside.withLock { $0 } == [false, true])
         #expect(backend.compiles == 1 && installing.modelLoad == .loaded)
+    }
+
+    /// A second load of the model beside the first compiles it twice: calls that overlap wait for the one compile, and
+    /// both leave with how it ended.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func overlappingPreparesShareOneCompileAndHowItEnded() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let backend = CompilingBackend(base: SlowBackend(delay: .zero, batches: .init()), failure: .loadFailed("no Neural Engine"))
+        let compiling = SlowBackend.Batches(held: true)
+        backend.whileCompiling.withLock { $0 = { await compiling.start() } }
+        let photos = try index(backend)
+        let first = Task { try await photos.prepare() }
+        await compiling.firstStarted()
+        let second = Task { [config = photos.config] in try await PhotoIndex(config: config).prepare() }
+        // Long enough for the second call to start a compile of its own, if it would.
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        while backend.compiles == 1, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        compiling.release()
+        try await first.value
+        try await second.value
+        #expect(backend.compiles == 1)
+        guard case .failed(let error) = photos.modelLoad else { Issue.record("modelLoad \(photos.modelLoad)"); return }
+        #expect(error.code == "model.load_failed")
+        // A compile that failed is not kept: the next call compiles again.
+        backend.fail(with: nil)
+        try await photos.prepare()
+        #expect(backend.compiles == 2 && photos.modelLoad == .loaded)
+    }
+
+    /// A call that leaves a compile another call still waits for does not stop it.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aCallThatLeavesASharedCompileLeavesItRunningForTheOther() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let backend = CompilingBackend(base: SlowBackend(delay: .zero, batches: .init()))
+        let compiling = SlowBackend.Batches(held: true)
+        backend.whileCompiling.withLock { $0 = { await compiling.start() } }
+        let photos = try index(backend)
+        let first = Task { try await photos.prepare() }
+        await compiling.firstStarted()
+        let second = Task { [config = photos.config] in try await PhotoIndex(config: config).prepare() }
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        while backend.compiles == 1, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        first.cancel()
+        let left = await first.result
+        guard case .failure(let error) = left, (error as? PhotoIndexError)?.code == "model.cancelled" else { Issue.record("left with \(left)"); return }
+        compiling.release()
+        try await second.value
+        #expect(backend.compiles == 1 && photos.modelLoad == .loaded)
     }
 
     /// An install that fails beside a compile is the call's error at once: prepare() does not wait for the compile.
