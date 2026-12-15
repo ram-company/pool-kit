@@ -151,9 +151,10 @@ extension PhotoIndex {
                     if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
                     do throws(SourceError) { try config.photoLibrary?.requireAccess() } catch { throw .source(error) }
                     // Written at once when the index holds every name the call filters by, so a kill while the library is
-                    // listed leaves the job owed; else once the listing has brought them.
+                    // listed leaves the job owed; else once the listing has brought them. An unfinished job is replaced
+                    // only then: the listing may yet take away a name the index still holds.
                     let known = config.photoLibrary.map { (try? request.scope(in: store, of: $0)) != nil } ?? true
-                    if known { intent = request.begin(in: intents) }
+                    if known, !intents.all.contains(where: { $0.kind == .faces }) { intent = request.begin(in: intents) }
                     let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
                     let summary = try await readFaces(
                         store, request, noting: &intent, in: intents, setup: setup, counts: counts, network: network, pause: pause, publish: publish)
@@ -197,7 +198,15 @@ extension PhotoIndex {
                 }
             }
             _ = try listed.get()
-            let scope = try request.scope(in: store, of: source)
+            let scope: PhotoQuery
+            do throws(PhotoIndexError) {
+                scope = try request.scope(in: store, of: source)
+            } catch {
+                // Refused after all: the entry written before the listing is not a job to go on with.
+                if let written = intent { intents.end(written) }
+                intent = nil
+                throw error
+            }
             intent = intent ?? request.begin(in: intents)
             // Counted once the library is listed, so the newest photos include those it just found.
             var oldest: PendingCursor?

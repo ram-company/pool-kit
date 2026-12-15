@@ -75,10 +75,27 @@ extension PhotoIndex {
     /// reads text only from what is on the device, never fetching from iCloud, and never reads faces;
     /// without `config.faces` nothing can read them, so their entry is dropped. Faces wait for their model, and the power
     /// setting holds both as it holds a pass: a paused call starts none after it.
+    /// Removes a text or face entry that asks what no job can ever read, and says whether it did: a version that
+    /// wrote entries before checking them left such ones, and going on with one fails the same way each time.
+    private func retiredAsUnreadable(_ work: UnfinishedWork) -> Bool {
+        do throws(PhotoIndexError) {
+            let scope = work.scope ?? PhotoQuery()
+            switch work.kind {
+            case .text: _ = try ReadingRequest.text(in: scope, newest: work.newest)
+            case .faces: _ = try ReadingRequest.faces(in: scope, newest: work.newest)
+            case .index: break
+            }
+            return false
+        } catch {
+            WorkIntents(directory: config.directory).end(work)
+            return true
+        }
+    }
+
     @discardableResult
     func resumeUnfinished(time: BackgroundTime) async -> ResumeOutcome {
         guard config.resumesUnfinishedWork else { return .went }
-        let work = unfinished
+        let work = unfinished.filter { !retiredAsUnreadable($0) }
         if let text = work.first(where: { $0.kind == .text }) {
             do throws(PhotoIndexError) {
                 let origin: PowerConditions.Origin = time.isWake ? .backgroundWake : .poolKit

@@ -578,6 +578,66 @@ import Testing
         await #expect { try await PhotoIndex(config: denied).readFaces() } throws: { ($0 as? PhotoIndexError)?.code == "source.access_denied" }
         #expect(index.unfinished == owed)
     }
+
+    /// The index may still hold a name the library has dropped: the call is refused once the listing says so, and by
+    /// then it must not have replaced the unfinished job.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFaceQueryRefusedOnlyAfterTheListingLeavesTheUnfinishedJobAlone() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var library: AlbumSource?
+        var broken = try config { records, images in
+            let source = AlbumSource(
+                base: InMemoryAssetSource(records: records, images: images), albums: [PhotoAlbum(id: "trip", title: "Trip", kind: .album, photoIDs: ["photo-0"])])
+            library = source
+            return source
+        }
+        broken.faces = FaceSetup(source: "made-up", makeReader: { () throws(FaceModelError) -> any FaceReading in throw .unreadable("gone") }) { _ in
+            PoolFaceGrouper.tuned(for: "made-up")
+        }
+        let index = PhotoIndex(config: broken)
+        try await index.index(options: broken.indexOptions, origin: .backgroundWake)
+        await #expect(throws: PhotoIndexError.self) { try await index.readFaces(newest: 3) }
+        let owed = index.unfinished
+        #expect(owed.first { $0.kind == .faces }?.newest == 3)
+        try #require(library).albumList.withLock { $0 = [] }
+        var trip = PhotoQuery()
+        trip.albums = ["Trip"]
+        await #expect { try await index.readFaces(in: trip) } throws: { ($0 as? PhotoIndexError)?.code == "index.unknown_name" }
+        #expect(index.unfinished == owed)
+    }
+
+    /// The face job over the library leaves screenshots out, so it does not cover a call that asks for them. One entry
+    /// is kept for a kind: the later call's.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aFaceJobOverScreenshotsIsNotedThoughOneOverTheLibraryIsUnfinished() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var broken = try config()
+        broken.faces = FaceSetup(source: "made-up", makeReader: { () throws(FaceModelError) -> any FaceReading in throw .unreadable("gone") }) { _ in
+            PoolFaceGrouper.tuned(for: "made-up")
+        }
+        let index = PhotoIndex(config: broken)
+        try await index.index(options: broken.indexOptions, origin: .backgroundWake)
+        await #expect(throws: PhotoIndexError.self) { try await index.readFaces() }
+        var screenshots = PhotoQuery()
+        screenshots.kinds = [.screenshot]
+        await #expect(throws: PhotoIndexError.self) { try await index.readFaces(in: screenshots) }
+        #expect(index.unfinished.first { $0.kind == .faces }?.scope == screenshots)
+    }
+}
+
+/// A source whose albums the test changes between listings.
+private final class AlbumSource: AssetSource {
+    let base: InMemoryAssetSource
+    let albumList: Mutex<[PhotoAlbum]>
+
+    init(base: InMemoryAssetSource, albums: [PhotoAlbum]) {
+        self.base = base
+        albumList = Mutex(albums)
+    }
+
+    var id: String { base.id }
+    func requireAccess() throws(SourceError) { try base.requireAccess() }
+    func assets() async throws(SourceError) -> [PhotoRecord] { try await base.assets() }
+    func albums() async throws(SourceError) -> [PhotoAlbum] { albumList.withLock { $0 } }
+    func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage { try await base.image(for: asset, longSide: longSide) }
 }
 
 /// A source that also names people in its photos, as Photos does; its names may change between passes.

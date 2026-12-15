@@ -57,15 +57,31 @@ final class NotedStart: Sendable {
 }
 
 extension UnfinishedWork {
-    /// Whether it covers the whole library.
-    var coversLibrary: Bool { (scope ?? PhotoQuery()) == PhotoQuery() && newest == nil }
+    /// Whether it covers the whole library: no filter and no count. A face job over it still leaves screenshots out.
+    var coversLibrary: Bool { (scope ?? PhotoQuery()).jobFilters == PhotoQuery() && newest == nil }
 }
 
 extension PhotoQuery {
     /// Refuses the photos no job is run over: filters that cancel each other out, and a filter by person, as `byPerson` says.
     func requireJobScope(byPerson refusal: String) throws(PhotoIndexError) {
-        do throws(QueryError) { try requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
+        do throws(QueryError) {
+            try requireNoConflicts()
+            try requireReadableFilters()
+        } catch {
+            throw .search(.invalidQuery(error))
+        }
         guard people.isEmpty else { throw .notSupported(refusal) }
+    }
+}
+
+extension PhotoQuery {
+    /// The query as a job reads it: its filters, without the texts, order and paging no job uses.
+    var jobFilters: PhotoQuery {
+        var filters = self
+        let unset = PhotoQuery()
+        (filters.texts, filters.textMatch, filters.hybrid) = (unset.texts, unset.textMatch, unset.hybrid)
+        (filters.sort, filters.limit, filters.offset, filters.allowPartial) = (unset.sort, unset.limit, unset.offset, unset.allowPartial)
+        return filters
     }
 }
 
@@ -104,11 +120,14 @@ struct ReadingRequest: Sendable {
     }
 
     /// Notes the job as started, in place of the unfinished one of its kind: only once `scope(in:of:)` has let it through.
-    /// Nil, with nothing written, when the unfinished one covers the library and this job does not: that one stays
-    /// owed, and covers this job too if it is cut short.
+    /// Nil, with nothing written, when the unfinished one covers the library and so this job's photos too: that one
+    /// stays owed, and reads them if this job is cut short. Any other unfinished job of the kind gives way to this
+    /// one, the later asked, since `unfinished` holds one entry per kind.
     func begin(in intents: WorkIntents) -> UnfinishedWork? {
         let work = UnfinishedWork(kind: kind, scope: query, newest: newest, started: .now)
-        if !work.coversLibrary, intents.all.contains(where: { $0.kind == kind && $0.coversLibrary }) { return nil }
+        // The face job over the library leaves screenshots out, so it does not cover a call that asks for them.
+        let isCovered = kind != .faces || !query.kinds.contains(.screenshot)
+        if !work.coversLibrary, isCovered, intents.all.contains(where: { $0.kind == kind && $0.coversLibrary }) { return nil }
         intents.begin(work)
         return work
     }

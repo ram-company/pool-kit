@@ -303,12 +303,17 @@ private struct OneCity: PlaceLookupLoading {
         let owed = PhotoIndex(config: config).unfinished
         #expect(owed.map(\.kind) == [.text] && owed.first?.scope == range && owed.first?.newest == 1)
 
-        var people = PhotoQuery(), crossed = PhotoQuery(), album = PhotoQuery(), other = PhotoQuery()
+        var people = PhotoQuery(), crossed = PhotoQuery(), album = PhotoQuery(), other = PhotoQuery(), noDays = PhotoQuery(), blank = PhotoQuery()
+        (noDays.from, noDays.to) = (Date(timeIntervalSince1970: 1), Date(timeIntervalSince1970: 1))
+        blank.words = [" "]
         people.people = ["Ada"]
         (crossed.kinds, crossed.excludeScreenshots) = ([.screenshot], true)
         album.albums = ["No such album"]
         other.sources = ["photos"]
-        let refused = [(people, "not_supported"), (crossed, "search.invalid_query"), (album, "index.unknown_name"), (other, "not_supported")]
+        let refused = [
+            (people, "not_supported"), (crossed, "search.invalid_query"), (album, "index.unknown_name"), (other, "not_supported"),
+            (noDays, "search.invalid_query"), (blank, "search.invalid_query"),
+        ]
         for (query, code) in refused {
             await #expect { try await PhotoIndex(config: config).readText(in: query) } throws: { ($0 as? PhotoIndexError)?.code == code }
             #expect(PhotoIndex(config: config).unfinished == owed, "after a call refused as \(code)")
@@ -328,6 +333,22 @@ private struct OneCity: PlaceLookupLoading {
         #expect(relaunched.unfinished.isEmpty)
     }
 
+    /// An older version wrote a job's entry before it checked the call: one that can never be read is removed at the
+    /// next launch, not gone on with at every one.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func anEntryNoJobCanReadIsRemovedWhenWorkGoesOn() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        try await PhotoIndex(config: config).index()
+        var people = PhotoQuery()
+        people.people = ["Ada"]
+        WorkIntents(directory: config.directory).begin(UnfinishedWork(kind: .text, scope: people, started: .now))
+        #expect(PhotoIndex(config: config).unfinished.map(\.kind) == [.text])
+        config.resumesUnfinishedWork = true
+        let relaunched = PhotoIndex(config: config)
+        await Resumption.task(for: relaunched)?.value
+        #expect(relaunched.unfinished.isEmpty)
+    }
+
     /// A job over part of the library neither replaces nor ends the unfinished one over all of it.
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aNarrowerJobLeavesTheUnfinishedOneOverTheLibraryOwed() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -338,8 +359,16 @@ private struct OneCity: PlaceLookupLoading {
         hot.withLock { $0 = true }
         #expect(try await PhotoIndex(config: config).readText().paused == .byApp)
         hot.withLock { $0 = false }
+        #expect(PhotoIndex(config: config).unfinished.map(\.kind) == [.text])
+
+        // Asked in an order: no job reads by it, so this is the library too, and the job before it stays covered.
+        var ordered = PhotoQuery()
+        ordered.sort = .newest
+        hot.withLock { $0 = true }
+        #expect(try await PhotoIndex(config: config).readText(in: ordered).paused == .byApp)
+        hot.withLock { $0 = false }
         let owed = PhotoIndex(config: config).unfinished
-        #expect(owed.map(\.kind) == [.text] && owed.first?.scope == PhotoQuery() && owed.first?.newest == nil)
+        #expect(owed.first?.scope == ordered)
 
         var range = PhotoQuery()
         range.to = Date(timeIntervalSince1970: 2)
