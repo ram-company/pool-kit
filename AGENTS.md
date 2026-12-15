@@ -74,10 +74,14 @@ Sources/PoolSearch                  Interface: PhotoQuery and its filters, Query
                                     FilterCoverage, AreaCollection, AreaSearchOptions, AreaResult and AreaHit, IndexProgress, SimilarGroup;
                                     SearchIndex (what search reads from an index), PeopleLookup (who a `--person` name is),
                                     PersonRef, PersonPhotos, SearchError (search's own refusals, or the Failure it wraps);
+                                    VectorBlock (an index's vectors side by side in memory with the slots that pass a query's
+                                    filters; `SearchIndex.withVectorBlock` gives one, or nil from an index that keeps none);
                                     Interpretation (one search text, its Candidates with their ranges in the text, and the one
                                     projection `query(accepting:)`), InterpretationContext, QueryVocabulary, QueryInterpreting
-Sources/PoolSearchScan              Implementation: Search (the index's filters, exact region tests, a streamed top-k scan
-                                    of the vectors on Accelerate, hybrid fusion with words, `rankedByWordsWhenRead`, the one
+Sources/PoolSearchScan              Implementation: Search (the index's filters, exact region tests, a top-k scan of the
+                                    vectors on Accelerate: from the index's VectorBlock on every core (BlockScores), ids read
+                                    only for the best, or row by row from an index without one, the same to the last bit;
+                                    hybrid fusion with words, `rankedByWordsWhenRead`, the one
                                     rule by which a plain text search turns that fusion on, excluded texts, near-duplicate
                                     folding, the reasons of a page's matches, the vector normalisation) and AreaSearch, generic over the Failure their index,
                                     people lookup and backend share; SimilarGrouping, photos handed over oldest first gathered into
@@ -163,7 +167,14 @@ Sources/PoolIndexSQLite             Implementation: PhotoStore, the index as one
                                     The store opens read-only for search (nothing made or migrated); `stopWriting()` ends a
                                     store's writing at once (SQLite's progress handler interrupts, the busy wait ends, later
                                     writes fail as cancelled). The lock is a file beside the index; PoolKit sets the file
-                                    protection class on iOS and visionOS
+                                    protection class on iOS and visionOS.
+                                    `index.sqlite.vectors` (VectorFile) is a copy of one model's vectors that a search maps
+                                    (`withVectorBlock`); the index owns them. Triggers keep `vector_mark` (changes with every
+                                    stored vector, counts those removed) and `vector_token` (one per write of a vector). A
+                                    search uses the file when the mark is the one it mapped; else, under `.vectors.lock` and
+                                    a fresh read, it checks every record's token, adds what is missing to the end, or writes
+                                    the file anew and renames it. A file is only added to. A write that removed vectors
+                                    unlinks it after its commit. Nothing is written with under 1 GB free beyond the index's size
 Sources/PoolIndexTesting            InMemoryIndexStore tracks pending photos and job results. It filters by source and also
                                     by date, favourite and kind for the photos to embed first. InMemoryPeopleIndex holds faces,
                                     vectors and groups for PeopleIndex. FixedTextReader supplies text for tests.
