@@ -217,8 +217,12 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     and place the head; then the image model's first Neural Engine load, once per install,
                                     best effort, as `modelLoad`, which every image-encoder load through `ModelBackend` moves), index (one
                                     Indexer pass over the config's photo library, then auto albums, with live IndexStatus;
-                                    `index(startingWith:)` names the photos a pass embeds first through the writer's start order,
-                                    which a pass under way reads before each page and which lasts until the call returns),
+                                    with `config.faces`, the same writer then reads and groups faces under the pass's network
+                                    and power rules. A background wake skips this stage. The pass records outstanding face work
+                                    before clearing its index entry. A missing or unloadable face model leaves that work pending.
+                                    `index(startingWith:)` prioritizes matching photos without limiting the pass. The writer checks
+                                    the order before each page. Once adopted, the order survives cancellation, pauses and restarts
+                                    in `UnfinishedWork.startingWith` until a pass succeeds or a later call replaces it),
                                     pictures (PhotoIndex+Pictures: `thumbnail(for:fitting:)`, the `images(for:fitting:)` stream, a face's picture
                                     (`image(of:fitting:)`: FacePoints.portrait over the photo loaded once, capped and never stored), prefetch and
                                     `memoryPolicy` over `PoolConfig.thumbnails`, by default PoolThumbnailsFile in the directory's
