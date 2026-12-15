@@ -198,6 +198,30 @@ struct IndexerTests {
         #expect(store.photo(id: "green")?.vector == [0, 1, 0])
     }
 
+    /// A vector an encoder returns with a value that is not a number is a failed embedding: nothing a search scores.
+    @Test(arguments: [Float.nan, .infinity, -.infinity])
+    func aVectorThatIsNotAllNumbersIsAFailedEmbedding(value: Float) async throws {
+        struct Broken: EmbeddingBackend {
+            let value: Float
+            var imageSide: CGFloat { 64 }
+            func imageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> { Encoder(value: value) }
+            func embed(text: String) async throws(ModelError) -> [Float] { [0, 0, 0] }
+            struct Encoder: ImageEncoding {
+                let value: Float
+                var batchSize: Int { 2 }
+                func embed(_ images: [CGImage]) async throws(ModelError) -> [[Float]?] {
+                    images.map { image in ColorBackend.Encoder.color(image).map { $0[1] > 0.5 ? [0, value, 0] : $0 } }
+                }
+            }
+        }
+        let indexer = Indexer<ModelError>(store: store, embedding: Broken(value: value), text: FixedTextReader(text: ""), places: FixedPlaceNames(places: []))
+        let summary = try await indexer.update(sources: [source])
+        #expect((summary.embedded, summary.failed) == (2, 1))
+        #expect(store.photo(id: "green")?.vector == nil)
+        #expect(store.photo(id: "green")?.failure != nil)
+        #expect(store.photo(id: "red")?.vector == [1, 0, 0])
+    }
+
     @Test func aMissingImageIsStoredAsUnavailable() async throws {
         var source = source
         source.images["green"] = nil

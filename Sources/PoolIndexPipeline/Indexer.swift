@@ -1055,7 +1055,9 @@ import os
                     group.addTask {
                         var lastReport = ContinuousClock.now
                         for await batch in batches {
+                            // A vector with a value that is not a number would score as one in every search: it failed.
                             let vectors = try await encoder.embed(batch.flatMap { $0.frames.map(\.image) })
+                                .map { vector in vector.flatMap { $0.allSatisfy(\.isFinite) ? $0 : nil } }
                             var saved = [(rowID: Int64, vector: [Float], signature: String)](), failures = [(rowID: Int64, reason: String, signature: String)]()
                             var frames = [(rowID: Int64, frames: [(time: Double, vector: [Float])])]()
                             var offset = 0
