@@ -76,6 +76,25 @@ import Testing
         #expect(found.matches.count == 8)
     }
 
+    /// A search text reads the people's names as they are now: one named, renamed or merged since the last call included.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aSearchTextReadsEachNameAsItIsNow() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        _ = try await index.readFaces()
+        func people(in text: String) async throws -> [String] {
+            try await index.interpret(text).candidates.compactMap { if case .person(let id) = $0.payload { id } else { nil } }
+        }
+        #expect(try await people(in: "Maya at the beach").isEmpty)
+        let groups = try await index.people()
+        try await index.name(groups[0], as: "Maya")
+        let maya = try #require(try await index.people().first { $0.name == "Maya" })
+        #expect(try await people(in: "Maya at the beach") == [maya.id])
+        #expect(try await people(in: "Maya at the beach") == [maya.id])
+        try await index.name(maya, as: "Mia")
+        #expect(try await people(in: "Maya at the beach").isEmpty)
+        #expect(try await people(in: "Mia at the beach") == [maya.id])
+    }
+
     /// An app that only reads faces never runs `prepare()` or `index()`: it gets every photo's faces and its people without the search model.
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func facesAreReadWithoutIndexingOrLoadingTheSearchModel() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
