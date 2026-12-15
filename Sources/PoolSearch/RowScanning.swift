@@ -1,5 +1,4 @@
-import Foundation
-public import PoolSources
+package import PoolSources
 
 /// An index that can hand a search its vectors by row, with no id: an id costs a string for every photo, and a search
 /// needs the ids of the few it ranks best. `body` sees the index as it is at one moment.
@@ -13,7 +12,7 @@ package protocol RowScanning<Failure>: Sendable {
 /// One moment of an index, by row. Valid only inside the call that hands it over.
 package struct RowScan {
     /// Visits the row, the place and the stored half-float vector of each photo that passes the query's filters and
-    /// has a vector. The place is read only for a query that tests one.
+    /// has a vector. The place is read when the query filters; one that tests a place always does, by its boxes.
     package let vectors: ((_ row: Int64, _ location: Coordinate?, _ vector: UnsafeBufferPointer<Float16>) -> Void) throws -> Void
     /// The row of each of the ids the index holds.
     package let rows: ([String]) throws -> [String: Int64]
