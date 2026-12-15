@@ -23,12 +23,13 @@ struct SearchMeasurements {
         var generator = SeededGenerator(seed: 2312)
         let start = Date(timeIntervalSince1970: 1_600_000_000)
         let target = generator.unitVector(dimension: 768)
+        var saving = Duration.zero
         do {
             let writer = try PhotoStore(url: url, signature: "measure")
             // As long as a Photos identifier, so each one is a heap string as in a real library.
             let records = (0..<count).map { record(String(format: "%08X-0000-4000-8000-%012X/L0/001", $0, $0), source: "photos", date: start.addingTimeInterval(Double($0) * 600)) }
             _ = try writer.sync(records, source: "photos", position: nil)
-            try writer.embedPending(dimension: 768, using: &generator)
+            saving = try writer.embedPending(dimension: 768, using: &generator)
         }
         let store = try PhotoStore(url: url, signature: "measure", readOnly: true)
         let search = store.search(texts: ["a dog": target])
@@ -63,6 +64,7 @@ struct SearchMeasurements {
               among the newer half by date: \(ms(filtered)) (median of 30)
               progress() alone, part of each: \(ms(progress)) (median of 30)
               first search after a batch of 48 new photos: \(ms(afterBatch.sorted()[afterBatch.count / 2])) (median of 10)
+              storing the \(count) vectors, 1,000 a commit: \(ms(saving))
               best: \(matches.first?.photo.id ?? "none") at \(matches.first?.score ?? 0), ids \(matches.map(\.photo.id).joined().hashValueStable)
             """)
         #expect(matches.count == 20)
