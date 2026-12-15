@@ -65,7 +65,8 @@ struct ProfileScreen: View {
         while !Task.isCancelled {
             do {
                 let profile = try await photos.profile()
-                guard isReading else { return }
+                // A read that was cancelled may still return: the reading that replaced it shows its own.
+                guard isReading, !Task.isCancelled else { return }
                 phase = .result(profile)
                 guard reading.repeats else { return }
                 try await Task.sleep(for: schedule.next(photosRead: profile.library?.photos ?? 0))
