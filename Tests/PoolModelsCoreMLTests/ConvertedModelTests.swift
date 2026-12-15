@@ -3,6 +3,7 @@ import Foundation
 import PoolDownloads
 @_spi(PoolCLI) import PoolModels
 @_spi(PoolCLI) @testable import PoolModelsCoreML
+import Synchronization
 import Testing
 
 @Suite struct ConvertedModelTests {
@@ -80,6 +81,32 @@ import Testing
         #expect(try ConvertedModel.Manifest.load(from: folder).sentencePiece?.file == "tokenizer/spiece.model")
     }
 
+    /// Two texts asked at once while the text model loads share that load; one that failed is not kept.
+    @Test func overlappingTextCallsShareOneLoad() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "pool-text-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("""
+            {"id": "mine", "imageSize": 224, "batchSize": 8, "dimension": 2, "contextLength": 8, "padTokenID": 0,
+             "eosTokenID": 1, "attentionMask": false, "textPrefix": "", "crop": "center"}
+            """.utf8).write(to: folder.appending(path: ConvertedModel.Manifest.fileName))
+        let tokenizers = HeldTokenizers()
+        let encoder = ConvertedModel.TextEncoder(
+            folder: folder, manifest: try ConvertedModel.Manifest.load(from: folder), units: .cpu, useFastTokenizer: false, tokenizers: tokenizers)
+        let first = Task { try await encoder.tokens(for: "a dog") }
+        await tokenizers.asked(1)
+        let second = Task { try await encoder.tokens(for: "a cat") }
+        // The second call loads its own within this time, or it waits for the first's.
+        for _ in 0 ..< 20 where tokenizers.loads < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        tokenizers.release()
+        // This folder has no text model, so the shared load fails for both.
+        await #expect(throws: ModelError.self) { try await first.value }
+        await #expect(throws: ModelError.self) { try await second.value }
+        #expect(tokenizers.loads == 1)
+        await #expect(throws: ModelError.self) { try await encoder.tokens(for: "a bird") }
+        #expect(tokenizers.loads == 2)
+    }
+
     @Test func theModelsAreTheCompleteFoldersWhoseManifestNamesThem() throws {
         let data = FileManager.default.temporaryDirectory.appending(path: "pool-data-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: data) }
@@ -136,5 +163,54 @@ import Testing
         #expect(throws: ModelError.invalidArgument(".complete in the model folder is a link or a special file; a model folder holds plain files only.")) {
             try ConvertedModel.requirePlainFiles(in: folder)
         }
+    }
+}
+
+/// Tokenizers whose loads wait until the test releases them, counted.
+private final class HeldTokenizers: TokenizerLoading {
+    private struct Words: TextTokenizer {
+        func encode(_ text: String) throws -> [Int] { text.split(separator: " ").map { _ in 2 } }
+    }
+
+    private let state = Mutex<(loads: Int, released: Bool, waiting: [CheckedContinuation<Void, Never>], watchers: [(Int, CheckedContinuation<Void, Never>)])>(
+        (0, false, [], []))
+
+    var loads: Int { state.withLock { $0.loads } }
+
+    func sentencePiece(at file: URL) throws -> any TextTokenizer { Words() }
+
+    func tokenizer(in folder: URL) async throws -> any TextTokenizer {
+        await withCheckedContinuation { continuation in
+            let (released, met) = state.withLock { state in
+                state.loads += 1
+                let met = state.watchers.filter { $0.0 <= state.loads }.map(\.1)
+                state.watchers.removeAll { $0.0 <= state.loads }
+                if !state.released { state.waiting.append(continuation) }
+                return (state.released, met)
+            }
+            met.forEach { $0.resume() }
+            if released { continuation.resume() }
+        }
+        return Words()
+    }
+
+    /// Returns once `count` loads have begun.
+    func asked(_ count: Int) async {
+        await withCheckedContinuation { continuation in
+            let met = state.withLock { state in
+                if state.loads >= count { return true }
+                state.watchers.append((count, continuation))
+                return false
+            }
+            if met { continuation.resume() }
+        }
+    }
+
+    func release() {
+        state.withLock { state in
+            state.released = true
+            defer { state.waiting.removeAll() }
+            return state.waiting
+        }.forEach { $0.resume() }
     }
 }
