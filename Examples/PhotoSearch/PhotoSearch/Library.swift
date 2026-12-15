@@ -141,6 +141,18 @@ final class Library {
         departures += 1
     }
 
+    /// Sets what PoolKit's decoded pictures may keep in memory; see `memoryPolicies(isActive:warned:)`.
+    func pictureMemoryChanged(isActive: Bool, warned: Bool = false) {
+        for policy in Self.memoryPolicies(isActive: isActive, warned: warned) { photos.memoryPolicy = policy }
+    }
+
+    /// The whole budget in front, a quarter away. A memory warning lets every picture go; in front the budget comes
+    /// back at once, or the grid would read each tile again until the app leaves and returns.
+    nonisolated static func memoryPolicies(isActive: Bool, warned: Bool) -> [ImageMemoryPolicy] {
+        guard warned else { return [isActive ? .normal : .conserving] }
+        return isActive ? [.minimal, .normal] : [.minimal]
+    }
+
     /// Follows the library as photos arrive, change or leave the person's selection, while the screen is up.
     func watchLibrary() async {
         guard access.isGranted else { return }

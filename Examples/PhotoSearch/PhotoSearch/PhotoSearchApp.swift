@@ -11,7 +11,7 @@ struct PhotoSearchApp: App {
                 .task(id: library.access) { await library.accessChanged() }
                 // Decoded pictures beyond the screen are let go when the app leaves the foreground.
                 .onChange(of: scenePhase, initial: true) { _, phase in
-                    library.photos.memoryPolicy = phase == .active ? .normal : .conserving
+                    library.pictureMemoryChanged(isActive: phase == .active)
                     switch phase {
                     case .active: Task { await library.appBecameActive() }
                     case .background: library.appLeft()
@@ -19,7 +19,7 @@ struct PhotoSearchApp: App {
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                    library.photos.memoryPolicy = .minimal
+                    library.pictureMemoryChanged(isActive: scenePhase == .active, warned: true)
                 }
         }
         // The model download goes on while the app is away; the system wakes it when the download ends.
