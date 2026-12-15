@@ -776,16 +776,17 @@ extension PhotoLibrarySource.Access {
 
 extension PhotoLibrarySource {
     /// The record this source lists for a photo, keyed and signed as the index keys it.
+    /// Its caption, keywords and rating are left empty: Photos looks them up one photo at a time.
     ///
     /// Use it to load a photo's pictures through `PhotoIndex` before the index has listed it,
     /// such as a photo taken since the last indexing.
     public static func record(for asset: PHAsset) -> PhotoRecord {
-        PhotoRecord(asset, stored: nil)
+        PhotoRecord(asset, stored: nil, readsDetails: false)
     }
 }
 
 extension PhotoRecord {
-    init(_ asset: PHAsset, stored: StoredDetails?) {
+    init(_ asset: PHAsset, stored: StoredDetails?, readsDetails: Bool = true) {
         let kind: PhotoKind = switch asset.mediaType {
         case .video: .video
         default: asset.mediaSubtypes.contains(.photoLive) ? .live : .photo
@@ -812,7 +813,7 @@ extension PhotoRecord {
             caption = stored.caption
             keywords = stored.keywords
             rating = stored.rating
-        } else if #available(macOS 27, iOS 27, visionOS 27, *) {
+        } else if readsDetails, #available(macOS 27, iOS 27, visionOS 27, *) {
             caption = asset.extendedMetadata.caption.flatMap { $0.isEmpty ? nil : $0 }
             keywords = asset.extendedMetadata.keywords
             rating = asset.rating == .unset ? nil : asset.rating.rawValue
