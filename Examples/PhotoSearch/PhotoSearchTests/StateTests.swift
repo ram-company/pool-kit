@@ -330,3 +330,19 @@ import Testing
         #expect((0..<5).map { _ in schedule.next(photosRead: 9_327) } == [2, 4, 8, 15, 15].map { Duration.seconds($0) })
     }
 }
+
+@Suite struct PictureMemoryTests {
+    @Test func theWholeBudgetInFrontAndAQuarterAway() {
+        #expect(Library.memoryPolicies(isActive: true, warned: false) == [.normal])
+        #expect(Library.memoryPolicies(isActive: false, warned: false) == [.conserving])
+    }
+
+    /// Every picture goes once; in front the budget comes back at once, or each tile would be read again until the app leaves.
+    @Test func aWarningInFrontLetsEveryPictureGoAndKeepsTheBudget() {
+        #expect(Library.memoryPolicies(isActive: true, warned: true) == [.minimal, .normal])
+    }
+
+    @Test func aWarningAwayKeepsNothingUntilTheAppIsInFrontAgain() {
+        #expect(Library.memoryPolicies(isActive: false, warned: true) == [.minimal])
+    }
+}
