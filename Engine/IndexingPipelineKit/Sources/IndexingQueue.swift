@@ -430,8 +430,9 @@ public actor IndexingQueue<Iterator: IndexableIterator, Store: IndexableItemRowS
         if let resultSink, !successes.isEmpty {
             do {
                 try await resultSink(Dictionary(uniqueKeysWithValues: successes.map { ($0.processed.id, $0.output) }))
-            } catch where error is CancellationError || Task.isCancelled {
-                // A stop, like a worker's cancellation, defers the batch instead of burning its attempts.
+            } catch where Task.isCancelled || isStopped {
+                // A stop, like a worker's cancellation, defers the batch instead of burning its attempts; a sink that
+                // fails on its own, a cancellation of its own included, is a failure, or the row would be claimed again at once.
                 for success in successes {
                     await releaseLease(row: success.processed.claimed)
                 }
