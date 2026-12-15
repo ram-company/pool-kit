@@ -18,10 +18,10 @@ func temporaryURL(_ name: String) -> URL {
 
 extension PhotoStore {
     /// An index with nobody named, no countries, no categories ahead of the photos, and Photos as the creator source.
-    convenience init(url: URL, signature: String) throws(IndexError) {
+    convenience init(url: URL, signature: String, readOnly: Bool = false) throws(IndexError) {
         try self.init(
             url: url, signature: signature, people: InMemoryPeopleStore(), countries: FixedPlaceLookup([]), categoryNames: [],
-            creatorSource: "photos")
+            creatorSource: "photos", readOnly: readOnly)
     }
 
     /// Each id's row, for writing vectors and labels to photos synced by id.
