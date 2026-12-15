@@ -40,10 +40,12 @@ extension String {
     let creatorSource: String
     /// Set once by `stopWriting()`: every statement after it fails, and one running is rolled back.
     private let stopping: Stopping
+    /// The vectors of this store's model beside the index, for a search to map.
+    let vectors: VectorFile
 
     public static let fileName = "index.sqlite"
-    /// What SQLite in WAL mode and the index lock write beside the index, under its name.
-    public static let companionSuffixes = ["-wal", "-shm", IndexLock.suffix]
+    /// What SQLite in WAL mode, the index lock and a search write beside the index, under its name.
+    public static let companionSuffixes = ["-wal", "-shm", IndexLock.suffix, VectorFile.suffix, VectorFile.incomingSuffix, VectorFile.lockSuffix]
 
     /// Whether `url` is an index pool made: a SQLite file whose migration records hold pool's own.
     /// Read-only, like `isNewer`; an unreadable or foreign file is not one.
@@ -77,6 +79,7 @@ extension String {
         self.countries = countries
         self.categoryNames = categoryNames
         self.creatorSource = creatorSource
+        vectors = VectorFile(index: url, signature: signature)
         let stopping = Self.opening?.stopping ?? Stopping()
         self.stopping = stopping
         // Tables a newer pool reshaped must be neither read nor written by this one.
@@ -224,14 +227,18 @@ extension String {
     func write<T>(_ body: (Database) throws -> T) throws(IndexError) -> T {
         guard !stopping.isSet else { throw .cancelled }
         do {
-            return try pool.write { db in
+            let (result, tookVectors) = try pool.write { db in
                 // A store kept open (the watching indexer) stops writing once a newer pool migrates the index.
                 guard try !Self.isNewer(db) else { throw IndexError.newerIndex }
+                let removed = try Self.vectorsRemoved(db)
                 let result = try body(db)
                 // A stop between statements: rolled back rather than committed.
                 guard !stopping.isSet else { throw IndexError.cancelled }
-                return result
+                return (result, try Self.vectorsRemoved(db) != removed)
             }
+            // Vectors the index no longer holds leave the disk with the commit, not at the next search.
+            if tookVectors { vectors.discard() }
+            return result
         } catch let error as IndexError {
             throw error
         } catch {

@@ -32,7 +32,7 @@ import Testing
 
     @Test func theFilesAndTheLockKeepTheirNames() {
         #expect(PhotoStore.fileName == "index.sqlite")
-        #expect(PhotoStore.companionSuffixes == ["-wal", "-shm", ".lock"])
+        #expect(PhotoStore.companionSuffixes == ["-wal", "-shm", ".lock", ".vectors", ".vectors.new", ".vectors.lock"])
         #expect(IndexLock.suffix == ".lock")
     }
 
@@ -95,6 +95,18 @@ import Testing
             "v19 photo first stored",
             "table listing_reach: CREATE TABLE listing_reach (source TEXT PRIMARY KEY, after REAL, expected INTEGER) WITHOUT ROWID",
             "v20 listing reach",
+            "table vector_mark: CREATE TABLE vector_mark (id INTEGER PRIMARY KEY CHECK (id = 0), mark INTEGER NOT NULL, removed INTEGER NOT NULL)",
+            "table vector_token: CREATE TABLE vector_token (\n    signature TEXT NOT NULL,\n    photoID INTEGER NOT NULL,\n    token INTEGER NOT NULL,\n"
+                + "    PRIMARY KEY (signature, photoID)\n) WITHOUT ROWID",
+            "trigger embedding_stored: CREATE TRIGGER embedding_stored AFTER INSERT ON embedding BEGIN\n    UPDATE vector_mark SET mark = random();\n"
+                + "    INSERT OR REPLACE INTO vector_token VALUES (NEW.signature, NEW.photoID, random());\nEND",
+            "trigger embedding_changed: CREATE TRIGGER embedding_changed AFTER UPDATE ON embedding BEGIN\n    UPDATE vector_mark SET mark = random();\n"
+                + "    DELETE FROM vector_token WHERE signature = OLD.signature AND photoID = OLD.photoID;\n"
+                + "    INSERT OR REPLACE INTO vector_token VALUES (NEW.signature, NEW.photoID, random());\nEND",
+            "trigger embedding_removed: CREATE TRIGGER embedding_removed AFTER DELETE ON embedding BEGIN\n"
+                + "    UPDATE vector_mark SET mark = random(), removed = removed + 1;\n"
+                + "    DELETE FROM vector_token WHERE signature = OLD.signature AND photoID = OLD.photoID;\nEND",
+            "v21 vector marks",
         ])
     }
 

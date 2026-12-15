@@ -114,6 +114,25 @@ final class CountingBackend: EmbeddingBackend {
         #expect(Set(first.matches.map(\.photo.id) + second.matches.map(\.photo.id)) == ["red", "green"])
     }
 
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aPhotoThePersonStopsSharingLeavesTheFileOfVectorsWithTheIndex() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = Colours.library(["red": (1, 0, 0), "green": (0, 1, 0), "blue": (0, 0, 1)])
+        let index = PhotoIndex(config: config(library))
+        #expect(try await index.index().embedded == 3)
+        let vectors = directory.appending(path: "index.sqlite.vectors")
+        func bytes() throws -> Int { try #require(try FileManager.default.attributesOfItem(atPath: vectors.path)[.size] as? Int) }
+        #expect(try await index.search(text: "blue", limit: 3).matches.first?.photo.id == "blue")
+        let three = try bytes()
+        #expect(try vectors.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+
+        library.share(.only(["red", "green"]))
+        #expect(Set(try await index.search(text: "blue", limit: 3).matches.map(\.photo.id)) == ["red", "green"])
+        // One vector shorter: blue's is in neither the index nor the file a search reads.
+        let two = try bytes()
+        #expect(two < three)
+        #expect((three - 64) / 3 == (two - 64) / 2)
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func anEmptySelectionLeavesNoPhotoAndAFolderBesideItStaysSearchable() async throws {
         let folder = directory.appendingPathExtension("folder")
         defer {

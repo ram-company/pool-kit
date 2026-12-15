@@ -951,6 +951,10 @@ struct StoreAdapter: SearchIndex {
         } catch { throw Self.reported(error, visitor: thrown) }
     }
 
+    func withVectorBlock<Result>(_ query: PhotoQuery, _ body: (VectorBlock) throws -> Result) throws(PhotoIndexError) -> Result? {
+        try lift { () throws(IndexError) in try store.withVectorBlock(query, body) }
+    }
+
     func scan(_ query: PhotoQuery, withVectors: Bool, _ visit: (PhotoRecord, UnsafeBufferPointer<Float16>?) throws -> Void) throws(PhotoIndexError) {
         var thrown: (any Error)?
         do throws(IndexError) {

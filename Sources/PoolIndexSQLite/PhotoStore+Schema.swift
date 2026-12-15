@@ -266,6 +266,35 @@ extension PhotoStore {
         migrator.registerMigration("v20 listing reach") { db in
             try db.execute(sql: "CREATE TABLE listing_reach (source TEXT PRIMARY KEY, after REAL, expected INTEGER) WITHOUT ROWID")
         }
+        // What a search needs to trust the vectors it keeps in a file beside the index, all kept by triggers so no
+        // write can forget: `mark` changes with every change to a stored vector, `removed` counts those that left,
+        // and a vector's token names one write of it.
+        migrator.registerMigration("v21 vector marks") { db in
+            try db.execute(sql: """
+                CREATE TABLE vector_mark (id INTEGER PRIMARY KEY CHECK (id = 0), mark INTEGER NOT NULL, removed INTEGER NOT NULL);
+                INSERT INTO vector_mark VALUES (0, random(), 0);
+                CREATE TABLE vector_token (
+                    signature TEXT NOT NULL,
+                    photoID INTEGER NOT NULL,
+                    token INTEGER NOT NULL,
+                    PRIMARY KEY (signature, photoID)
+                ) WITHOUT ROWID;
+                INSERT INTO vector_token SELECT signature, photoID, random() FROM embedding;
+                CREATE TRIGGER embedding_stored AFTER INSERT ON embedding BEGIN
+                    UPDATE vector_mark SET mark = random();
+                    INSERT OR REPLACE INTO vector_token VALUES (NEW.signature, NEW.photoID, random());
+                END;
+                CREATE TRIGGER embedding_changed AFTER UPDATE ON embedding BEGIN
+                    UPDATE vector_mark SET mark = random();
+                    DELETE FROM vector_token WHERE signature = OLD.signature AND photoID = OLD.photoID;
+                    INSERT OR REPLACE INTO vector_token VALUES (NEW.signature, NEW.photoID, random());
+                END;
+                CREATE TRIGGER embedding_removed AFTER DELETE ON embedding BEGIN
+                    UPDATE vector_mark SET mark = random(), removed = removed + 1;
+                    DELETE FROM vector_token WHERE signature = OLD.signature AND photoID = OLD.photoID;
+                END;
+                """)
+        }
         return migrator
     }
 }

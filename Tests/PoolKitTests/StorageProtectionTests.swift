@@ -12,7 +12,7 @@ import Testing
     @Test func whatPoolKitOwnsIsKeptOutOfBackupsAndTheHostsFolderAndPeopleAreNot() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let owned = StorageProtection.ownedItems(in: directory)
-        #expect(Set(owned.map(\.lastPathComponent)) == ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm", "index.sqlite.lock", "install.lock", "Models", "Places"])
+        #expect(Set(owned.map(\.lastPathComponent)) == ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm", "index.sqlite.lock", "index.sqlite.vectors", "index.sqlite.vectors.new", "index.sqlite.vectors.lock", "install.lock", "Models", "Places"])
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for url in owned {
             if ["Models", "Places"].contains(url.lastPathComponent) {

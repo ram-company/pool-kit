@@ -33,6 +33,9 @@ public import PoolSources
     func scanFrames(_ visit: (String, Double, UnsafeBufferPointer<Float16>) throws -> Void) throws(Failure)
     /// The id, location and vector of each photo that passes the filters and has a vector.
     func scanVectors(_ query: PhotoQuery, _ visit: (_ id: String, _ location: Coordinate?, _ vector: UnsafeBufferPointer<Float16>) throws -> Void) throws(Failure)
+    /// Runs `body` with every vector as one block and the photos that pass the filters, for an index that keeps its
+    /// vectors side by side; nil when it does not, and `scanVectors` reads them.
+    func withVectorBlock<Result>(_ query: PhotoQuery, _ body: (VectorBlock) throws -> Result) throws(Failure) -> Result?
     /// Each photo that passes the filters. With `withVectors`, only photos that have a vector, each with it.
     func scan(_ query: PhotoQuery, withVectors: Bool, _ visit: (PhotoRecord, UnsafeBufferPointer<Float16>?) throws -> Void) throws(Failure)
     /// Each photo that passes the filters and has a date and a vector, with it, oldest first (ties by the order the
@@ -48,6 +51,8 @@ public import PoolSources
 }
 
 @_spi(PoolCLI) extension SearchIndex {
+    public func withVectorBlock<Result>(_ query: PhotoQuery, _ body: (VectorBlock) throws -> Result) throws(Failure) -> Result? { nil }
+
     /// An index with no shorter way reads whole photos.
     public func locations(_ query: PhotoQuery) throws(Failure) -> [PhotoLocation] {
         var located = [PhotoLocation]()
