@@ -1059,7 +1059,7 @@ import os
                             let vectors = try await encoder.embed(batch.flatMap { $0.frames.map(\.image) })
                                 .map { vector in vector.flatMap { $0.allSatisfy(\.isFinite) ? $0 : nil } }
                             var saved = [(rowID: Int64, vector: [Float], signature: String)](), failures = [(rowID: Int64, reason: String, signature: String)]()
-                            var frames = [(rowID: Int64, frames: [(time: Double, vector: [Float])])]()
+                            var frames = [(rowID: Int64, frames: [(time: Double, vector: [Float])])](), frameless = [Int64]()
                             var offset = 0
                             for unit in batch {
                                 let unitVectors = vectors[offset..<offset + unit.frames.count]
@@ -1069,9 +1069,9 @@ import os
                                     if let vector = unitVectors.first ?? nil { saved.append((unit.rowID, vector, unit.signature)) }
                                     else { failures.append((unit.rowID, "embedding failed", unit.signature)) }
                                 case .videoFrames:
-                                    frames.append((unit.rowID, zip(unit.frames, unitVectors).compactMap { frame, vector in
-                                        vector.map { (frame.time ?? 0, $0) }
-                                    }))
+                                    let read = zip(unit.frames, unitVectors).compactMap { frame, vector in vector.map { (frame.time ?? 0, $0) } }
+                                    // A video no frame of which has a vector would be indexed with nothing to find it by.
+                                    if read.isEmpty { frameless.append(unit.rowID) } else { frames.append((unit.rowID, read)) }
                                 }
                             }
                             // An encoder that finishes after the pass was stopped writes nothing.
@@ -1095,7 +1095,11 @@ import os
                                 }
                             case .videoFrames:
                                 try store.saveFrames(frames)
-                                counters.withLock { $0.embedded += frames.count }
+                                for rowID in frameless { try store.markFramesUnreadable(rowID) }
+                                counters.withLock {
+                                    $0.embedded += frames.count
+                                    $0.failed += frameless.count
+                                }
                             }
                             options.heard?()
                             if ContinuousClock.now - lastReport > .milliseconds(250) {
