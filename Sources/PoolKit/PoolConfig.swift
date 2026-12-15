@@ -165,8 +165,8 @@ public struct PoolConfig: Sendable {
     /// fetches into `directory`: SigLIP 2's files and the photo categories head, with progress over the
     /// bytes of what is missing that ends at the total (no call when nothing is missing). On iOS and visionOS the scheduler is
     /// BackgroundTasks' (it wakes the app only once the host opts in), and a pass runs
-    /// one encoder, on the Neural Engine (while the app is active a copy on the GPU embeds until the model's first
-    /// compile there ends, and never otherwise), and a download on an expensive network fails. Downloads there
+    /// one encoder, on the Neural Engine (while the app is in the foreground a copy on the GPU embeds until the model's
+    /// first compile there ends, and never in the background), and a download on an expensive network fails. Downloads there
     /// run on the app's background session, `<bundle id>.pool.downloads`, so they go on when the person
     /// leaves the app: see `PhotoIndex.handleBackgroundDownloadEvents(for:)`.
     /// Nothing is read until a piece is used.
@@ -350,13 +350,13 @@ struct Platform: Sendable {
 
     /// One encoder on the Neural Engine, and as many photos loading at once as the Pool app's engine
     /// prepares (`IndexingQueue.maxConcurrentAssetPreparations`). The first Neural Engine load after an install
-    /// compiles for 21-32 s on an iPhone 17 Pro Max, so while the app is active a GPU copy embeds until it ends.
+    /// compiles for 21-32 s on an iPhone 17 Pro Max, so in the foreground a GPU copy embeds until it ends.
     static let phone: Platform = {
         var options = IndexOptions()
         options.encoders = 1
         options.localWorkers = 10
         options.remoteWorkers = 10
-        return Platform(indexOptions: options, gpu: .standInWhileActive, downloadPolicy: DownloadPolicy(allowsExpensiveNetworks: false))
+        return Platform(indexOptions: options, gpu: .standInInForeground, downloadPolicy: DownloadPolicy(allowsExpensiveNetworks: false))
     }()
 }
 

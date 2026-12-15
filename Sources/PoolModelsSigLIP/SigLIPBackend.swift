@@ -42,10 +42,10 @@ final class SigLIPImageEncoder: ImageEncoding {
     public enum GPUUse: Sendable, Hashable {
         /// A second encoder runs on it, and a copy on it stands in for the first while the Neural Engine compiles.
         case always
-        /// Only that stand-in, and only while the app is active: iOS refuses the GPU to an app in the background.
-        /// The copy is let go when the app stops being active or the system asks for memory, and batches then wait
-        /// for the Neural Engine.
-        case standInWhileActive
+        /// Only that stand-in, and only while the app is in the foreground: iOS refuses the GPU to an app in the
+        /// background. The copy is let go when the app goes there or the system asks for memory, and batches then
+        /// wait for the Neural Engine.
+        case standInInForeground
         /// No encoder touches the GPU, not even as a stand-in.
         case never
     }
@@ -74,11 +74,12 @@ final class SigLIPImageEncoder: ImageEncoding {
     }
 
     private func loadImageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> {
-        let mode = Self.mode(for: units, gpu: gpu, appIsActive: await Self.appIsActive())
+        let mode = Self.mode(for: units, gpu: gpu, appInForeground: await Self.appInForeground())
         do {
             let embedder = Embedder.siglip2Base()
             let batchSize = try await embedder.prepareForImageIndexing(mode: mode)
-            let watch = gpu == .standInWhileActive ? await StandInWatch(releasing: embedder) : nil
+            let standsIn = await embedder.isImageModelStandIn
+            let watch = gpu == .standInInForeground && standsIn ? await StandInWatch(releasing: embedder) : nil
             return SigLIPImageEncoder(embedder: embedder, batchSize: batchSize, standInWatch: watch)
         } catch {
             throw .loadFailed(error.localizedDescription)
@@ -100,33 +101,34 @@ final class SigLIPImageEncoder: ImageEncoding {
 
     /// Only a Neural Engine load compiles, and only the first after an install: the engine marks each one it finishes.
     /// True from the moment the image model's files are placed, before the install is complete. False while a load
-    /// would start on the stand-in of `standInWhileActive`: nothing waits for that compile, which runs behind the pass.
+    /// would start on the stand-in of `standInInForeground`: nothing waits for that compile, which runs behind the pass.
     public func needsImageEncoderCompile() async -> Bool {
         let units = encoderOrder.first ?? .neuralEngine
         guard units == .neuralEngine || units == .all, Models.isImageModelPlaced(in: data) else { return false }
-        let mode = Self.mode(for: units, gpu: gpu, appIsActive: await Self.appIsActive())
-        if gpu == .standInWhileActive, mode == .foregroundNoGPU { return false }
+        let mode = Self.mode(for: units, gpu: gpu, appInForeground: await Self.appInForeground())
+        if gpu == .standInInForeground, mode == .foregroundNoGPU { return false }
         return await !text.isImageModelCompiled(mode: mode)
     }
 
-    /// The engine gives a GPU stand-in to its foreground modes alone, so `standInWhileActive` asks for one only while
-    /// the app is active. Both of its modes load the same Neural Engine model, compiled once.
-    static func mode(for units: ComputeUnits, gpu: GPUUse, appIsActive: Bool) -> IndexingComputeMode {
+    /// The engine gives a GPU stand-in to its foreground modes alone, so `standInInForeground` asks for one only while
+    /// the app is there. Both of its modes load the same Neural Engine model, compiled once.
+    static func mode(for units: ComputeUnits, gpu: GPUUse, appInForeground: Bool) -> IndexingComputeMode {
         switch (units, gpu) {
         case (.all, .always): .foreground
         case (.neuralEngine, .always): .foregroundNoGPU
         case (.gpu, .always): .cpuAndGPU
-        case (.neuralEngine, .standInWhileActive) where appIsActive: .foregroundNoGPU
+        case (.neuralEngine, .standInInForeground) where appInForeground: .foregroundNoGPU
         case (.all, _), (.neuralEngine, _): .background
         case (.gpu, _), (.cpu, _): .cpuOnly
         }
     }
 
-    private static func appIsActive() async -> Bool {
+    /// Inactive counts, as an app is while it launches: iOS refuses the GPU only in the background.
+    static func appInForeground() async -> Bool {
         #if canImport(UIKit)
-        // An extension has no application to ask, and is never the active app.
+        // An extension has no application to ask, and is never in the foreground.
         guard !Bundle.main.bundlePath.hasSuffix(".appex") else { return false }
-        return await MainActor.run { UIApplication.shared.applicationState == .active }
+        return await MainActor.run { UIApplication.shared.applicationState != .background }
         #else
         // macOS lets any process submit GPU work.
         return true
@@ -145,7 +147,7 @@ final class SigLIPImageEncoder: ImageEncoding {
     }
 }
 
-/// Lets an encoder's GPU stand-in go when the app stops being active, before iOS refuses it the GPU, and when the
+/// Lets an encoder's GPU stand-in go when the app enters the background, where iOS refuses it the GPU, and when the
 /// system asks for memory. It watches for as long as its encoder lives.
 final class StandInWatch: @unchecked Sendable {
     // Only ever handed back to `NotificationCenter`, a thread-safe call.
@@ -153,13 +155,13 @@ final class StandInWatch: @unchecked Sendable {
 
     init(releasing embedder: Embedder) async {
         #if canImport(UIKit)
-        observers = [UIApplication.willResignActiveNotification, UIApplication.didReceiveMemoryWarningNotification].map { name in
+        observers = [UIApplication.didEnterBackgroundNotification, UIApplication.didReceiveMemoryWarningNotification].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
                 Task { await embedder.releaseGPUStandIn() }
             }
         }
         // The app may have left while the stand-in loaded, before anything watched.
-        if await !MainActor.run(body: { UIApplication.shared.applicationState == .active }) { await embedder.releaseGPUStandIn() }
+        if await !SigLIPBackend.appInForeground() { await embedder.releaseGPUStandIn() }
         #else
         observers = []
         #endif

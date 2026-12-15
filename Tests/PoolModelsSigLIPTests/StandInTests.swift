@@ -15,24 +15,24 @@ import Testing
             currentBatchSize: currentBatchSize, upgradeBatchSize: upgradeBatchSize)
     }
 
-    private func plan(_ gpu: SigLIPBackend.GPUUse, appIsActive: Bool, compiled: Bool = false) -> ImageModelLoadPlan {
-        .make(for: SigLIPBackend.mode(for: .neuralEngine, gpu: gpu, appIsActive: appIsActive), neuralEngineCompiled: compiled)
+    private func plan(_ gpu: SigLIPBackend.GPUUse, appInForeground: Bool, compiled: Bool = false) -> ImageModelLoadPlan {
+        .make(for: SigLIPBackend.mode(for: .neuralEngine, gpu: gpu, appInForeground: appInForeground), neuralEngineCompiled: compiled)
     }
 
-    @Test func aPhonesFirstLoadWhileTheAppIsActiveStartsOnTheGPUAndOneInTheBackgroundNeverDoes() {
-        #expect(plan(.standInWhileActive, appIsActive: true) == .gpuStandIn)
-        #expect(plan(.standInWhileActive, appIsActive: false) == .direct)
+    @Test func aPhonesFirstLoadInTheForegroundStartsOnTheGPUAndOneInTheBackgroundNeverDoes() {
+        #expect(plan(.standInInForeground, appInForeground: true) == .gpuStandIn)
+        #expect(plan(.standInInForeground, appInForeground: false) == .direct)
         // Once compiled, the Neural Engine model loads in well under a second: no stand-in.
-        #expect(plan(.standInWhileActive, appIsActive: true, compiled: true) == .direct)
-        #expect(plan(.never, appIsActive: true) == .direct)
-        #expect(plan(.always, appIsActive: false) == .gpuStandIn)
+        #expect(plan(.standInInForeground, appInForeground: true, compiled: true) == .direct)
+        #expect(plan(.never, appInForeground: true) == .direct)
+        #expect(plan(.always, appInForeground: false) == .gpuStandIn)
     }
 
     @Test func aPhoneNeverRunsAnEncoderOnTheGPUItself() {
-        #expect(SigLIPBackend(in: URL(filePath: "/nowhere"), gpu: .standInWhileActive).encoderOrder == [.neuralEngine])
-        for active in [true, false] {
-            #expect(SigLIPBackend.mode(for: .gpu, gpu: .standInWhileActive, appIsActive: active) == .cpuOnly)
-            #expect(SigLIPBackend.mode(for: .all, gpu: .standInWhileActive, appIsActive: active) == .background)
+        #expect(SigLIPBackend(in: URL(filePath: "/nowhere"), gpu: .standInInForeground).encoderOrder == [.neuralEngine])
+        for foreground in [true, false] {
+            #expect(SigLIPBackend.mode(for: .gpu, gpu: .standInInForeground, appInForeground: foreground) == .cpuOnly)
+            #expect(SigLIPBackend.mode(for: .all, gpu: .standInInForeground, appInForeground: foreground) == .background)
         }
     }
 
@@ -42,9 +42,9 @@ import Testing
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let marker = NeuralEngineCompileMarker(installStamp: "1-100")
-        let active = SigLIPBackend.mode(for: .neuralEngine, gpu: .standInWhileActive, appIsActive: true)
-        let background = SigLIPBackend.mode(for: .neuralEngine, gpu: .standInWhileActive, appIsActive: false)
-        marker.markCompiled(model: "image", mode: active, fasterCompile: false, defaults: defaults)
+        let foreground = SigLIPBackend.mode(for: .neuralEngine, gpu: .standInInForeground, appInForeground: true)
+        let background = SigLIPBackend.mode(for: .neuralEngine, gpu: .standInInForeground, appInForeground: false)
+        marker.markCompiled(model: "image", mode: foreground, fasterCompile: false, defaults: defaults)
         #expect(marker.isCompiled(model: "image", mode: background, fasterCompile: false, defaults: defaults))
     }
 

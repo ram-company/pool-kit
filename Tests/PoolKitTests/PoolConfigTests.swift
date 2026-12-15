@@ -49,7 +49,7 @@ import Testing
         #expect(Platform.mac.indexOptions.encoders == 3 && Platform.mac.gpu == .always && Platform.mac.downloadPolicy == .standard)
         let phone = Platform.phone
         #expect(phone.indexOptions.encoders == 1 && phone.indexOptions.localWorkers == 10 && phone.indexOptions.remoteWorkers == 10)
-        #expect(phone.gpu == .standInWhileActive && !phone.downloadPolicy.allowsExpensiveNetworks)
+        #expect(phone.gpu == .standInInForeground && !phone.downloadPolicy.allowsExpensiveNetworks)
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aConfigBuiltWithoutAnInstallerPreparesNothingAndSaysSoWhenItsFilesAreMissing() async throws {
