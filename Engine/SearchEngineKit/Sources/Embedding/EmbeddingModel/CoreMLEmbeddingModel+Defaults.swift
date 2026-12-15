@@ -39,19 +39,6 @@ extension CoreMLEmbeddingModel {
     }
 }
 
-// MARK: - Token writing helper
-
-func fillTokens(_ values: [Int32], into multiArray: MLMultiArray) {
-    let pointer = multiArray.dataPointer.bindMemory(to: Int32.self, capacity: multiArray.count)
-    let limit = min(values.count, multiArray.count)
-    for index in 0..<limit {
-        pointer[index] = values[index]
-    }
-    for index in limit..<multiArray.count {
-        pointer[index] = 0
-    }
-}
-
 // MARK: - Tensor preprocessing helpers
 
 @concurrent
