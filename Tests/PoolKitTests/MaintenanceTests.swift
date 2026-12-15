@@ -442,6 +442,29 @@ struct FailingBackend: EmbeddingBackend {
         #expect(index.lastBackgroundPass == nil)
     }
 
+    /// Launched before the first unlock, then opened: the host's choice and the last wake are read once the file can be.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aChoiceMadeOnceTheFileCanBeReadKeepsWhatTheLastWakeDid() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let earlier = ManualScheduler.permitting(task, bundleIdentifier: bundle)
+        let before = PhotoIndex(config: try config(scheduler: earlier))
+        try before.registerBackgroundTasks()
+        try await before.setKeepsCurrent(true)
+        #expect(await try #require(earlier.wake(task)).completed())
+        let last = try #require(before.lastBackgroundPass)
+
+        let file = directory.appending(path: Maintenance.fileName)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        let relaunch = bundle + ".relaunch"
+        let scheduler = ManualScheduler.permitting(relaunch + ".pool.maintenance", bundleIdentifier: relaunch)
+        let index = PhotoIndex(config: try config(scheduler: scheduler))
+        try index.registerBackgroundTasks()
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        #expect(index.keepsCurrent)
+        try await index.setKeepsCurrent(true)
+        #expect(index.lastBackgroundPass == last)
+        #expect(Maintenance.stored(in: directory).last == last)
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aSecondDirectoryIsRefusedInsteadOfRegisteringTheAppsTaskTwice() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let scheduler = ManualScheduler.permitting(task, bundleIdentifier: bundle)

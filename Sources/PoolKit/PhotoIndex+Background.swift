@@ -42,7 +42,8 @@ extension PhotoIndex {
     /// activation pass that runs and returns once that work has ended; the host's own task ids are never
     /// touched. Call `registerBackgroundTasks()` first.
     /// The choice is kept even when the system refuses the request (`.scheduling(.unavailable)` while
-    /// Background App Refresh is off, and always in the Simulator), so the next launch asks again.
+    /// Background App Refresh is off, and always in the Simulator), so the next launch asks again. Before the
+    /// device's first unlock, while PoolKit's record of the choice cannot be read, it changes nothing and throws `.protectedData`.
     public func setKeepsCurrent(_ on: Bool) async throws(PhotoIndexError) {
         try await maintenance().setKeepsCurrent(on)
     }
