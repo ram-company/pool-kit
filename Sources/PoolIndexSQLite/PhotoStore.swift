@@ -473,14 +473,14 @@ extension String {
             || current.meta != record.metaSignature else { return .unchanged }
         try update(record, rowID: current.rowID, db: db)
         if current.content != record.contentSignature {
-            try db.execute(sql: "DELETE FROM embedding WHERE photoID = ?", arguments: [current.rowID])
-            try db.execute(sql: "DELETE FROM photo_category WHERE photoID = ?", arguments: [current.rowID])
-            try db.execute(sql: "DELETE FROM photo_description WHERE photoID = ?", arguments: [current.rowID])
-            try db.execute(sql: "DELETE FROM video_frame WHERE photoID = ?", arguments: [current.rowID])
-            try db.execute(sql: "UPDATE photo SET framesIndexed = 0, textRead = 0 WHERE rowid = ?", arguments: [current.rowID])
-            try db.execute(sql: "DELETE FROM photo_text WHERE rowid = ?", arguments: [current.rowID])
-            try db.execute(sql: "DELETE FROM face WHERE photoID = ?", arguments: [current.rowID])
-            try db.execute(sql: "DELETE FROM face_pass WHERE photoID = ?", arguments: [current.rowID])
+            try db.cachedStatement(sql: "DELETE FROM embedding WHERE photoID = ?").execute(arguments: [current.rowID])
+            try db.cachedStatement(sql: "DELETE FROM photo_category WHERE photoID = ?").execute(arguments: [current.rowID])
+            try db.cachedStatement(sql: "DELETE FROM photo_description WHERE photoID = ?").execute(arguments: [current.rowID])
+            try db.cachedStatement(sql: "DELETE FROM video_frame WHERE photoID = ?").execute(arguments: [current.rowID])
+            try db.cachedStatement(sql: "UPDATE photo SET framesIndexed = 0, textRead = 0 WHERE rowid = ?").execute(arguments: [current.rowID])
+            try db.cachedStatement(sql: "DELETE FROM photo_text WHERE rowid = ?").execute(arguments: [current.rowID])
+            try db.cachedStatement(sql: "DELETE FROM face WHERE photoID = ?").execute(arguments: [current.rowID])
+            try db.cachedStatement(sql: "DELETE FROM face_pass WHERE photoID = ?").execute(arguments: [current.rowID])
             return .repixeled(current.rowID)
         }
         return .updated
@@ -492,7 +492,7 @@ extension String {
     }
 
     static func update(_ record: PhotoRecord, rowID: Int64, db: Database) throws {
-        try db.execute(
+        try db.cachedStatement(
             sql: """
                 UPDATE photo SET contentSignature = ?, creationDate = ?, modificationDate = ?, latitude = ?,
                                  longitude = ?,
@@ -502,7 +502,8 @@ extension String {
                                  pixelHeight = ?, duration = ?, traits = ?,
                                  contentType = ?, caption = ?, keywords = ?, rating = ?, addedDate = ?, metaSignature = ?
                 WHERE rowid = ?
-                """,
+                """
+        ).execute(
             arguments: [
                 record.contentSignature, record.creationDate?.timeIntervalSince1970, record.modificationDate?.timeIntervalSince1970,
                 record.location?.latitude, record.location?.longitude,
@@ -511,8 +512,8 @@ extension String {
                 record.isScreenshot, record.isFavorite, record.pixelWidth, record.pixelHeight, record.duration.seconds,
             ] + Self.metaArguments(record) + [rowID],
         )
-        try db.execute(sql: "DELETE FROM embedding_failure WHERE photoID = ?", arguments: [rowID])
-        try db.execute(sql: "DELETE FROM photo_location WHERE id = ?", arguments: [rowID])
+        try db.cachedStatement(sql: "DELETE FROM embedding_failure WHERE photoID = ?").execute(arguments: [rowID])
+        try db.cachedStatement(sql: "DELETE FROM photo_location WHERE id = ?").execute(arguments: [rowID])
         try insertLocation(record.location, rowID: rowID, db: db)
     }
 
@@ -526,8 +527,7 @@ extension String {
 
     static func insertLocation(_ location: Coordinate?, rowID: Int64, db: Database) throws {
         guard let location else { return }
-        try db.execute(
-            sql: "INSERT INTO photo_location VALUES (?, ?, ?, ?, ?)",
+        try db.cachedStatement(sql: "INSERT INTO photo_location VALUES (?, ?, ?, ?, ?)").execute(
             arguments: [rowID, location.latitude, location.latitude, location.longitude, location.longitude],
         )
     }
@@ -535,14 +535,15 @@ extension String {
     /// Returns false when another source already holds this id, as a folder inside another folder does.
     @discardableResult
     static func insert(_ record: PhotoRecord, firstStored: Date? = nil, db: Database) throws -> Bool {
-        try db.execute(
+        try db.cachedStatement(
             sql: """
                 INSERT INTO photo (localIdentifier, source, contentSignature, creationDate, modificationDate,
                                    latitude, longitude, kind, isScreenshot, isFavorite, pixelWidth, pixelHeight, duration,
                                    traits, contentType, caption, keywords, rating, addedDate, metaSignature)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(localIdentifier) DO NOTHING
-                """,
+                """
+        ).execute(
             arguments: [
                 record.id, record.source, record.contentSignature, record.creationDate?.timeIntervalSince1970, record.modificationDate?.timeIntervalSince1970,
                 record.location?.latitude, record.location?.longitude, record.kind.rawValue,
@@ -553,7 +554,9 @@ extension String {
         let rowID = db.lastInsertedRowID
         try insertLocation(record.location, rowID: rowID, db: db)
         if let firstStored {
-            try db.execute(sql: "INSERT INTO photo_first_stored (photoID, at) VALUES (?, ?)", arguments: [rowID, firstStored.timeIntervalSince1970])
+            try db.cachedStatement(sql: "INSERT INTO photo_first_stored (photoID, at) VALUES (?, ?)").execute(
+                arguments: [rowID, firstStored.timeIntervalSince1970],
+            )
         }
         return true
     }
