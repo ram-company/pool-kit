@@ -48,12 +48,9 @@ import Testing
         #expect(marker.isCompiled(model: "image", mode: background, fasterCompile: false, defaults: defaults))
     }
 
-    /// An unload no longer counts against the stand-in loaded after it: only what is loaded now decides.
-    @Test func aStandInLoadedAgainAfterAnUnloadIsReplacedByTheCompileAlreadyUnderWay() {
-        #expect(canSwap())
-    }
-
     @Test func theCompiledModelReplacesOnlyAStandInOfItsModeAndBatchSize() {
+        // Whichever load made it: an unload before the stand-in loaded again does not count against it.
+        #expect(canSwap())
         // Unloaded and not loaded again: the compile is remembered, and nothing comes back.
         #expect(!canSwap(currentMode: nil, currentIsStandIn: false, currentBatchSize: nil))
         // Loaded directly since, or already replaced.

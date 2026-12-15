@@ -351,8 +351,13 @@ final class CoreMLEmbeddingEngine {
         guard isImageModelStandIn, imageModel != nil else {
             return
         }
-        imageModel = nil
         log.info("LocalSearch: image model GPU stand-in released")
+        // A compile that failed left nothing to wait for: the mode is unloaded, and the next load starts over.
+        guard neuralEngineUpgradeTask != nil, neuralEngineUpgradeMode == imageComputeMode else {
+            releaseImageModel()
+            return
+        }
+        imageModel = nil
     }
 
     /// Whether this install has compiled the image model for `mode`'s Neural Engine load, so loading it again is quick.
