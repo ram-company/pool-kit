@@ -19,8 +19,8 @@ Sources/PoolSources                 Interface: AssetSource and its values, the p
                                     changes says since a saved position; ImageLoading (what a source asks of
                                     whatever loads its pictures, bytes and video files, with preheating) and its
                                     requests; ThumbnailStore, ThumbnailKey, ThumbnailFraming with its sizing rules,
-                                    ImageMemoryPolicy; ChunkedListing (`package`: a whole listing handed over newest first, a run
-                                    at a time, with the photos a ListingStart names read ahead of it)
+                                    ImageMemoryPolicy. ChunkedListing (`package`) hands over a listing in runs, newest first,
+                                    with the photos selected by ListingStart read ahead of the rest.
 Sources/PoolPhotoLibraryInternals   Interface: PhotoLibraryInternals, what the Apple Photos source asks of
                                     interfaces macOS does not document, on PhotoKit; PhotoLibrarySignature
 Sources/PoolFolderSource            Implementation: a folder of images and videos (each file's size, a folder that does not answer left out)
@@ -32,14 +32,14 @@ Sources/PoolPhotoLibrary            Implementation: the Apple Photos library on 
                                     under full access (the saved position is the archived token after a byte for the fields its listing read);
                                     The first listing returns the newest photos first in runs of 256, then 1,024. Date, kind and
                                     favourite predicates can fetch up to 4,096 priority photos ahead of the listing.
-                                    The source shares its content signature format with pool-kit-spi. For iCloud photos, jobs ask
-                                    Photos for an image at the requested size. They fetch the file only if that image is too small.
+                                    The source shares its content signature format with pool-kit-spi. For iCloud photos, jobs use
+                                    public Photos APIs to request an image at the job's size. They fetch the file only if that
+                                    image is too small.
                                     A network failure or timeout ends the request.
 Sources/PoolSourcesTesting          InMemoryAssetSource, a fake source for tests and previews; ChangeableSource, one
                                     that makes changes to photos and albums held in memory; SharingSource, one whose person
                                     changes which photos they share; FixedImageLoader, which records what it is asked;
-                                    InMemoryThumbnailStore; RunsSource (`package`), whose listing comes in runs a test can hold
-                                    or fail between, as a first listing still open
+                                    InMemoryThumbnailStore. RunsSource (`package`) lets tests pause or fail a listing between runs.
 Sources/PoolFaces                   Interface: FaceReading (a whole image in, faces with their vectors out: the seam any
                                     lab's model sits behind, its own detector included) and FaceGrouper (one model's vectors
                                     and what the person said, as FaceLabels, in; groups out; it may fail, and
@@ -147,27 +147,26 @@ Sources/PoolIndex                   Interface: what a pass asks of an index, one
                                     their grouping rule), IndexError, and IndexingError, which wraps the Failure of what
                                     a pass is handed; QueryNameIndex and QueryNames, what a search text can name in an index;
                                     WatchIndex with Watch, WatchSensitivity and WatchMatch (watches, the photos waiting for them,
-                                    each watch's inbox); ListingReach, how far a source's first listing has got into the index
-                                    (none, open with the date every newer photo is listed after and the count the source gave
-                                    ahead, whole), which `LibrarySyncing.listingReach(source:)` reads
+                                    each watch's inbox). LibrarySyncing.listingReach(source:) returns ListingReach (.none, .open
+                                    with a date boundary and an optional expected count, or .whole).
 Sources/PoolIndexSQLite             Implementation: PhotoStore, the index as one SQLite file through GRDB (an internal import),
                                     its migrations, and IndexLock, one indexer per index file across processes (flock).
                                     It is handed the country lookup, the categories a filter may name and the source that
                                     records creators. Its file names, migrations and SQL are the index's format on disk.
                                     A source's saved change position commits with the listing or the changes it covers.
-                                    A run a first listing hands over early (`addListed`) inserts and updates and never removes;
-                                    while one is open (`listing_reach`), `progress()` counts the photos still to come, so `total`
-                                    is the library's count and `isComplete` is false, and `remaining()` counts only rows held.
-                                    A vector or failure for a photo whose row is gone is dropped, not an error.
+                                    During a first listing, addListed inserts and updates rows without removing any. For each open
+                                    listing, progress() includes the estimated number of photos still to come (at least one),
+                                    so isComplete stays false. remaining() counts only stored rows. The store drops vectors
+                                    and failures for photos whose rows have disappeared.
                                     A photo waits for the watches in the commit that stores its vector, while any watch is
                                     stored; inbox rows and the end of that wait commit together (`PhotoStore+Watches.swift`).
                                     The store opens read-only for search (nothing made or migrated); `stopWriting()` ends a
                                     store's writing at once (SQLite's progress handler interrupts, the busy wait ends, later
                                     writes fail as cancelled). The lock is a file beside the index; PoolKit sets the file
                                     protection class on iOS and visionOS
-Sources/PoolIndexTesting            InMemoryIndexStore (every job's pending photos and what it wrote; of a query's filters
-                                    only sources, and for the photos a pass embeds first also dates, favourites and kinds), InMemoryPeopleIndex (faces, vectors and groups as PeopleIndex reads them) and
-                                    FixedTextReader, for tests
+Sources/PoolIndexTesting            InMemoryIndexStore tracks pending photos and job results. It filters by source and also
+                                    by date, favourite and kind for the photos to embed first. InMemoryPeopleIndex holds faces,
+                                    vectors and groups for PeopleIndex. FixedTextReader supplies text for tests.
 Sources/PoolIndexPipeline           Implementation: Indexer<Failure>, the pass (library sync from a source's changes since
                                     its saved position, else a whole listing with the position asked before it; the local and remote lanes,
                                     one encoder per compute unit at once) and its jobs (runJob, creators, places, text, faces through a FaceReading,
@@ -203,8 +202,13 @@ Sources/PoolSchedulingBackgroundTasks Implementation, iOS and visionOS only (emp
                                     (iOS 26 only); the only module that imports BackgroundTasks
 Sources/PoolSchedulingTesting       ManualScheduler and ManualWake: wakes, expiries and activations on demand, for tests;
                                     ManualContinuedProcessing and ManualContinuedTask
-Sources/PoolKit                     Composition root: re-exports PoolSources, PoolFaces, PoolPeople, PoolSearch, PoolDownloads, PoolModels, PoolCategories, PoolPlaces, PoolIndex and PoolLicensing; PhotoIndex; PoolConfig, a
-                                    value of closures and values a host replaces piece by piece: the Photos source, the people
+Sources/PoolProfile                 Public types for the experimental, uncalibrated Profile catalog, PhotoProfile and PhotoFit.
+                                    ProfileReview and FitReview produce SharedProfile and SharedFit for sharing after user approval.
+Sources/PoolProfileHead             Implementation behind PoolCLI SPI. Bundled SigLIP 2 scorers, evidence, index coverage
+                                    and the tally that ranks an app's own items.
+Sources/PoolKit                     Composition root. Re-exports PoolSources, PoolFaces, PoolPeople, PoolSearch, PoolDownloads,
+                                    PoolModels, PoolCategories, PoolPlaces, PoolIndex, PoolLicensing, PoolScheduling and PoolProfile.
+                                    PoolConfig lets a host replace the Photos source, the people
                                     store, the face setup (`faces`, none by default), the search model and its backend (SigLIP 2), the index (PhotoStore
                                     in the directory, opened on call), IndexOptions, the downloader on URLSession, the installed
                                     GeoNames places, Vision's text reader and both category labelers, with `standard(directory:)`
@@ -215,17 +219,22 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     `<bundle id>.pool.downloads`, whose events the app hands to
                                     `handleBackgroundDownloadEvents(for:)`; on a Mac it keeps
                                     the Mac measurements, and installMissing fetches SigLIP 2 and the photo categories head.
-                                    PhotoIndex, the app-level facade over a PoolConfig: prepare (installMissing; the standard install downloads
-                                    without a lock and holds IndexLock on `install.lock` only to mark the model complete
-                                    and place the head; then the image model's first Neural Engine load, once per install,
-                                    best effort, as `modelLoad`, which every image-encoder load through `ModelBackend` moves), index (one
-                                    Indexer pass over the config's photo library, then auto albums, with live IndexStatus;
-                                    with `config.faces`, the same writer then reads and groups faces under the pass's network
+                                    PhotoIndex is the app-level facade over PoolConfig. prepare() downloads without a lock.
+                                    The standard install holds IndexLock on `install.lock` to mark the model complete and place
+                                    the head. Once the image files are verified, the best-effort Neural Engine compile can overlap
+                                    the remaining downloads. On success, prepare() waits for both. modelLoad tracks image encoder
+                                    loads through ModelBackend.
+                                    listLibrary() saves metadata without loading a model and can run alongside prepare().
+                                    locations(in:) reads coordinates and dates from the photos listed so far, without vectors.
+                                    index() runs an Indexer pass over the photo library, then auto albums, with live IndexStatus.
+                                    With `config.faces`, the same writer then reads and groups faces under the pass's network
                                     and power rules. A background wake skips this stage. The pass records outstanding face work
                                     before clearing its index entry. A missing or unloadable face model leaves that work pending.
                                     `index(startingWith:)` prioritizes matching photos without limiting the pass. The writer checks
                                     the order before each page. Once adopted, the order survives cancellation, pauses and restarts
-                                    in `UnfinishedWork.startingWith` until a pass succeeds or a later call replaces it),
+                                    in `UnfinishedWork.startingWith` until a pass succeeds or a later call replaces it.
+                                    profile(_:) reads existing vectors on device. fit(of:) embeds the app's items and requires
+                                    a completed prepare(). Both use SigLIP 2. Other PhotoIndex operations include
                                     pictures (PhotoIndex+Pictures: `thumbnail(for:fitting:)`, the `images(for:fitting:)` stream, a face's picture
                                     (`image(of:fitting:)`: FacePoints.portrait over the photo loaded once, capped and never stored), prefetch and
                                     `memoryPolicy` over `PoolConfig.thumbnails`, by default PoolThumbnailsFile in the directory's
@@ -269,24 +278,26 @@ Sources/PoolKit                     Composition root: re-exports PoolSources, Po
                                     (`config.power`, checked before a pass and between its batches through `IndexOptions.pause`,
                                     the device read by `DeviceConditions`), the first-index helper (`indexContinuingInBackground(title:subtitle:)`, iOS 26:
                                     one system task per call under `<bundle id>.pool.index.*`, a plain pass when the system has
-                                    no room, its system progress moved every 10 s while a pass works, stopped by PoolKit after 2 minutes in which no pass lists, loads a photo, saves a batch or says something new), the remembered work (`unfinished`: one small file per job beside the index, `unfinished-<kind>-<start>.json`, written
-                                    before a pass or text job and removed when it ends well; `Resumption` goes on with it while the app
-                                    is active, at launch and after a call that leaves work, again on `Backoff`'s waits while the
+                                    no room, its system progress updated every 10 s while a pass works, stopped by PoolKit after
+                                    2 minutes in which no pass lists, loads a photo, saves a batch or says something new).
+                                    WorkIntents writes `unfinished-<kind>-<start>.json` beside the index for each index, text or
+                                    face job and removes it on success. It reads the legacy `unfinished.json` for compatibility.
+                                    Resumption retries at launch and after a call leaves work, again on `Backoff`'s waits while the
                                     app stays active, after a power or heat pause once `deviceChanges` says the policy lets a
-                                    pass run (app still active), and at the next activation otherwise, unless `resumesUnfinishedWork` is off; a wake reads text with
-                                    `jobImage(…, network: false)`; DurableFile writes it and `background.json` whole with F_FULLFSYNC), and PhotoIndexError, the one
-                                    error it throws, wrapping each piece's error with a stable code, isRetryable and a
-                                    suggestion. A host with its own composition (the pool CLI) keeps mapping the pieces'
+                                    pass run (app still active), and at the next activation otherwise, unless resumesUnfinishedWork
+                                    is off. A wake reads text with `jobImage(…, network: false)`. DurableFile writes work entries
+                                    and background.json atomically with F_FULLFSYNC. PhotoIndexError wraps each component's
+                                    error with a stable code, isRetryable and a suggestion. A host with its own composition (the pool CLI) keeps mapping the pieces'
                                     errors itself. AssetSources.source(id:photoLibrary:). The License Check: PoolConfig's
                                     publishableKey (nil: none), appID (a process without a bundle id) and licenseTransport;
-                                    PhotoIndex makes one LicenseClient and notes use at a pass, a search and interpret, never
-                                    at prepare; licenseStatus reads it
+                                    PhotoIndex makes one LicenseClient. Uses include indexing, listing, search, interpretation,
+                                    profile and fit. prepare() does not count. licenseStatus reads the status.
 Sources/PoolKit/PoolKit.docc        DocC articles generated from the PoolKit guides on docs.pool.day:
                                     never edit them here
-Examples/PhotoSearch                The sample app: one screen on the person's own library (Photos access, model download and
-                                    indexing progress, a search field and a grid), an Xcode project that takes the package
-                                    from `../..`, iOS 18 and up, no team. CI builds it for iOS; it uses only
-                                    public API. Its README says how to run it and gives CI's build command
+Examples/PhotoSearch                The iOS 18+ sample shows Photos access, download and indexing progress, search results
+                                    and Profile. ProfileScreen.swift imports PoolKit with `@_spi(PoolCLI)`. The Xcode project
+                                    uses the local package at `../..` and has no signing team. CI builds the app for iOS.
+                                    Its README gives the run instructions and CI build command.
 Tests/<Module>Tests                 Swift Testing suites for the Sources/ module of that name, for each one that has tests
 Package.swift                       Engine products SearchEngineKit and IndexingPipelineKit, one product per
                                     module under Sources/, and one test target per folder under Tests/
