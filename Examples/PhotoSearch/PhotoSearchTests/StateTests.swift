@@ -31,6 +31,13 @@ import Testing
         #expect(bar(failure: failure, status: .embedding(half, photosPerSecond: 3), owesIndex: true) == .failed(failure))
     }
 
+    /// PoolKit goes on with a failed pass's saved work by itself: the bar then follows the pass that runs.
+    @Test func aPassThatRunsAfterOneFailedShowsItsOwnProgress() {
+        let failure = Library.Failure(message: "The disk is full", retry: .index)
+        #expect(bar(failure: failure, status: .embedding(half, photosPerSecond: 3), ranThisLaunch: true) == .indexing(half))
+        #expect(bar(failure: failure, status: .ready(half), ranThisLaunch: true) == .failed(failure))
+    }
+
     @Test func downloadThenNoTapBeforeThePass() {
         #expect(bar(download: .downloading(completedBytes: 1, totalBytes: 4)) == .downloading(0.25))
         #expect(bar(download: .waitingForNetwork(completedBytes: 2, totalBytes: 4)) == .waitingForNetwork(0.5))
@@ -272,6 +279,41 @@ import Testing
 
     @Test func otherPhotosReload() {
         #expect(GridItems.matches([match("a")]).update(to: .matches([match("b")])) == .reload)
+    }
+}
+
+@Suite struct ProfileReadingTests {
+    private let half = IndexProgress(total: 100, embedded: 50, failed: 0, located: 0)
+    private let all = IndexProgress(total: 100, embedded: 100, failed: 0, located: 0)
+
+    private func reading(_ status: IndexStatus, isWanted: Bool = true) -> ProfileReading {
+        ProfileReading(isWanted: isWanted, status: status)
+    }
+
+    @Test func aPauseEndsTheRereadingAndThePassGoingOnStartsItAgainUntilTheProfileIsSettled() {
+        let embedding = reading(.embedding(half, photosPerSecond: 3)), paused = reading(.paused(.lowPower, half))
+        #expect(embedding.repeats)
+        #expect(!paused.repeats)
+        // The card reads whenever the value changes: the pass going on is a change, as the pause was.
+        #expect(paused != embedding)
+        let settled = reading(.ready(all), isWanted: false)
+        #expect(!settled.isWanted && !settled.repeats)
+    }
+
+    /// A pass that fails puts `status` back to what it was before it: idle before the first, else the last one's end.
+    @Test func aPassThatFailedEndsTheRereading() {
+        #expect(!reading(.idle).repeats)
+        #expect(!reading(.ready(half)).repeats)
+        // What the failed pass embedded is read once more.
+        #expect(reading(.idle) != reading(.embedding(half, photosPerSecond: 3)))
+    }
+
+    @Test func thePassIsWorkingFromItsListingToItsLastVector() {
+        let working: [IndexStatus] = [.readingLibrary(nil), .listingLibrary(.photos), .savingLibrary(.photos, done: 1, total: 2), .loadingModel]
+        #expect(working.allSatisfy { reading($0).repeats })
+        // Text and faces add no vector, so nothing a profile reads.
+        #expect(!reading(.readingText(read: 1, withText: 0)).repeats)
+        #expect(!reading(.readingFaces(read: 1, faces: 0)).repeats)
     }
 }
 

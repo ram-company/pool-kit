@@ -41,8 +41,8 @@ struct ProfileScreen: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
         }
-        .task(id: isReading) {
-            guard isReading else { return }
+        .task(id: reading) {
+            guard reading.isWanted else { return }
             await read()
         }
     }
@@ -56,8 +56,10 @@ struct ProfileScreen: View {
         }
     }
 
-    /// Reads the profile, and again while the index is still working, as `RereadSchedule` says. It stops once every
-    /// entry is settled, or once nothing runs (ready or paused).
+    private var reading: ProfileReading { ProfileReading(isWanted: isReading, status: photos.status) }
+
+    /// Reads the profile, and again while a pass is working, as `RereadSchedule` says. It stops once every entry is
+    /// settled, or once no pass works: when one starts or goes on, `reading` changes and the profile is read again.
     private func read() async {
         var schedule = RereadSchedule()
         while !Task.isCancelled {
@@ -65,15 +67,11 @@ struct ProfileScreen: View {
                 let profile = try await photos.profile()
                 guard isReading else { return }
                 phase = .result(profile)
-                if profile.entries.allSatisfy(\.isSettled) { return }
-                switch photos.status {
-                case .ready, .paused: return
-                default: break
-                }
+                guard reading.repeats else { return }
                 try await Task.sleep(for: schedule.next(photosRead: profile.library?.photos ?? 0))
-            } catch is CancellationError {
-                return
             } catch {
+                // A read or a wait that `reading` changing cut short is no failure: the reading that follows shows its own.
+                guard !Task.isCancelled else { return }
                 phase = .failed(error.localizedDescription)
                 return
             }
@@ -89,6 +87,24 @@ struct ProfileScreen: View {
             phase = .failed(error.localizedDescription)
         }
     }
+}
+
+/// When the profile card reads. It reads once whenever this changes while a profile is wanted, so a pass that starts,
+/// goes on after a pause or ends is read at once; after that it reads again by itself only while a pass is working,
+/// since a paused, ended or failed pass leaves the index as the last read found it.
+struct ProfileReading: Equatable {
+    /// The card has no profile yet, or one with entries that are not settled.
+    var isWanted: Bool
+    /// A pass is listing the library, loading the model or embedding.
+    var passIsWorking: Bool
+
+    init(isWanted: Bool, status: IndexStatus) {
+        self.isWanted = isWanted
+        passIsWorking = Library.Stage(status).running
+    }
+
+    /// Whether a read that left entries unsettled is followed by another after a wait.
+    var repeats: Bool { isWanted && passIsWorking }
 }
 
 /// How long to wait before the profile is read again. While no photo is indexed (the model is still loading, the

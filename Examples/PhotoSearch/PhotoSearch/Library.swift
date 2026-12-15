@@ -35,6 +35,10 @@ final class Library {
 
         var message: String
         var retry: Retry
+
+        /// Whether it is still what to show while a pass works. A pass that failed is not: PoolKit goes on with saved
+        /// work by itself, and that pass has its own end.
+        var standsDuringAPass: Bool { retry == .prepare }
     }
 
     private(set) var access: Access
@@ -241,6 +245,7 @@ final class Library {
             ranThisLaunch = true
             owesIndex = false
             stopped = false
+            if let failure, !failure.standsDuringAPass { self.failure = nil }
         } else {
             readOwedWork()
         }
@@ -330,7 +335,7 @@ extension Library {
                 self = .hidden
                 return
             }
-            if let failure {
+            if let failure, failure.standsDuringAPass || !Stage(status).running {
                 self = .failed(failure)
                 return
             }
