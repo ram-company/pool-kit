@@ -48,6 +48,52 @@ enum ImageModelLoadPlan: Equatable, Sendable {
     }
 }
 
+// MARK: - GPUStandIn
+
+/// The GPU copy of a stand-in, from its load until the Neural Engine version takes its place.
+enum GPUStandIn: Equatable, Sendable {
+    /// Takes batches.
+    case serving
+    /// Loaded, but takes no batch: the app is in the background, where iOS refuses the GPU.
+    case held
+    /// Let go, to give its memory back.
+    case released
+
+    enum Event: Sendable {
+        case enteredBackground
+        case enteredForeground
+        case memoryWarning
+    }
+
+    /// What a batch asked for now does.
+    enum Batch: Equatable, Sendable {
+        case runsOnGPU
+        /// Until the Neural Engine version takes the copy's place, or the copy serves again.
+        case waits
+        case fails
+    }
+
+    // MARK: Functions
+
+    /// The one transition.
+    func after(_ event: Event) -> GPUStandIn {
+        switch (self, event) {
+        case (_, .memoryWarning), (.released, _): .released
+        case (_, .enteredBackground): .released
+        case (_, .enteredForeground): self
+        }
+    }
+
+    /// A released copy has only the compile to wait for; a held one serves again when the app comes back.
+    func batch(compiling: Bool) -> Batch {
+        switch self {
+        case .serving: .runsOnGPU
+        case .held: .waits
+        case .released: compiling ? .waits : .fails
+        }
+    }
+}
+
 // MARK: - NeuralEngineCompileMarker
 
 /// Remembers, per install and model, which compute units the image model has been loaded on, so a later launch loads

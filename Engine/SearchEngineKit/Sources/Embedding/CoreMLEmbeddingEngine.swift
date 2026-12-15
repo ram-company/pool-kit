@@ -35,6 +35,10 @@ final class CoreMLEmbeddingEngine {
         imageComputeMode != nil
     }
 
+    var isImageModelStandIn: Bool {
+        standIn != nil
+    }
+
     var isTextModelLoaded: Bool {
         textModel != nil
     }
@@ -52,10 +56,9 @@ final class CoreMLEmbeddingEngine {
 
     private(set) var textComputeMode: IndexingComputeMode?
 
-    /// The loaded image model is a CPU + GPU copy standing in for `imageComputeMode` while the Neural Engine version
-    /// compiles in the background (`ImageModelLoadPlan.gpuStandIn`). It stays set with no `imageModel` once
-    /// `releaseGPUStandIn()` let the copy go, until the Neural Engine version takes its place.
-    private(set) var isImageModelStandIn = false
+    /// Set while a CPU + GPU copy stands in for `imageComputeMode` and the Neural Engine version compiles in the
+    /// background (`ImageModelLoadPlan.gpuStandIn`). `imageModel` is the copy until it is released.
+    private var standIn: GPUStandIn?
 
     private var imageModel: MLModel?
     private var imageInputPool: MLMultiArrayPool?
@@ -345,19 +348,25 @@ final class CoreMLEmbeddingEngine {
         releaseImageModel()
     }
 
-    /// Lets a GPU stand-in go at once: iOS refuses the GPU to an app that left the foreground, and the copy is the
-    /// first memory to give back. Its mode stays loaded, so batches wait for the Neural Engine version.
-    func releaseGPUStandIn() {
-        guard isImageModelStandIn, imageModel != nil else {
+    /// Tells a GPU stand-in what happened to the app. Its mode stays loaded whatever becomes of the copy.
+    func standInHeard(_ event: GPUStandIn.Event) {
+        guard let before = standIn else {
             return
         }
-        log.info("LocalSearch: image model GPU stand-in released")
-        // A compile that failed left nothing to wait for: the mode is unloaded, and the next load starts over.
-        guard neuralEngineUpgradeTask != nil, neuralEngineUpgradeMode == imageComputeMode else {
+        let after = before.after(event)
+        guard after != before else {
+            return
+        }
+        log.info("LocalSearch: image model GPU stand-in \(after)")
+        // A copy released after its compile failed leaves nothing to wait for: the next load starts over.
+        if after == .released, !isCompilingStandInsMode {
             releaseImageModel()
             return
         }
-        imageModel = nil
+        standIn = after
+        if after == .released {
+            imageModel = nil
+        }
     }
 
     /// Whether this install has compiled the image model for `mode`'s Neural Engine load, so loading it again is quick.
@@ -458,8 +467,8 @@ final class CoreMLEmbeddingEngine {
         do {
             return try await embed(image, on: servingImageModel())
         } catch where servedByStandIn && error.indicatesBackgroundGPUDenial {
-            // The app left the foreground with the batch on the GPU: it runs again on the Neural Engine version.
-            releaseGPUStandIn()
+            // The app left the foreground with the batch on the GPU: it runs again once a model may take it.
+            standInHeard(.enteredBackground)
             return try await embed(image, on: servingImageModel())
         }
     }
@@ -480,13 +489,17 @@ final class CoreMLEmbeddingEngine {
         )
     }
 
-    /// The model a batch runs on. After `releaseGPUStandIn()` that is the Neural Engine version, once its compile ends.
+    private var isCompilingStandInsMode: Bool {
+        neuralEngineUpgradeTask != nil && neuralEngineUpgradeMode == imageComputeMode
+    }
+
+    /// The model a batch runs on: never a GPU copy that is not serving.
     private func servingImageModel() async throws -> MLModel {
         // Polled: a task's value cannot be left when the caller is cancelled, and the compile runs for half a minute.
-        while imageModel == nil, isImageModelStandIn, neuralEngineUpgradeTask != nil {
+        while standIn?.batch(compiling: isCompilingStandInsMode) == .waits {
             try await Task.sleep(for: .milliseconds(50))
         }
-        guard let imageModel else {
+        guard let imageModel, standIn?.batch(compiling: isCompilingStandInsMode) != .fails else {
             throw EmbedderError.modelResourcesMissing
         }
         return imageModel
@@ -497,7 +510,7 @@ final class CoreMLEmbeddingEngine {
         imageInputPool = nil
         imageComputeMode = nil
         imageBatchSize = nil
-        isImageModelStandIn = false
+        standIn = nil
     }
 
     private func install(_ loaded: MLModel, mode: IndexingComputeMode, isStandIn: Bool) throws {
@@ -519,7 +532,7 @@ final class CoreMLEmbeddingEngine {
         imageInputName = Self.resolveImageInputName(on: loaded, preferring: model.imageInputPreferredSubstrings)
         imageOutputFeatureName = Self.resolveOutputFeatureName(on: loaded)
         imageComputeMode = mode
-        isImageModelStandIn = isStandIn
+        standIn = isStandIn ? .serving : nil
     }
 
     /// Compiles `mode` for the Neural Engine at background priority on its own permit, then replaces the GPU stand-in
@@ -560,8 +573,8 @@ final class CoreMLEmbeddingEngine {
                     "mode": "\(mode)",
                     "error": error.localizedDescription,
                 ])
-                // A stand-in let go early has nothing left to serve its mode: the next load starts over.
-                if let self, self.imageModel == nil, self.isImageModelStandIn, self.imageComputeMode == mode {
+                // A released copy has nothing left to serve its mode: the next load starts over.
+                if let self, self.standIn == .released, self.imageComputeMode == mode {
                     self.releaseImageModel()
                 }
                 return
@@ -580,7 +593,7 @@ final class CoreMLEmbeddingEngine {
             )
             if swaps {
                 imageModel = loaded
-                isImageModelStandIn = false
+                standIn = nil
             }
             log.info("LocalSearch: image model Neural Engine compile finished", context: [
                 "mode": "\(mode)",

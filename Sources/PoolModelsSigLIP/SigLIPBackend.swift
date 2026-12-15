@@ -43,8 +43,8 @@ final class SigLIPImageEncoder: ImageEncoding {
         /// A second encoder runs on it, and a copy on it stands in for the first while the Neural Engine compiles.
         case always
         /// Only that stand-in, and only while the app is in the foreground: iOS refuses the GPU to an app in the
-        /// background. The copy is let go when the app goes there or the system asks for memory, and batches then
-        /// wait for the Neural Engine.
+        /// background. There the copy takes no batch, and takes them again when the app comes back while the Neural
+        /// Engine still compiles. The copy is let go when the system asks for memory.
         case standInInForeground
         /// No encoder touches the GPU, not even as a stand-in.
         case never
@@ -79,7 +79,7 @@ final class SigLIPImageEncoder: ImageEncoding {
             let embedder = Embedder.siglip2Base()
             let batchSize = try await embedder.prepareForImageIndexing(mode: mode)
             let standsIn = await embedder.isImageModelStandIn
-            let watch = gpu == .standInInForeground && standsIn ? await StandInWatch(releasing: embedder) : nil
+            let watch = gpu == .standInInForeground && standsIn ? await StandInWatch(telling: embedder) : nil
             return SigLIPImageEncoder(embedder: embedder, batchSize: batchSize, standInWatch: watch)
         } catch {
             throw .loadFailed(error.localizedDescription)
@@ -147,25 +147,39 @@ final class SigLIPImageEncoder: ImageEncoding {
     }
 }
 
-/// Lets an encoder's GPU stand-in go when the app enters the background, where iOS refuses it the GPU, and when the
-/// system asks for memory. It watches for as long as its encoder lives.
+/// Tells an encoder's GPU stand-in when the app enters the background, where iOS refuses it the GPU, when it comes
+/// back, and when the system asks for memory. It watches for as long as its encoder lives.
 final class StandInWatch: @unchecked Sendable {
     // Only ever handed back to `NotificationCenter`, a thread-safe call.
     private let observers: [any NSObjectProtocol]
+    private let heard: AsyncStream<Bool?>.Continuation
 
-    init(releasing embedder: Embedder) async {
-        #if canImport(UIKit)
-        observers = [UIApplication.didEnterBackgroundNotification, UIApplication.didReceiveMemoryWarningNotification].map { name in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
-                Task { await embedder.releaseGPUStandIn() }
+    init(telling embedder: Embedder) async {
+        // One stream, so the embedder hears what happened in the order it happened. Nil is a memory warning.
+        let (changes, heard) = AsyncStream.makeStream(of: Bool?.self)
+        self.heard = heard
+        Task {
+            for await inBackground in changes {
+                if let inBackground { await embedder.setGPUStandInHeld(inBackground) } else { await embedder.releaseGPUStandIn() }
             }
         }
+        #if canImport(UIKit)
+        let events: [(Notification.Name, Bool?)] = [
+            (UIApplication.didEnterBackgroundNotification, true), (UIApplication.willEnterForegroundNotification, false),
+            (UIApplication.didBecomeActiveNotification, false), (UIApplication.didReceiveMemoryWarningNotification, nil),
+        ]
+        observers = events.map { name, inBackground in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in heard.yield(inBackground) }
+        }
         // The app may have left while the stand-in loaded, before anything watched.
-        if await !SigLIPBackend.appInForeground() { await embedder.releaseGPUStandIn() }
+        await MainActor.run { _ = heard.yield(UIApplication.shared.applicationState == .background) }
         #else
         observers = []
         #endif
     }
 
-    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        heard.finish()
+    }
 }

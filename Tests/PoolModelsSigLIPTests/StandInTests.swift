@@ -48,6 +48,31 @@ import Testing
         #expect(marker.isCompiled(model: "image", mode: background, fasterCompile: false, defaults: defaults))
     }
 
+    /// Seen on an iPhone: the compile had not ended a minute after the app came back, and the pass embedded nothing.
+    @Test func aStandInTakesBatchesAgainWhenTheAppComesBackWhileTheCompileStillRuns() {
+        let back = GPUStandIn.serving.after(.enteredBackground).after(.enteredForeground)
+        #expect(back.batch(compiling: true) == .runsOnGPU)
+        // Whatever the compile did meanwhile: one that failed leaves the copy as the only model.
+        #expect(back.batch(compiling: false) == .runsOnGPU)
+    }
+
+    @Test func noBatchRunsOnTheGPUWhileTheAppIsInTheBackground() {
+        for start in [GPUStandIn.serving, .held, .released] {
+            let away = start.after(.enteredBackground)
+            #expect(away.batch(compiling: true) == .waits)
+            #expect(away.after(.enteredBackground).batch(compiling: true) == .waits)
+            #expect(away.after(.memoryWarning).batch(compiling: false) != .runsOnGPU)
+        }
+    }
+
+    @Test func aCopyLetGoForMemoryWaitsForTheCompileAndNeverComesBack() {
+        let released = GPUStandIn.serving.after(.memoryWarning)
+        #expect(released.batch(compiling: true) == .waits)
+        #expect(released.batch(compiling: false) == .fails)
+        #expect(released.after(.enteredBackground).after(.enteredForeground) == released)
+        #expect(GPUStandIn.held.after(.memoryWarning) == released)
+    }
+
     @Test func theCompiledModelReplacesOnlyAStandInOfItsModeAndBatchSize() {
         // Whichever load made it: an unload before the stand-in loaded again does not count against it.
         #expect(canSwap())
