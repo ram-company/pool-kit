@@ -71,10 +71,10 @@ enum Resumption {
         case called
     }
 
-    /// The one activation observer a directory registers, handing each activation to the wait running then; one
-    /// that comes while nothing waits is kept for the next wait.
+    /// The one activation observer a directory registers, handing each activation and call to the wait running then;
+    /// one that comes while nothing waits is kept for the next wait.
     private final class Activation: Sendable {
-        private let state = Mutex<(waiting: CheckedContinuation<Wake, Never>?, missed: Bool, wait: Int)>((nil, false, 0))
+        private let state = Mutex<(waiting: CheckedContinuation<Wake, Never>?, missed: Bool, called: Bool, wait: Int)>((nil, false, false, 0))
         private let observation = Mutex<ActivationObservation?>(nil)
 
         func observe(_ observation: ActivationObservation) {
@@ -90,13 +90,15 @@ enum Resumption {
             let racer = Mutex<Task<Void, Never>?>(nil)
             defer { racer.withLock { $0 }?.cancel() }
             return await withCheckedContinuation { continuation in
-                let (missed, wait) = state.withLock { state in
-                    defer { state.missed = false }
+                let (kept, wait) = state.withLock { state -> (Wake?, Int) in
                     state.wait += 1
-                    if !state.missed { state.waiting = continuation }
-                    return (state.missed, state.wait)
+                    // A call kept goes first: it leaves work a try may not have read.
+                    let kept: Wake? = state.called ? .called : state.missed ? .activated : nil
+                    if kept == .called { state.called = false } else { state.missed = false }
+                    if kept == nil { state.waiting = continuation }
+                    return (kept, state.wait)
                 }
-                if missed { return continuation.resume(returning: .activated) }
+                if let kept { return continuation.resume(returning: kept) }
                 guard let other else { return }
                 racer.withLock {
                     $0 = Task { [self] in
@@ -107,10 +109,12 @@ enum Resumption {
             }
         }
 
-        /// Ends the wait running now, if any, with `.called`; a call while nothing waits is answered by the try under way.
+        /// Ends the wait running now with `.called`; a call while nothing waits is kept for the next wait, since the try
+        /// under way may have read what is unfinished before it.
         func called() {
             state.withLock { state in
                 defer { state.waiting = nil }
+                if state.waiting == nil { state.called = true }
                 return state.waiting
             }?.resume(returning: .called)
         }

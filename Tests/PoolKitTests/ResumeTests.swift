@@ -584,6 +584,36 @@ struct ScriptedBackend: EmbeddingBackend {
         try await eventually { index.unfinished.map(\.kind) == [kind] }
     }
 
+    /// A call that leaves work while the loop decides its own work cannot run: the loop waits for it on the clock, not
+    /// for an activation that may not come while the app stays open.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func workLeftAsTheLoopFindsItsOwnBlockedIsGoneOnWith() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sleep = ManualSleep()
+        let scheduler = ManualScheduler.permitting(task, bundleIdentifier: bundle)
+        scheduler.activate()
+        let reads = AskedWhetherActive(scheduler)
+        var config = try writerConfig(directory: directory, count: 16, backend: SlowBackend(delay: .zero, batches: .init()))
+        try await PhotoIndex(config: config).index()
+        let asked = Mutex(0)
+        config.faces = .openModel("sface", in: directory)
+        config.faces?.isInstalled = { asked.withLock { $0 += 1 }; return false }
+        config.scheduler = reads
+        config.resumesUnfinishedWork = true
+        config.resumeWait = sleep.wait
+        let intents = WorkIntents(directory: directory)
+        intents.begin(UnfinishedWork(kind: .faces, scope: PhotoQuery(), started: .now))
+        // Once the faces were found blocked, while the loop asks whether the app is open, a pass leaves its entry and arms.
+        let index = PhotoIndex(config: config)
+        reads.once(when: { asked.withLock { $0 } >= 1 }) {
+            intents.begin(UnfinishedWork(kind: .index, started: .now))
+            Resumption.arm(index, afterCall: true)
+        }
+        try await eventually { reads.fired }
+        try await eventually { sleep.isWaiting }
+        sleep.elapse()
+        try await eventually { index.unfinished.map(\.kind) == [.faces] }
+    }
+
     /// A call that leaves work just as the loop has found none left and is about to end: the loop goes on with it.
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func workLeftJustAsTheLoopEndsIsGoneOnWith() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
