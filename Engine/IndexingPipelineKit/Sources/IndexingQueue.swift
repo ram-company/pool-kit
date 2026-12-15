@@ -586,7 +586,9 @@ public actor IndexingQueue<Iterator: IndexableIterator, Store: IndexableItemRowS
             ])
             return
         }
-        guard let next else {
+        // A stop that came in during the read has already cleared the wake; `stop()` waits for this drain, so the
+        // queue cannot have started again meanwhile.
+        guard let next, !isStopped else {
             return
         }
         let delay = max(0, next.timeIntervalSince(now()))
