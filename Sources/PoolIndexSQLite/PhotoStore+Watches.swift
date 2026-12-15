@@ -115,15 +115,15 @@ extension PhotoStore: WatchIndex {
         }
     }
 
-    public func photosAwaitingWatches(limit: Int) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, firstStored: Date?, vector: [Float]?)] {
+    public func photosAwaitingWatches(limit: Int, vectors: Bool) throws(IndexError) -> [(rowID: Int64, record: PhotoRecord, firstStored: Date?, vector: [Float]?)] {
         return try read { db in
             try Row.fetchAll(db, sql: """
-                SELECT photo.*, photo_first_stored.at AS firstStored, embedding.vector AS watchVector FROM watch_pending
+                SELECT photo.*, photo_first_stored.at AS firstStored, \(vectors ? "embedding.vector" : "NULL") AS watchVector FROM watch_pending
                 JOIN photo ON photo.rowid = watch_pending.photoID
                 LEFT JOIN photo_first_stored ON photo_first_stored.photoID = photo.rowid
-                LEFT JOIN embedding ON embedding.photoID = photo.rowid AND embedding.signature = ?
+                LEFT JOIN embedding ON ? AND embedding.photoID = photo.rowid AND embedding.signature = ?
                 ORDER BY watch_pending.photoID LIMIT ?
-                """, arguments: [signature, limit]).map { row in
+                """, arguments: [vectors, signature, limit]).map { row in
                 (
                     row["rowid"], Self.record(row), (row["firstStored"] as Double?).map(Date.init(timeIntervalSince1970:)),
                     (row["watchVector"] as Data?).map(VectorCoding.decode)
@@ -142,7 +142,8 @@ extension PhotoStore: WatchIndex {
                     SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM watch WHERE id = ?)
                     """, arguments: [match.id, match.watch, match.rowID, match.score, foundAt.timeIntervalSince1970, match.watch])
             }
-            for rowID in evaluated { try db.execute(sql: "DELETE FROM watch_pending WHERE photoID = ?", arguments: [rowID]) }
+            let done = try db.cachedStatement(sql: "DELETE FROM watch_pending WHERE photoID = ?")
+            for rowID in evaluated { try done.execute(arguments: [rowID]) }
             for watch in Set(matches.map(\.watch)) {
                 try db.execute(sql: """
                     DELETE FROM watch_match WHERE watch = ? AND id NOT IN (

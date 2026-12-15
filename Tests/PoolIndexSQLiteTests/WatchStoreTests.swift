@@ -26,12 +26,13 @@ import Testing
     @Test func aVectorMarksItsPhotoAsAwaitingWatchesOnlyOnceAWatchIsStored() throws {
         let rows = try rows(["a", "b"])
         try store.saveEmbeddings([(try #require(rows["a"]), [1, 0])], failures: [])
-        #expect(try store.photosAwaitingWatches(limit: 10).isEmpty)
+        #expect(try store.photosAwaitingWatches(limit: 10, vectors: true).isEmpty)
         try store.saveWatches([watch("dogs")])
         try store.saveEmbeddings([(try #require(rows["b"]), [0, 1])], failures: [])
-        let awaiting = try store.photosAwaitingWatches(limit: 10)
+        let awaiting = try store.photosAwaitingWatches(limit: 10, vectors: true)
         #expect(awaiting.map(\.record.id) == ["b"])
         #expect(awaiting.first?.vector == [0, 1])
+        #expect(try store.photosAwaitingWatches(limit: 10, vectors: false).map { $0.vector == nil } == [true])
     }
 
     @Test func aPhotoIsFirstStoredWhenALaterListingOrAChangeBringsItButNotByAFirstListingOrACatchUp() throws {
@@ -42,7 +43,7 @@ import Testing
         _ = try store.apply(SourceChanges(changed: [record("changed")], removed: [], total: 4, position: Data([2])), source: "a")
         let rows = Dictionary(uniqueKeysWithValues: try store.pendingText(PhotoQuery(), after: 0, limit: 10).map { ($0.record.id, $0.rowID) })
         try store.saveEmbeddings(try rows.values.sorted().map { ($0, [1, 0]) }, failures: [])
-        let stored = Dictionary(uniqueKeysWithValues: try store.photosAwaitingWatches(limit: 10).map { ($0.record.id, $0.firstStored != nil) })
+        let stored = Dictionary(uniqueKeysWithValues: try store.photosAwaitingWatches(limit: 10, vectors: true).map { ($0.record.id, $0.firstStored != nil) })
         #expect(stored == ["first": false, "later": true, "caught-up": false, "changed": true])
     }
 
@@ -52,7 +53,7 @@ import Testing
         _ = try store.sync([record("saved-after")], source: "a", position: nil)
         let row = try #require(try store.pendingText(PhotoQuery(), after: 0, limit: 10).first?.rowID)
         try store.saveEmbeddings([(row, [1, 0])], failures: [])
-        #expect(try store.photosAwaitingWatches(limit: 10).map { $0.firstStored != nil } == [true])
+        #expect(try store.photosAwaitingWatches(limit: 10, vectors: true).map { $0.firstStored != nil } == [true])
     }
 
     @Test func matchesAndTheEndOfWaitingCommitTogetherAndAPhotoIsInAWatchsInboxOnce() throws {
@@ -62,10 +63,10 @@ import Testing
         try store.saveEmbeddings([(a, [1, 0]), (b, [0, 1])], failures: [])
         let found = Date(timeIntervalSince1970: 100)
         try store.saveWatchMatches([(id: "m1", watch: "dogs", rowID: a, score: 0.2)], evaluated: [a, b], foundAt: found, keeping: 10)
-        #expect(try store.photosAwaitingWatches(limit: 10).isEmpty)
+        #expect(try store.photosAwaitingWatches(limit: 10, vectors: true).isEmpty)
         // An edit embeds the photo again: it waits again, and the same photo is not added to the same inbox twice.
         try store.saveEmbeddings([(a, [1, 0])], failures: [])
-        #expect(try store.photosAwaitingWatches(limit: 10).map(\.rowID) == [a])
+        #expect(try store.photosAwaitingWatches(limit: 10, vectors: true).map(\.rowID) == [a])
         try store.saveWatchMatches(
             [(id: "m2", watch: "dogs", rowID: a, score: 0.3), (id: "m3", watch: "cats", rowID: a, score: 0.1)], evaluated: [a], foundAt: found,
             keeping: 10)
