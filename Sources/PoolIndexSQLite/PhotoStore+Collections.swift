@@ -182,17 +182,14 @@ extension PhotoStore {
             saved.row(0, of: total)
             try db.execute(
                 sql: "DELETE FROM album WHERE source = ? AND (NOT ? OR kind NOT IN ('person', 'me'))", arguments: [source, keepingPeople])
+            let insertAlbum = try db.cachedStatement(sql: "INSERT INTO album (source, id, title, kind) VALUES (?, ?, ?, ?)")
+            let insertMember = try db.cachedStatement(
+                sql: "INSERT OR IGNORE INTO album_photo (albumID, photoID) SELECT ?, rowid FROM photo WHERE localIdentifier = ?")
             for album in albums {
-                try db.execute(
-                    sql: "INSERT INTO album (source, id, title, kind) VALUES (?, ?, ?, ?)",
-                    arguments: [source, album.id, album.title, album.kind.rawValue],
-                )
+                try insertAlbum.execute(arguments: [source, album.id, album.title, album.kind.rawValue])
                 let albumID = db.lastInsertedRowID
                 for id in album.photoIDs {
-                    try db.execute(
-                        sql: "INSERT OR IGNORE INTO album_photo (albumID, photoID) SELECT ?, rowid FROM photo WHERE localIdentifier = ?",
-                        arguments: [albumID, id],
-                    )
+                    try insertMember.execute(arguments: [albumID, id])
                     done += 1
                     saved.row(done, of: total)
                 }
@@ -226,20 +223,24 @@ extension PhotoStore {
     static func regroupEvents(_ db: Database, grouped: LibrarySaving = .ignored) throws {
         let dated = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo WHERE creationDate IS NOT NULL") ?? 0
         var photos = [Events.Photo](), current = [Int64: Int64]()
+        photos.reserveCapacity(dated)
+        current.reserveCapacity(dated)
         grouped.row(0, of: 2 * dated)
         let rows = try Row.fetchCursor(db, sql: """
             SELECT rowid, creationDate, latitude, longitude, eventID FROM photo
             WHERE creationDate IS NOT NULL ORDER BY creationDate, rowid
             """)
         while let row = try rows.next() {
-            let latitude: Double? = row["latitude"], longitude: Double? = row["longitude"]
+            let rowID: Int64 = row[0]
+            let latitude: Double? = row[2], longitude: Double? = row[3]
             let location = latitude.flatMap { lat in longitude.map { Coordinate(latitude: lat, longitude: $0) } }
-            photos.append(Events.Photo(rowID: row["rowid"], date: row["creationDate"], location: location))
-            if let event: Int64 = row["eventID"] { current[row["rowid"]] = event }
+            photos.append(Events.Photo(rowID: rowID, date: row[1], location: location))
+            if let event: Int64 = row[4] { current[rowID] = event }
             grouped.row(photos.count, of: 2 * dated)
         }
+        let updateEvent = try db.cachedStatement(sql: "UPDATE photo SET eventID = ? WHERE rowid = ?")
         for (settled, (rowID, event)) in Events.group(photos).enumerated() {
-            if current[rowID] != event { try db.execute(sql: "UPDATE photo SET eventID = ? WHERE rowid = ?", arguments: [event, rowID]) }
+            if current[rowID] != event { try updateEvent.execute(arguments: [event, rowID]) }
             grouped.row(dated + settled + 1, of: 2 * dated)
         }
     }
