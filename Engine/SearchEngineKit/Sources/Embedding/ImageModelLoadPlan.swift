@@ -50,6 +50,33 @@ enum ImageModelLoadPlan: Equatable, Sendable {
     }
 }
 
+// MARK: - NeuralEngineUpgrade
+
+/// The background Neural Engine compile that replaces a GPU stand-in: the mode it compiles, and the generation of the
+/// stand-in it replaces when it finishes.
+struct NeuralEngineUpgrade: Equatable, Sendable {
+
+    // MARK: Properties
+
+    let mode: IndexingComputeMode
+    private(set) var standInGeneration: UInt
+
+    // MARK: Static Functions
+
+    /// The compile that serves a stand-in of `mode` installed at `generation`, and whether it has to start. One
+    /// already compiling `mode` is joined and replaces this newer stand-in, which an unload may have put after the
+    /// one it was started for.
+    static func serving(standInOf mode: IndexingComputeMode,
+                        generation: UInt,
+                        running: NeuralEngineUpgrade?) -> (upgrade: NeuralEngineUpgrade, starts: Bool) {
+        guard var running, running.mode == mode else {
+            return (NeuralEngineUpgrade(mode: mode, standInGeneration: generation), true)
+        }
+        running.standInGeneration = generation
+        return (running, false)
+    }
+}
+
 // MARK: - NeuralEngineCompileMarker
 
 /// Remembers, per install and model, which compute units the image model has been loaded on, so a later launch loads
