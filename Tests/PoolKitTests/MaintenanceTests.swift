@@ -458,9 +458,17 @@ struct FailingBackend: EmbeddingBackend {
         let scheduler = ManualScheduler.permitting(relaunch + ".pool.maintenance", bundleIdentifier: relaunch)
         let index = PhotoIndex(config: try config(scheduler: scheduler))
         try index.registerBackgroundTasks()
+        do throws(PhotoIndexError) {
+            try await index.setKeepsCurrent(false)
+            Issue.record("a choice was saved over a file that could not be read")
+        } catch {
+            #expect(error.code == "protected_data")
+        }
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        #expect(index.keepsCurrent)
+        #expect(Maintenance.stored(in: directory).last == last)
+        // The setter first: it reads the file again itself before it saves.
         try await index.setKeepsCurrent(true)
+        #expect(index.keepsCurrent)
         #expect(index.lastBackgroundPass == last)
         #expect(Maintenance.stored(in: directory).last == last)
     }
