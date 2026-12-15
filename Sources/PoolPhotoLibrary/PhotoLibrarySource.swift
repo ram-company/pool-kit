@@ -451,7 +451,9 @@ public struct PhotoLibrarySource: AssetSource {
     /// Photos only: a video's original is far too large to download for one attribute.
     @concurrent
     public func creator(for id: String, network: Bool) async -> CreatorRead {
-        guard let asset = await resolvedAsset(id), asset.mediaType == .image else { return .none }
+        // Not found is also a lookup given up on or a library that answered nothing: never final.
+        guard let asset = await resolvedAsset(id) else { return .unreadable }
+        guard asset.mediaType == .image else { return .none }
         // Nothing is downloaded for an attribute this host cannot read; `readsCreators` says so first.
         guard let internals = fullAccessInternals else { return .unreadable }
         let options = PHContentEditingInputRequestOptions()
