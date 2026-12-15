@@ -42,6 +42,8 @@ public final class PhotoIndex: Sendable, Observable {
     /// What a search text can name, read once per revision of the directory's writer (a pass, a text job
     /// or a removal, from any `PhotoIndex`) and per install.
     private let names = Mutex<(read: (Int, ModelInstallation.InstallStamp), interpreter: QueryInterpreter, names: QueryNames)?>(nil)
+    /// The interpreter with people, kept until a run, a removal, an install or an edit to the people record.
+    let peopleInterpreter = Mutex<(read: (Int, ModelInstallation.InstallStamp, Int), interpreter: QueryInterpreter)?>(nil)
 
     /// Tells the server, at most once a day, that this app runs on a device, when the config has a publishable key.
     let license: LicenseClient

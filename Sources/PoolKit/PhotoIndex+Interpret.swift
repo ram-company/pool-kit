@@ -5,6 +5,7 @@ import PoolPlaces
 @_spi(PoolCLI) import PoolSearchGrammar
 import PoolSources
 @_spi(PoolCLI) import PoolPeople
+import Synchronization
 
 extension PhotoIndex {
     /// What `text` may mean in this index: dates, the places it has photos of, its auto albums, media kinds and the
@@ -15,15 +16,23 @@ extension PhotoIndex {
     /// without it a person is never searchable. Relative dates are read once, against `context`, so a query keeps
     /// them across pages. The text is read as typed, byte for byte.
     @concurrent public func interpret(_ text: String, in context: InterpretationContext = .current()) async throws(PhotoIndexError) -> Interpretation {
+        // Read before anything they stamp, so a change meanwhile leaves the stamp behind, never the names.
+        let (revision, generation) = (writer.revision, installation.generation)
         let (interpreter, names) = try await readNames()
         guard config.faces != nil else { return interpreter.interpret(text, in: context).limited(to: names, searchesPeople: false) }
-        // Names change with every edit to people, which no pass marks, so they are read for each call.
+        // Edits to people move the record's revision and no pass, so it is part of the stamp.
+        let stamp = (revision, generation, try Self.record(config.people).revision)
+        if let cached = peopleInterpreter.withLock({ $0 }), cached.read == stamp {
+            return cached.interpreter.interpret(text, in: context).limited(to: names, searchesPeople: true)
+        }
         var vocabulary = QueryVocabulary(names)
         let named = try await people().compactMap { person in person.name.map { (id: person.id, name: $0) } }
         // A name several people share would pick one of them silently, so it names nobody.
         let owners = Dictionary(grouping: named) { PeopleRecord.key($0.name) }
         vocabulary.people = named.filter { owners[PeopleRecord.key($0.name)]?.count == 1 }.map { QueryVocabulary.Person(id: $0.id, aliases: [$0.name]) }
-        return QueryInterpreter(vocabulary: vocabulary).interpret(text, in: context).limited(to: names, searchesPeople: true)
+        let withPeople = QueryInterpreter(vocabulary: vocabulary)
+        peopleInterpreter.withLock { $0 = (stamp, withPeople) }
+        return withPeople.interpret(text, in: context).limited(to: names, searchesPeople: true)
     }
 }
 
