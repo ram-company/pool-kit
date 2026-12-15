@@ -14,12 +14,7 @@ import Synchronization
 /// `ImageLoading` on PhotoKit, through any image manager. Pass an app's own `PHCachingImageManager` and
 /// the pictures it prepares for a grid also serve indexing and thumbnails; preheating then prepares
 /// through it too. A plain manager prepares nothing.
-/// A loader that knows a photo as Photos has it now, which an edit since the listing may have turned or cropped.
-protocol CurrentPhotos: Sendable {
-    func current(_ photo: PhotoRecord) async -> PhotoRecord
-}
-
-public struct PhotoKitImageLoader: ImageLoading, CurrentPhotos {
+public struct PhotoKitImageLoader: ImageLoading {
     public let manager: PHImageManager
     /// What the source has of undocumented interfaces, for the smallest copy iCloud keeps.
     let internals: (any PhotoLibraryInternals)?
@@ -39,11 +34,6 @@ public struct PhotoKitImageLoader: ImageLoading, CurrentPhotos {
     }
 
     /// `photo` at the size Photos gives it now: an edit since the last listing may have turned or cropped it.
-    func current(_ photo: PhotoRecord) async -> PhotoRecord {
-        guard let asset = await PhotoLibrarySource.fetched(photo.id) else { return photo }
-        return Self.sized(photo, by: asset)
-    }
-
     static func sized(_ photo: PhotoRecord, by asset: PHAsset) -> PhotoRecord {
         var photo = photo
         photo.pixelWidth = asset.pixelWidth
