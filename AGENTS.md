@@ -74,7 +74,7 @@ Sources/PoolSearch                  Interface: PhotoQuery and its filters, Query
                                     FilterCoverage, AreaCollection, AreaSearchOptions, AreaResult and AreaHit, IndexProgress, SimilarGroup;
                                     SearchIndex (what search reads from an index), PeopleLookup (who a `--person` name is),
                                     PersonRef, PersonPhotos, SearchError (search's own refusals, or the Failure it wraps);
-                                    RowScanning and RowScan (`package`: an index's vectors by photo row in one read, ids for the few asked);
+                                    RowScanning and RowScan (SPI: an index's vectors by photo row in one read, ids for the few asked);
                                     Interpretation (one search text, its Candidates with their ranges in the text, and the one
                                     projection `query(accepting:)`), InterpretationContext, QueryVocabulary, QueryInterpreting
 Sources/PoolSearchScan              Implementation: Search (the index's filters, exact region tests, a streamed top-k scan
@@ -166,7 +166,7 @@ Sources/PoolIndexSQLite             Implementation: PhotoStore, the index as one
                                     store's writing at once (SQLite's progress handler interrupts, the busy wait ends, later
                                     writes fail as cancelled). The lock is a file beside the index; PoolKit sets the file
                                     protection class on iOS and visionOS.
-                                    Reading connections map up to 256 MB of the index (`PRAGMA mmap_size`); writers do not.
+                                    On macOS reading connections map up to 256 MB of the index (`PRAGMA mmap_size`); writers, iOS and visionOS do not.
                                     `scanningRows` (`PhotoStore+Rows.swift`) hands a search vectors by row in one read: the
                                     vectors' table read through, or the passing photos first and their vectors looked up
                                     when at most 2,048 pass
