@@ -135,8 +135,8 @@ struct ReadingRequest: Sendable {
 
 /// The unfinished work of one index directory, one entry per kind. Each job keeps its own small file beside the
 /// index, `unfinished-<kind>-<start>.json`, written before the job starts and removed once it ends well, so one that
-/// stays says the job was cut short. A job only writes and removes its own file, so no two processes ever write
-/// over each other and there is no lock to hold or wait on. Each write is whole and survives power loss.
+/// stays says the job was cut short. A job writes only its own file and, after it, removes the other entries of its
+/// kind. Each write is whole and survives power loss.
 struct WorkIntents: Sendable {
     static let prefix = "unfinished-"
 
