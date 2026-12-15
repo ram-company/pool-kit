@@ -319,12 +319,6 @@ public struct PhotoLibrarySource: AssetSource {
         fullAccessInternals?.readsLibraryFiles == true
     }
 
-    /// `asset` at the size its loader will find: PhotoKit's knows the photo as it is now, another loader goes by the record.
-    /// It may wait for as long as Photos is busy, so callers ask within a time limit.
-    func sized(_ asset: PhotoRecord) async -> PhotoRecord {
-        await (images as? any CurrentPhotos)?.current(asset) ?? asset
-    }
-
     /// Whether indexing may read Photos' own small copies first: they are PhotoKit's pixels, so only for PhotoKit's loader.
     var readsLibraryCopies: Bool { images is PhotoKitImageLoader }
 
@@ -392,8 +386,7 @@ public struct PhotoLibrarySource: AssetSource {
             case .failure, nil: return nil
             }
         }
-        switch try await Self.within(timeout, { [self] () async throws(ImageFailure) in
-            let asset = await sized(asset)
+        switch try await Self.within(timeout, { () async throws(ImageFailure) in
             let size = AssetSources.indexingTargetSize(width: asset.pixelWidth, height: asset.pixelHeight, side: side)
             guard size.width > 0 else { throw .unreadable("Photos lists it with no pixels.") }
             return try await loader.image(for: asset, request: Self.indexingRequest(size: size, stage: stage))
@@ -534,7 +527,6 @@ public struct PhotoLibrarySource: AssetSource {
                     }
                     return try await photoKit.image(for: resolved, request: request)
                 }
-                let asset = await sized(asset)
                 guard let request = Self.viewingRequest(for: asset, longSide: longSide, network: network) else { throw .unreadable("Photos lists it with no pixels.") }
                 return try await loader.image(for: asset, request: request)
             }

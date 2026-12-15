@@ -127,39 +127,6 @@ struct ImageLoadingTests {
         }
     }
 
-    /// A loader that answers at once but whose look at the photo as it is now blocks, as `fetchAssets` did on the phone.
-    final class BlockingLookup: ImageLoading, CurrentPhotos {
-        let gate = DispatchSemaphore(value: 0)
-
-        func current(_ photo: PhotoRecord) async -> PhotoRecord {
-            block()
-            return photo
-        }
-
-        private func block() { gate.wait() }
-
-        func image(for photo: PhotoRecord, request: ImageRequest) async throws(ImageFailure) -> CGImage { throw .notOnDevice }
-        func data(for photo: PhotoRecord, request: ImageDataRequest) async throws(ImageFailure) -> Data { throw .notOnDevice }
-        func videoFile(for photo: PhotoRecord, allowsNetwork: Bool) async throws(ImageFailure) -> URL { throw .notOnDevice }
-        func release() { for _ in 0..<8 { gate.signal() } }
-    }
-
-    @Test func aBlockedLookOfThePhotoAsItIsNowIsInsideTheTimeLimit() async {
-        let loader = BlockingLookup()
-        let releasing = Task.detached {
-            try? await Task.sleep(for: .seconds(5))
-            loader.release()
-        }
-        defer { releasing.cancel(); loader.release() }
-        let source = PhotoLibrarySource(images: loader)
-        let start = ContinuousClock.now
-        await #expect(throws: LoadTimedOut.self) {
-            try await source.indexingImage(for: Self.record("a"), side: 100, stage: .localFull, timeout: .milliseconds(200))
-        }
-        #expect(await source.fetch(Self.record("a"), shortSide: 100, strategy: .image, network: false, timeout: .milliseconds(200)) == nil)
-        #expect(ContinuousClock.now - start < .seconds(2))
-    }
-
     /// Lets `loader` go after `delay`, so a test that waits for it ends either way.
     static func releasing(_ loader: BlockingLoader, after delay: Duration = .seconds(5)) -> Task<Void, Never> {
         Task.detached {
@@ -265,39 +232,6 @@ struct ImageLoadingTests {
             .startPreheating(["b"], ImageRequest(size: CGSize(width: 150, height: 200))),
         ])
         #expect(Array(loader.calls.dropFirst(2)) == [.stopPreheating(["b"], ImageRequest(size: CGSize(width: 150, height: 200))), .stopAllPreheating])
-    }
-
-    final class CountingCurrentLoader: ImageLoading, CurrentPhotos {
-        let backing: FixedImageLoader
-        let currentCalls = Mutex(0)
-
-        init(data: [String: Data]) { backing = FixedImageLoader(data: data) }
-
-        func current(_ photo: PhotoRecord) async -> PhotoRecord {
-            currentCalls.withLock { $0 += 1 }
-            return photo
-        }
-
-        /// Photos has no picture to draw, though the file serves.
-        func image(for photo: PhotoRecord, request: ImageRequest) async throws(ImageFailure) -> CGImage {
-            do { return try await backing.image(for: photo, request: request) } catch { throw .unreadable("no picture") }
-        }
-
-        func data(for photo: PhotoRecord, request: ImageDataRequest) async throws(ImageFailure) -> Data {
-            try await backing.data(for: photo, request: request)
-        }
-
-        func videoFile(for photo: PhotoRecord, allowsNetwork: Bool) async throws(ImageFailure) -> URL {
-            try await backing.videoFile(for: photo, allowsNetwork: allowsNetwork)
-        }
-    }
-
-    @Test func aJobResolvesCurrentSizeOnceAcrossFallbacks() async throws {
-        let loader = CountingCurrentLoader(data: ["a": try Self.png(width: 400, height: 300)])
-        let source = PhotoLibrarySource(images: loader)
-        let image = try #require(await source.jobImage(for: Self.record("a"), side: 300, network: true))
-        #expect((image.width, image.height) == (400, 300))
-        #expect(loader.currentCalls.withLock { $0 } == 1)
     }
 
     @Test func assetCacheBoundsAndExpiresPrefetchedHandles() {
