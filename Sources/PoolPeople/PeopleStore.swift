@@ -218,13 +218,7 @@ public enum PeopleError: Error, Sendable, Hashable {
 
     /// The person `id` goes by now, after every merge that still holds.
     public func canonical(_ id: String) -> String {
-        var merges = [String: String]()
-        for decision in effective {
-            if case .merge(let from, let into) = decision.kind { merges[from] = into }
-        }
-        var id = id, seen = Set<String>()
-        while let next = merges[id], seen.insert(id).inserted { id = next }
-        return id
+        resolved.canonical(id)
     }
 
     public func person(_ id: String) -> Person? {
@@ -234,8 +228,40 @@ public enum PeopleError: Error, Sendable, Hashable {
 
     /// The person going by `name`, any case; a person merged into another no longer goes by a name.
     public func person(named name: String) -> Person? {
-        let wanted = Self.key(name)
-        return people.first { canonical($0.id) == $0.id && Self.key($0.name) == wanted }
+        resolved.person(named: name)
+    }
+
+    /// The record worked out once, for a caller that asks it about many people or decisions.
+    package var resolved: Resolved { Resolved(self) }
+
+    /// The decisions that still hold, who each person goes by after the merges, and who goes by each name.
+    package struct Resolved: Sendable {
+        package let effective: [PeopleDecision]
+        private let merges: [String: String]
+        private var byName: [String: Person]
+
+        init(_ record: PeopleRecord) {
+            effective = record.effective
+            var merges = [String: String]()
+            for decision in effective {
+                if case .merge(let from, let into) = decision.kind { merges[from] = into }
+            }
+            self.merges = merges
+            byName = [:]
+            for person in record.people where canonical(person.id) == person.id {
+                byName[PeopleRecord.key(person.name)] = byName[PeopleRecord.key(person.name)] ?? person
+            }
+        }
+
+        package func canonical(_ id: String) -> String {
+            var id = id, seen = Set<String>()
+            while let next = merges[id], seen.insert(id).inserted { id = next }
+            return id
+        }
+
+        package func person(named name: String) -> Person? {
+            byName[PeopleRecord.key(name)]
+        }
     }
 
     public static func key(_ name: String) -> String {
