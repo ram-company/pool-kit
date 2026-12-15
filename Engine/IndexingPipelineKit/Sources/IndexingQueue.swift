@@ -179,22 +179,15 @@ public actor IndexingQueue<Iterator: IndexableIterator, Store: IndexableItemRowS
     }
 
     private func observePending() {
-        pendingTask = Task { [weak self] in
-            guard let self else {
-                return
-            }
-            let stream = await pendingChangesStream()
+        pendingTask = Task { [weak self, store, scopeID, processingSignature] in
+            let stream = await store.pendingChanges(scopeID: scopeID, processingSignature: processingSignature)
             for await _ in stream {
-                if Task.isCancelled {
+                guard !Task.isCancelled, let self else {
                     break
                 }
                 await drainNow()
             }
         }
-    }
-
-    private func pendingChangesStream() async -> AsyncStream<Void> {
-        await store.pendingChanges(scopeID: scopeID, processingSignature: processingSignature)
     }
 
     private func observeGate() {
@@ -437,6 +430,13 @@ public actor IndexingQueue<Iterator: IndexableIterator, Store: IndexableItemRowS
         if let resultSink, !successes.isEmpty {
             do {
                 try await resultSink(Dictionary(uniqueKeysWithValues: successes.map { ($0.processed.id, $0.output) }))
+            } catch where error is CancellationError || Task.isCancelled {
+                // A stop, like a worker's cancellation, defers the batch instead of burning its attempts.
+                for success in successes {
+                    await releaseLease(row: success.processed.claimed)
+                }
+                summary.deferred["cancelled", default: 0] += successes.count
+                return
             } catch {
                 for success in successes {
                     await markFailed(row: success.processed.claimed, reason: error.localizedDescription)
@@ -515,13 +515,14 @@ public actor IndexingQueue<Iterator: IndexableIterator, Store: IndexableItemRowS
     private func makeLeaseRenewalTask(for rows: [ClaimedRow]) -> Task<Void, Never> {
         let store = store
         let now = now
+        let sleep = sleep
         let renewalInterval = max(1, leaseDuration / 3)
         let leaseDuration = leaseDuration
         let label = label
         return Task(priority: .utility) {
             while !Task.isCancelled {
                 do {
-                    try await Task.sleep(for: .seconds(renewalInterval))
+                    try await sleep(.seconds(renewalInterval))
                 } catch {
                     return
                 }
