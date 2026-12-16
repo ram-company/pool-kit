@@ -165,7 +165,8 @@ public struct PoolConfig: Sendable {
     /// fetches into `directory`: SigLIP 2's files and the photo categories head, with progress over the
     /// bytes of what is missing that ends at the total (no call when nothing is missing). On iOS and visionOS the scheduler is
     /// BackgroundTasks' (it wakes the app only once the host opts in), and a pass runs
-    /// one encoder that never uses the GPU, and a download on an expensive network fails. Downloads there
+    /// one encoder, on the Neural Engine (while the app is in the foreground a copy on the GPU embeds until the model's
+    /// first compile there ends, and never in the background), and a download on an expensive network fails. Downloads there
     /// run on the app's background session, `<bundle id>.pool.downloads`, so they go on when the person
     /// leaves the app: see `PhotoIndex.handleBackgroundDownloadEvents(for:)`.
     /// Nothing is read until a piece is used.
@@ -184,7 +185,7 @@ public struct PoolConfig: Sendable {
             model: .siglip2,
             makeEmbedding: { model throws(ModelError) -> any EmbeddingBackend<ModelError> in
                 guard model.isBuiltIn else { throw .invalidArgument("The standard setup runs SigLIP 2 only, not \(model.id).") }
-                return SigLIPBackend(in: models, usesGPU: platform.usesGPU)
+                return SigLIPBackend(in: models, gpu: platform.gpu)
             },
             openIndex: { (signature, people, access) throws(IndexError) -> any IndexStore<IndexError> & SearchIndex<IndexError> in
                 try PhotoStore(
@@ -311,7 +312,7 @@ public struct PoolConfig: Sendable {
 /// iOS allows an app in the background.
 struct Platform: Sendable {
     var indexOptions: IndexOptions
-    var usesGPU: Bool
+    var gpu: SigLIPBackend.GPUUse
     var downloadPolicy: DownloadPolicy
 
     var continuedProcessing: (any ContinuedProcessing)? {
@@ -345,16 +346,17 @@ struct Platform: Sendable {
         #endif
     }
 
-    static let mac = Platform(indexOptions: IndexOptions(), usesGPU: true, downloadPolicy: .standard)
+    static let mac = Platform(indexOptions: IndexOptions(), gpu: .always, downloadPolicy: .standard)
 
     /// One encoder on the Neural Engine, and as many photos loading at once as the Pool app's engine
-    /// prepares (`IndexingQueue.maxConcurrentAssetPreparations`).
+    /// prepares (`IndexingQueue.maxConcurrentAssetPreparations`). The first Neural Engine load after an install
+    /// compiles for 21-32 s on an iPhone 17 Pro Max, so in the foreground a GPU copy embeds until it ends.
     static let phone: Platform = {
         var options = IndexOptions()
         options.encoders = 1
         options.localWorkers = 10
         options.remoteWorkers = 10
-        return Platform(indexOptions: options, usesGPU: false, downloadPolicy: DownloadPolicy(allowsExpensiveNetworks: false))
+        return Platform(indexOptions: options, gpu: .standInInForeground, downloadPolicy: DownloadPolicy(allowsExpensiveNetworks: false))
     }()
 }
 

@@ -194,6 +194,18 @@ public final class Embedder {
         await engine.waitForNeuralEngineUpgrade()
     }
 
+    /// Lets a GPU stand-in go at once, when the system asks for memory. Batches then wait for the Neural Engine
+    /// version, which takes its place when compiled.
+    public func releaseGPUStandIn() {
+        engine.standInHeard(.memoryWarning)
+    }
+
+    /// Whether the app is in the background, where iOS refuses the GPU: a GPU stand-in then stays loaded and takes no
+    /// batch, and takes them again in the foreground while the Neural Engine version is not there.
+    public func setGPUStandInHeld(_ held: Bool) {
+        engine.standInHeard(held ? .enteredBackground : .enteredForeground)
+    }
+
     public func loadTextModel() async throws {
         try await engine.prepareTextSearch(mode: await textComputeMode())
     }

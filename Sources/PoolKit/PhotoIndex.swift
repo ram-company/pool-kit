@@ -118,6 +118,8 @@ public final class PhotoIndex: Sendable, Observable {
     /// which the first pass or search would otherwise wait for. The compile starts as soon as the image model's files
     /// are there, beside the rest of the download, and the call returns when both have ended. `modelLoad` follows it; a compile that
     /// fails leaves `modelLoad` at `.failed` without failing the call, and the pass then loads the model as before.
+    /// With the standard setup on iOS and visionOS, a call made in the foreground leaves the compile to the first pass,
+    /// which embeds on the GPU while it runs: nothing waits for it there, and `modelLoad` never says `.compiling`.
     /// `prepare(progress:)` counts only the bytes.
     /// One cancelled while it waits, for an earlier call or another process,
     /// throws `model.cancelled` and leaves the install incomplete. It runs off the caller's actor, as `index`,

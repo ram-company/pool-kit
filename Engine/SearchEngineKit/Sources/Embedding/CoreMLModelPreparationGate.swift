@@ -33,7 +33,18 @@ nonisolated final class CoreMLModelPreparationGate: Sendable {
 
     // MARK: Properties
 
+    /// How long one preparation keeps the others waiting, counted while the process runs. A Core ML load cannot be
+    /// cancelled, and one that never returns would otherwise hold its permit for the life of the process; past the
+    /// limit the next preparation runs beside it. Twice the longest compile on record, 330 s on an iPhone Air.
+    let permitLimit: Duration
+
     private let state = Mutex(State())
+
+    // MARK: Lifecycle
+
+    init(permitLimit: Duration = .seconds(660)) {
+        self.permitLimit = permitLimit
+    }
 
     // MARK: Functions
 
@@ -43,7 +54,23 @@ nonisolated final class CoreMLModelPreparationGate: Sendable {
         guard await acquire() else {
             throw CancellationError()
         }
-        defer { release() }
+        // Given up once: by the operation's end, or by the limit when it has not ended by then.
+        let givenUp = Atomic(false)
+        let giveUp = { @Sendable in
+            if !givenUp.exchange(true, ordering: .acquiringAndReleasing) {
+                self.release()
+            }
+        }
+        let limit = Task { [permitLimit] in
+            guard (try? await Task.sleep(for: permitLimit, clock: .suspending)) != nil else {
+                return
+            }
+            giveUp()
+        }
+        defer {
+            limit.cancel()
+            giveUp()
+        }
 
         try Task.checkCancellation()
         return try await operation()
