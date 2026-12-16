@@ -8,7 +8,7 @@ This package is PoolKit, `ram-company/pool-kit`: Pool's on-device search engine 
 Engine/IndexingPipelineKit/Sources  Generic at-least-once indexing pipeline, EngineLog, and CoreMLModelConfiguration,
                                     the one place every MLModelConfiguration in this package is made
 Engine/SearchEngineKit/Sources      Embedding, vectors, the search index and search
-Engine/SearchEngineKit/Resources    The tokenizer and the export manifest; weights are downloaded
+Engine/SearchEngineKit/Resources    The tokenizer; weights are downloaded
 Engine/Sentencepiece                The prebuilt tokenizer library (iOS, visionOS, their simulators, macOS)
 Sources/PoolSources                 Interface: AssetSource and its values, the photo record, traits, Coordinate,
                                     PhotoKind, SourceError, ImageFailure, the image sizing rules, VideoSampler;
@@ -35,7 +35,8 @@ Sources/PoolPhotoLibrary            Implementation: the Apple Photos library on 
                                     The source shares its content signature format with pool-kit-spi. For iCloud photos, jobs use
                                     public Photos APIs to request an image at the job's size. They fetch the file only if that
                                     image is too small.
-                                    A network failure or timeout ends the request.
+                                    A network failure or timeout ends the request. With `fetchesFromICloud` off the source fetches
+                                    nothing from iCloud: not for indexing, jobs or creators, nor to show a picture or a frame.
 Sources/PoolSourcesTesting          InMemoryAssetSource, a fake source for tests and previews; ChangeableSource, one
                                     that makes changes to photos and albums held in memory; SharingSource, one whose person
                                     changes which photos they share; FixedImageLoader, which records what it is asked;
@@ -145,7 +146,9 @@ Sources/PoolIndex                   Interface: what a pass asks of an index, one
                                     and IndexPause (when a pass may use the device), the index's values (IndexStatus,
                                     IndexSummary, IndexOptions and IndexJob, job summaries, progress, albums, events and
                                     their grouping rule), IndexError, and IndexingError, which wraps the Failure of what
-                                    a pass is handed; QueryNameIndex and QueryNames, what a search text can name in an index;
+                                    a pass is handed; IndexOptions keeps each count at the least a pass runs with as it is
+                                    set (one local worker, one encoder, no remote worker), and `runJob` clamps its width the
+                                    same way; QueryNameIndex and QueryNames, what a search text can name in an index;
                                     WatchIndex with Watch, WatchSensitivity and WatchMatch (watches, the photos waiting for them,
                                     each watch's inbox). LibrarySyncing.listingReach(source:) returns ListingReach (.none, .open
                                     with a date boundary and an optional expected count, or .whole).
@@ -160,6 +163,9 @@ Sources/PoolIndexSQLite             Implementation: PhotoStore, the index as one
                                     and failures for photos whose rows have disappeared.
                                     A photo waits for the watches in the commit that stores its vector, while any watch is
                                     stored; inbox rows and the end of that wait commit together (`PhotoStore+Watches.swift`).
+                                    A search scans vectors by row through `RowScanning` (`@_spi(PoolCLI)`, which `pool`'s adapter
+                                    forwards) and asks ids only of the best; on a Mac the reading connections map the index.
+                                    `progress()` counts located photos from the R*Tree, the photos listed so far with a coordinate.
                                     The store opens read-only for search (nothing made or migrated); `stopWriting()` ends a
                                     store's writing at once (SQLite's progress handler interrupts, the busy wait ends, later
                                     writes fail as cancelled). The lock is a file beside the index; PoolKit sets the file
@@ -174,6 +180,7 @@ Sources/PoolIndexPipeline           Implementation: Indexer<Failure>, the pass (
                                     EarlyListing lets the first listing and embedding run together. Workers wait when they catch
                                     up and scan again from the top when listing ends. StatusGate prevents a return to listing
                                     status after embedding starts. Changes to the pixels invalidate any vector made from the old image.
+                                    A vector with a value that is not finite is a failed embedding for a still and dropped for a frame.
                                     The feeder checks IndexOptions.startingWith before each page of 256. It embeds matches first,
                                     then the remaining photos, newest first.
                                     With downloads enabled, face and text jobs process unread stills in runs of 1,000, newest run
@@ -223,7 +230,9 @@ Sources/PoolKit                     Composition root. Re-exports PoolSources, Po
                                     The standard install holds IndexLock on `install.lock` to mark the model complete and place
                                     the head. Once the image files are verified, the best-effort Neural Engine compile can overlap
                                     the remaining downloads. On success, prepare() waits for both. modelLoad tracks image encoder
-                                    loads through ModelBackend.
+                                    loads through ModelBackend. Overlapping prepare() calls on one model directory share one compile
+                                    (`ModelInstallation.compiled`), which runs until it ends whoever leaves; a pass takes over a load
+                                    a stopped pass left (`EncoderLoad`), and overlapping text calls share one text model load.
                                     listLibrary() saves metadata without loading a model and can run alongside prepare().
                                     locations(in:) reads coordinates and dates from the photos listed so far, without vectors.
                                     index() runs an Indexer pass over the photo library, then auto albums, with live IndexStatus.
@@ -274,7 +283,8 @@ Sources/PoolKit                     Composition root. Re-exports PoolSources, Po
                                     background policy behind `registerBackgroundTasks()` and `setKeepsCurrent(_:)`: one task id,
                                     `<bundle id>.pool.maintenance`; a successor asked for first in every wake; local photos only;
                                     the charger above 500 left on the device; doubling delays after wakes that find nothing; a pass on app
-                                    activation, inside wrap-up time so it stops before a suspension; its state in `background.json`), the power setting
+                                    activation, inside wrap-up time so it stops before a suspension; its state in `background.json`, never written over while
+                                    unread; before the first unlock `setKeepsCurrent` throws `.protectedData`), the power setting
                                     (`config.power`, checked before a pass and between its batches through `IndexOptions.pause`,
                                     the device read by `DeviceConditions`), the first-index helper (`indexContinuingInBackground(title:subtitle:)`, iOS 26:
                                     one system task per call under `<bundle id>.pool.index.*`, a plain pass when the system has
@@ -282,8 +292,12 @@ Sources/PoolKit                     Composition root. Re-exports PoolSources, Po
                                     2 minutes in which no pass lists, loads a photo, saves a batch or says something new).
                                     WorkIntents writes `unfinished-<kind>-<start>.json` beside the index for each index, text or
                                     face job and removes it on success. It reads the legacy `unfinished.json` for compatibility.
+                                    A text or face job checks its whole request before it writes its entry (`ReadingRequest`); a job
+                                    that does not cover the library leaves a library-wide entry of its kind owed. One entry per kind:
+                                    between two narrow jobs the later request wins.
                                     Resumption retries at launch and after a call leaves work, again on `Backoff`'s waits while the
-                                    app stays active, after a power or heat pause once `deviceChanges` says the policy lets a
+                                    app stays active (work that cannot run until something changes, such as faces without an installed
+                                    model or an album the index lacks, waits for an activation or a call instead), after a power or heat pause once `deviceChanges` says the policy lets a
                                     pass run (app still active), and at the next activation otherwise, unless resumesUnfinishedWork
                                     is off. A wake reads text with `jobImage(…, network: false)`. DurableFile writes work entries
                                     and background.json atomically with F_FULLFSYNC. PhotoIndexError wraps each component's
@@ -321,10 +335,10 @@ README.md, .github/                 The front page of `ram-company/pool-kit`:
 - One engine. The Pool app depends on this package's `SearchEngineKit` and `IndexingPipelineKit` products, static, with Sentencepiece as a binary target: no linker flags in a host. Keep app-only types out of `Engine/`.
 - The engine imports no module of a host: no logging, analytics or dependency-injection library. Log through the module's `log`, which writes to `EngineLog`. A host installs a sink and its rule for counts in one call; a line that carries a count of the person's items writes it with `EngineLog.loggableCount`, and a line that is only counts checks `EngineLog.leavesCountsOut`.
 - The engine builds for iOS 18, macOS 15 and visionOS 2. Images cross its boundary as `PlatformImage` (`UIImage` on iOS and visionOS, `CGImage` on macOS), and UIKit-only code stays behind `#if canImport(UIKit)`.
-- A `Sources/` module's tests live beside it in `Tests/<Module>Tests`, on `strict`, and name exactly the modules they import; fakes come from the testing modules, and no test touches Photos, the network or pool's own data; the License Check's end-to-end test sends only to a stand-in server it starts on 127.0.0.1. `swift test` here runs them without downloading models. The engine's own tests need UIKit and the Pool app's test dependencies, so they run with the app's tests, against the release the app takes.
+- A `Sources/` module's tests live beside it in `Tests/<Module>Tests`, on `strict`, and name exactly the modules they import; fakes come from the testing modules, and no test touches Photos, the network or pool's own data; the License Check's end-to-end test sends only to a stand-in server it starts on 127.0.0.1. `swift test` here runs them without downloading models. The engine's own tests live in the Pool app and run with the app's tests, against the release the app takes; code the SDK does not reach is the app's, so check pool-ios before removing any of it.
 - `Engine/` keeps the Pool app's formatting and lint rules.
 - Every Core ML model in this package loads through `CoreMLModelConfiguration.load(computeUnits:)` (or `loadNotingCompile` where the compile is recorded), which makes the `MLModelConfiguration`: Core ML caches a compiled model by its configuration's options, so a second way of making one compiles the model twice. It holds the one undocumented interface in the modules PoolKit ships, the faster Neural Engine compile on the M6 and A20 Pro, behind four guards (those chips by GPU name, Ultra left out; only `.all` and `.cpuAndNeuralEngine` loads; only when the configuration has the key as an `NSString` property; a load that fails with it is tried again without it, and it stays off for the process) and with the key's name split. Decide whether it applies once per load and pass that to `load` and to anything that records the compile. The engine keeps it off; `PoolConfig.fasterNeuralEngineCompile` turns it on unless the app turns it off, and a `false` from any config wins for the process. `CoreMLModelConfiguration` is `@_spi(PoolCLI)`. Everything else undocumented stays in `ram-company/pool-kit-spi`.
-- CI runs `swift test --no-parallel` in debug and in release mode on macOS (one test at a time, because its runner has three cores), builds every library product and the tests for iOS and visionOS, and builds the sample app. The Pool app builds only the engine products, so only a change to `Engine/`, `Package.swift` or `Package.resolved` reaches it.
+- CI runs `swift test --no-parallel` in debug and in release mode on macOS (one test at a time, because its runner has three cores), builds every library product and the tests for iOS and visionOS, builds the sample app, and runs the sample's tests on an iOS simulator (`sample-test`). The Pool app builds only the engine products, so only a change to `Engine/`, `Package.swift` or `Package.resolved` reaches it.
 - Every host builds these modules from source, so every enum is exhaustive to a client: a `switch` without `@unknown default` breaks on a new case, and one with it only warns. `@frozen` therefore changes nothing in a build today; it marks the closed sets (an orientation, a hemisphere, a thermal state, a confidence, a choice between two or three fixed outcomes). An enum that will grow is not `@frozen`: `IndexStatus` and `IndexPause`, every error enum and the failure enums it carries (`SourceError.AccessFailure`, `IndexError.Name`, `QueryError.Conflict`), and `UnfinishedWork.Kind`. `pool`'s switches over these enums end in `@unknown default`; this package's own modules switch over each other's enums exhaustively, since they build as one package.
 - `import PoolKit` shows an app's surface: what the guides, the README and the sample call. Plumbing that only `pool` replaces (scheduling seams, and the store, model and labeler seams behind them as they move) is `@_spi(PoolCLI) public`: outside the surface a plain `import` shows, with no compatibility promise. A public type that adopts an SPI protocol does so in an `@_spi(PoolCLI) extension`; a type that is all plumbing is SPI itself. PoolKit re-exports such a module with `@_exported @_spi(PoolCLI) public import`, and a module or test that uses its SPI imports it with `@_spi(PoolCLI)`. A symbol a guide or the sample names stays public: the docs site's check fails on a guide that names an SPI symbol, since its list of the API leaves SPI out.
 - The docs site, docs.pool.day, describes `PhotoIndex`, `PoolConfig`, `PhotoQuery` and their results. Its list of error codes is read from the `details` switches in `PhotoIndexError.swift`, so keep each arm a `Details(…)` or an `error.details`, and its libraries table is the README's. A change to what `PhotoIndex` does or throws also updates the guide that describes it.
