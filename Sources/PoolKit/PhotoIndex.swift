@@ -308,7 +308,6 @@ public final class PhotoIndex: Sendable, Observable {
         options: IndexOptions, owner: AnyObject? = nil, time: BackgroundTime = .wrapUp, origin: PowerConditions.Origin,
         progress: @escaping IndexWriter.Publish = { _ in },
     ) async throws(PhotoIndexError) -> IndexSummary {
-        await DeviceConditions.prepare()
         license.noteUse()
         // A pass cut short with the app open is tried again after a wait; one left by a wake waits for the app.
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
@@ -381,7 +380,7 @@ public final class PhotoIndex: Sendable, Observable {
     ) async throws(PhotoIndexError) -> IndexSummary {
         if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
         var options = options
-        options.pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
+        options.pause = await powerCheck(origin: origin)
         options.heard = { [writer] in writer.heardWork() }
         options.startingWith = startOrder(in: store, noting: entry, noted)
         try saveRegisteredWatches(in: store)
@@ -501,7 +500,7 @@ public final class PhotoIndex: Sendable, Observable {
                 do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
                 let scope = try request.scope(in: store, of: source)
                 let intent = request.begin(in: intents)
-                let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
+                let pause = await powerCheck(origin: origin)
                 let (summary, paused) = try await readText(
                     store, source, scope: scope, newest: request.newest, counts: counts, network: network, pause: pause, publish: publish)
                 // Without the network, photos only in iCloud are left unread: the job stays for an opening that may fetch them.

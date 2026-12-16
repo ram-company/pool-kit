@@ -265,7 +265,7 @@ enum Resumption {
         let changes = index.config.deviceChanges()
         let pauses = { () async -> Bool in
             let left = await index.storedProgress().map { max(0, $0.total - $0.embedded - $0.failed) } ?? 0
-            return index.config.power.pause(for: index.config.device(), remaining: left, origin: .poolKit) != nil
+            return await index.powerPause(remaining: left, origin: .poolKit) != nil
         }
         guard await pauses() else { return true }
         for await _ in changes {

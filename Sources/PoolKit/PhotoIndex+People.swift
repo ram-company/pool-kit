@@ -155,7 +155,7 @@ extension PhotoIndex {
                     // only then: the listing may yet take away a name the index still holds.
                     let known = config.photoLibrary.map { (try? request.scope(in: store, of: $0)) != nil } ?? true
                     if known, !intents.all.contains(where: { $0.kind == .faces }) { intent = request.begin(in: intents) }
-                    let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
+                    let pause = await powerCheck(origin: origin)
                     let summary = try await readFaces(
                         store, request, noting: &intent, in: intents, setup: setup, counts: counts, network: network, pause: pause, publish: publish)
                     if let intent, summary.paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
@@ -368,7 +368,7 @@ extension PhotoIndex {
             let scope: PhotoQuery
             do throws(IndexError) { scope = try store.settled(PhotoQuery()) } catch { throw .index(error) }
             let revision = config.photoLibrary?.changeRevision
-            let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
+            let pause = await powerCheck(origin: origin)
             // A model that cannot load yet (not downloaded, an adapter's own install) leaves the faces owed, not the pass failed.
             let unloadable = Mutex(false)
             let summary = try await faceStage(
