@@ -495,7 +495,7 @@ final class CoreMLEmbeddingEngine {
 
     /// A compile past the limit of its turn is taken for one that never returns: nothing waits behind it any longer.
     private var isCompilingStandInsMode: Bool {
-        neuralEngineUpgrade?.state.mode == imageComputeMode
+        neuralEngineUpgrade.map { $0.state.mode == imageComputeMode } == true
             && neuralEngineUpgradeStart.duration(to: .now) < CoreMLModelPreparationGate.neuralEngineUpgrade.permitLimit
     }
 
