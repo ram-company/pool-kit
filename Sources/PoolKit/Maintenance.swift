@@ -60,10 +60,32 @@ final class Maintenance: Sendable {
         var offDevice: Int?
     }
 
+    /// The state file as this process knows it.
+    private enum Record {
+        /// It is there and could not be read yet: before the first unlock, say. Nothing is written over it until it is.
+        case unread
+        case known(Stored)
+
+        var stored: Stored? {
+            guard case .known(let stored) = self else { return nil }
+            return stored
+        }
+
+        /// No file is a record of defaults, and so is one that cannot be decoded; unread while its bytes cannot be read.
+        static func read(_ file: URL) -> Record {
+            do {
+                let data = try Data(contentsOf: file)
+                return .known((try? JSONDecoder().decode(Stored.self, from: data)) ?? Stored())
+            } catch CocoaError.fileReadNoSuchFile {
+                return .known(Stored())
+            } catch {
+                return .unread
+            }
+        }
+    }
+
     private struct State {
-        var stored: Stored
-        /// False while the state file exists but cannot be read: before the first unlock, say.
-        var loaded: Bool
+        var record: Record
         var registered = false
         var run: Run?
         var resume: Resume?
@@ -103,12 +125,11 @@ final class Maintenance: Sendable {
         self.writer = writer
         self.now = now
         file = writer.directory.appending(path: Self.fileName)
-        let stored = Self.load(file)
-        state = Mutex(State(stored: stored ?? Stored(), loaded: stored != nil || !FileManager.default.fileExists(atPath: file.path)))
+        state = Mutex(State(record: Record.read(file)))
     }
 
-    var optedIn: Bool { state.withLock { $0.stored.optedIn } }
-    var last: BackgroundPass? { state.withLock { $0.stored.last } }
+    var optedIn: Bool { known()?.optedIn ?? false }
+    var last: BackgroundPass? { known()?.last }
 
     /// Registers the task once per process and asks for a wake when the host has opted in.
     func register(
@@ -135,7 +156,7 @@ final class Maintenance: Sendable {
         scheduler.onActivation { [self] in activated() }
         // Checked under the lock an opt-out takes, so it either sees this task or this sees the opt-out.
         state.withLock { state in
-            guard state.stored.optedIn else { return }
+            guard state.record.stored?.optedIn == true else { return }
             state.launchRequest = Task { [self] in _ = try? await ask() }
         }
     }
@@ -188,7 +209,7 @@ final class Maintenance: Sendable {
 
     /// What a wake does, and whether it got everything in.
     private func attempt(_ wake: any BackgroundWake, run: Run, options: IndexOptions) async -> Bool {
-        guard reload() else {
+        guard known() != nil else {
             // The choice cannot be read now: nothing changes, and another wake is asked for to read it then.
             _ = try? await scheduler.submit(MaintenanceRequest(
                 identifier: identifier, earliestBegin: now().addingTimeInterval(Self.firstDelay), requiresExternalPower: false))
@@ -200,7 +221,7 @@ final class Maintenance: Sendable {
         }
         // A successor first: whatever happens to this wake, another is asked for.
         _ = try? await ask()
-        let idleWakes = state.withLock { $0.stored.idleWakes }
+        let idleWakes = known()?.idleWakes ?? 0
         // Recorded as cut short and idle before the work, so a kill leaves the record and backs off.
         let started = now()
         let before = await state.withLock({ $0.progress })?()
@@ -240,9 +261,9 @@ final class Maintenance: Sendable {
     }
 
     private func activated() {
-        guard reload() else { return }
+        guard known() != nil else { return }
         state.withLock { current in
-            guard current.stored.optedIn, current.activation == nil, let run = current.run else { return }
+            guard current.record.stored?.optedIn == true, current.activation == nil, let run = current.run else { return }
             let options = Self.localOnly(current.options)
             current.activation = Task { [self] in
                 defer { state.withLock { $0.activation = nil } }
@@ -275,7 +296,7 @@ final class Maintenance: Sendable {
     /// The photos left that a wake can read: those only in iCloud, which it never fetches, do not count.
     private func backlogOnDevice() async -> Int {
         let remaining = await state.withLock({ $0.progress })?()?.remaining ?? 0
-        return max(0, remaining - (state.withLock { $0.stored.offDevice } ?? 0))
+        return max(0, remaining - (known()?.offDevice ?? 0))
     }
 
     /// The photos a device-only pass left pending, less timed-out loads; nil keeps the stored count after a
@@ -288,7 +309,7 @@ final class Maintenance: Sendable {
         let missed = min(summary.unavailable - summary.timedOut, summary.progress.remaining)
         let stoppedShort = limit.map { summary.embedded + summary.failed + summary.unavailable >= $0 } ?? false
         guard stoppedShort, summary.progress.remaining > summary.unavailable else { return missed }
-        let carried = (state.withLock { $0.stored.offDevice } ?? 0) - summary.embedded - summary.failed
+        let carried = (known()?.offDevice ?? 0) - summary.embedded - summary.failed
         return max(missed, carried)
     }
 
@@ -297,14 +318,15 @@ final class Maintenance: Sendable {
     @discardableResult
     func ask(earliestBegin: Date? = nil) async throws(SchedulingError) -> MaintenanceRequest {
         let needsPower = await needsCharger()
-        let idle = state.withLock { $0.stored.idleWakes }
+        let idle = known()?.idleWakes ?? 0
         let request = MaintenanceRequest(
             identifier: identifier, earliestBegin: earliestBegin ?? now().addingTimeInterval(Self.delay(afterIdleWakes: idle)),
             requiresExternalPower: needsPower)
         try await scheduler.submit(request)
         let stillOn = state.withLock { state in
-            if state.stored.optedIn { state.asked = request }
-            return state.stored.optedIn
+            let on = state.record.stored?.optedIn == true
+            if on { state.asked = request }
+            return on
         }
         if !stillOn { scheduler.cancel(identifier) }
         return request
@@ -358,11 +380,13 @@ final class Maintenance: Sendable {
     }
 
     /// Changes the state and writes the file in one step under the lock, so two saves never undo each
-    /// other; what this process holds changes only once the file is written.
+    /// other; what this process holds changes only once the file is written. A file that still cannot be read
+    /// is never written over: that throws `.protectedData`.
     private func save(_ change: (inout Stored) -> Void) throws(PhotoIndexError) {
         let file = file
         let failure: PhotoIndexError? = state.withLock { state in
-            var stored = state.stored
+            if case .unread = state.record { state.record = Record.read(file) }
+            guard var stored = state.record.stored else { return .protectedData }
             change(&stored)
             do throws(PhotoIndexError) {
                 guard let data = try? JSONEncoder().encode(stored) else { return .index(.io("Cannot encode \(file.path)")) }
@@ -370,8 +394,7 @@ final class Maintenance: Sendable {
             } catch {
                 return error
             }
-            state.stored = stored
-            state.loaded = true
+            state.record = .known(stored)
             return nil
         }
         if let failure { throw failure }
@@ -379,7 +402,7 @@ final class Maintenance: Sendable {
 
     /// What a directory's state file says, read without making a policy for it.
     static func stored(in directory: URL) -> (optedIn: Bool, last: BackgroundPass?) {
-        let stored = load(directory.appending(path: fileName))
+        let stored = Record.read(directory.appending(path: fileName)).stored
         return (stored?.optedIn ?? false, stored?.last)
     }
 
@@ -392,19 +415,12 @@ final class Maintenance: Sendable {
     /// Returns once the activation pass running now, if any, has ended.
     func reconciled() async { await state.withLock({ $0.activation })?.value }
 
-    private static func load(_ file: URL) -> Stored? {
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
-    }
-
-    /// Reads the state file again when it could not be read at launch; true once it is known.
-    private func reload() -> Bool {
-        guard !state.withLock({ $0.loaded }) else { return true }
-        guard let stored = Self.load(file) else { return false }
+    /// The state file's record, read again while it could not be read before; nil while it still cannot be.
+    private func known() -> Stored? {
         state.withLock { state in
-            state.stored = stored
-            state.loaded = true
+            if case .unread = state.record { state.record = Record.read(file) }
+            return state.record.stored
         }
-        return true
     }
 }
 

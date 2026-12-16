@@ -605,7 +605,7 @@ import os
         }
         state.send(.readingLibrary(nil))
         StepLog.pass()
-        let encoderCount = max(1, options.encoders)
+        let encoderCount = options.encoders
         let embedding = embedding
         let gate = StatusGate(state)
         let load = { @Sendable in Task { await Self.unlessCancelled { await Self.loadEncoders(embedding, count: encoderCount) } } }
@@ -1055,9 +1055,11 @@ import os
                     group.addTask {
                         var lastReport = ContinuousClock.now
                         for await batch in batches {
+                            // A vector with a value that is not a number would score as one in every search: it failed.
                             let vectors = try await encoder.embed(batch.flatMap { $0.frames.map(\.image) })
+                                .map { vector in vector.flatMap { $0.allSatisfy(\.isFinite) ? $0 : nil } }
                             var saved = [(rowID: Int64, vector: [Float], signature: String)](), failures = [(rowID: Int64, reason: String, signature: String)]()
-                            var frames = [(rowID: Int64, frames: [(time: Double, vector: [Float])])]()
+                            var frames = [(rowID: Int64, frames: [(time: Double, vector: [Float])])](), frameless = [Int64]()
                             var offset = 0
                             for unit in batch {
                                 let unitVectors = vectors[offset..<offset + unit.frames.count]
@@ -1067,9 +1069,9 @@ import os
                                     if let vector = unitVectors.first ?? nil { saved.append((unit.rowID, vector, unit.signature)) }
                                     else { failures.append((unit.rowID, "embedding failed", unit.signature)) }
                                 case .videoFrames:
-                                    frames.append((unit.rowID, zip(unit.frames, unitVectors).compactMap { frame, vector in
-                                        vector.map { (frame.time ?? 0, $0) }
-                                    }))
+                                    let read = zip(unit.frames, unitVectors).compactMap { frame, vector in vector.map { (frame.time ?? 0, $0) } }
+                                    // A video no frame of which has a vector would be indexed with nothing to find it by.
+                                    if read.isEmpty { frameless.append(unit.rowID) } else { frames.append((unit.rowID, read)) }
                                 }
                             }
                             // An encoder that finishes after the pass was stopped writes nothing.
@@ -1093,7 +1095,11 @@ import os
                                 }
                             case .videoFrames:
                                 try store.saveFrames(frames)
-                                counters.withLock { $0.embedded += frames.count }
+                                for rowID in frameless { try store.markFramesUnreadable(rowID) }
+                                counters.withLock {
+                                    $0.embedded += frames.count
+                                    $0.failed += frameless.count
+                                }
                             }
                             options.heard?()
                             if ContinuousClock.now - lastReport > .milliseconds(250) {
@@ -1242,6 +1248,8 @@ extension Indexer {
         work: @escaping @Sendable (Item) async -> Result<Output, Failure>?,
         save: ([(rowID: Int64, output: Output)]) throws(IndexError) -> Void,
     ) async throws(IndexingError<Failure>) -> Int {
+        // Less than one at once would read nothing, and a range that ends below zero ends the process.
+        let width = max(1, width)
         var unreadable = 0
         var cursor: Cursor?
         while !Task.isCancelled {
@@ -1398,7 +1406,7 @@ extension Indexer {
                 }
                 left = try await runJob(
                     // On a Mac, 32: iCloud fetches dominate; they stop scaling at about 12 at once, and reading uses the rest.
-                    width: max(1, width), batch: 32,
+                    width: width, batch: 32,
                     preparePage: { records in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: records.map(\.id), for: .job) },
                     shouldStop: pause.map { pause in
                         {
@@ -1682,8 +1690,17 @@ extension Indexer {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 answer.withLock { $0 = continuation }
+                // A caller cancelled before this ran had its handler run first, when there was no work to cancel.
+                guard !Task.isCancelled else {
+                    finish(nil)
+                    return
+                }
                 task.withLock { $0 = Task { finish(await work()) } }
-                if Task.isCancelled { finish(nil) }
+                // Cancelled between the two: the handler may have found no work yet.
+                if Task.isCancelled {
+                    finish(nil)
+                    task.withLock { $0 }?.cancel()
+                }
             }
         } onCancel: {
             finish(nil)

@@ -466,12 +466,6 @@ actor SearchStore {
     }
     #endif
 
-    func totalDocumentCount() async throws -> Int {
-        try await database.read { db in
-            try SearchEmbeddingRow.fetchCount(db)
-        }
-    }
-
     func vectorSearchSnapshot() -> VectorMatrixSnapshot {
         vectorCache.snapshot()
     }
@@ -906,47 +900,6 @@ actor SearchStore {
             makeReleasedLeaseState(id: id, ownerID: ownerID, currentDate: currentDate, signature: signature)
         }
         try await writeLeaseReleases(releasedStates, ownerID: ownerID, currentDate: currentDate)
-    }
-
-    func extendLease(ids: [String],
-                     owner: IndexingQueue.Owner,
-                     leaseExpiresAt: Date) async throws {
-        guard !ids.isEmpty else {
-            return
-        }
-        let ownerID = owner.rawValue
-        let currentDate = now()
-        let extendedIDs = try await database.write { db in
-            var extendedIDs = [String]()
-            for id in ids {
-                let extendedID = try #sql(
-                    """
-                    UPDATE \(SearchAssetIndexStateRow.self)
-                    SET \(quote: "leaseExpiresAt") = \(bind: leaseExpiresAt),
-                        \(quote: "updatedAt") = \(bind: currentDate)
-                    WHERE \(SearchAssetIndexStateRow.id) = \(bind: id)
-                      AND \(SearchAssetIndexStateRow.state) = \(bind: SearchIndexState.processing.rawValue)
-                      AND \(SearchAssetIndexStateRow.leaseOwner) = \(bind: ownerID)
-                    RETURNING \(SearchAssetIndexStateRow.id)
-                    """,
-                    as: String.self,
-                )
-                .fetchOne(db)
-                if let extendedID {
-                    extendedIDs.append(extendedID)
-                }
-            }
-            return extendedIDs
-        }
-        for id in extendedIDs where indexStateCache[id]?.state == .processing && indexStateCache[id]?.leaseOwner == ownerID {
-            let oldState = indexStateCache[id]
-            indexStateCache[id]?.leaseExpiresAt = leaseExpiresAt
-            indexStateCache[id]?.updatedAt = currentDate
-            updateCachedIndexStatus(replacing: oldState, with: indexStateCache[id], at: currentDate)
-        }
-        if !extendedIDs.isEmpty {
-            emitIndexStatus()
-        }
     }
 
     /// Wipes every row in every SearchEngineKit table and resets all in-memory

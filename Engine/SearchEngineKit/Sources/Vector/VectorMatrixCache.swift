@@ -43,14 +43,6 @@ struct VectorMatrixCache {
         ))
     }
 
-    mutating func rebuild(from rows: [SearchEmbeddingRow]) {
-        self = VectorMatrixCache()
-        reserveCapacity(rows: rows.count)
-        for row in rows {
-            appendStored(id: row.id, data: row.vector, dimension: row.dimension)
-        }
-    }
-
     mutating func reserveCapacity(rows: Int) {
         ids.reserveCapacity(rows)
         indicesByID.reserveCapacity(rows)
@@ -78,10 +70,6 @@ struct VectorMatrixCache {
         for entry in entries {
             upsertOne(id: entry.id, vector: entry.vector)
         }
-    }
-
-    mutating func remove(id: String) {
-        removeOne(id: id)
     }
 
     mutating func removeBatch(ids idsToRemove: [String]) {

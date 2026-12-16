@@ -540,6 +540,106 @@ struct ScriptedBackend: EmbeddingBackend {
         Issue.record("The condition never held.", sourceLocation: sourceLocation)
     }
 
+    /// Work that waits for a change no wait brings (a name the index lacks, a face model not installed yet) is kept and
+    /// tried at each activation, not on the clock while the app stays open; a call that leaves other work still is.
+    @Test(arguments: [UnfinishedWork.Kind.text, .faces]) @available(macOS 26, iOS 26, visionOS 26, *)
+    func workThatCannotRunIsTriedAtActivationsNotOnTheClock(kind: UnfinishedWork.Kind) async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sleep = ManualSleep()
+        let scheduler = ManualScheduler.permitting(task, bundleIdentifier: bundle)
+        scheduler.activate()
+        var config = try writerConfig(directory: directory, count: 16, backend: SlowBackend(delay: .zero, batches: .init()))
+        try await PhotoIndex(config: config).index()
+        let asked = Mutex(0)
+        if kind == .faces {
+            config.faces = .openModel("sface", in: directory)
+            config.faces?.isInstalled = { asked.withLock { $0 += 1 }; return false }
+        }
+        config.scheduler = scheduler
+        config.resumesUnfinishedWork = true
+        config.resumeWait = sleep.wait
+        var scope = PhotoQuery()
+        if kind == .text { scope.albums = ["No such album"] }
+        WorkIntents(directory: directory).begin(UnfinishedWork(kind: kind, scope: scope, started: .now))
+        // A try: the text job's run gives its wrap-up time back once it ends; the face job asks whether the model is there.
+        let tries = { kind == .text ? scheduler.wrapUps.filter { !$0.completions.isEmpty }.count : asked.withLock { $0 } }
+        let index = PhotoIndex(config: config)
+        try await eventually { tries() == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(sleep.asked.isEmpty)
+        scheduler.activate()
+        try await eventually { tries() == 2 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(sleep.asked.isEmpty)
+        #expect(index.unfinished.map(\.kind) == [kind])
+
+        // As a pass the app started would leave its entry, and arm the loop as the call returns.
+        let intents = WorkIntents(directory: directory)
+        await Task.detached {
+            intents.begin(UnfinishedWork(kind: .index, started: .now))
+            Resumption.arm(index, afterCall: true)
+        }.value
+        try await eventually { sleep.isWaiting }
+        sleep.elapse()
+        try await eventually { index.unfinished.map(\.kind) == [kind] }
+    }
+
+    /// A call that leaves work while the loop decides its own work cannot run: the loop waits for it on the clock, not
+    /// for an activation that may not come while the app stays open.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func workLeftAsTheLoopFindsItsOwnBlockedIsGoneOnWith() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sleep = ManualSleep()
+        let scheduler = ManualScheduler.permitting(task, bundleIdentifier: bundle)
+        scheduler.activate()
+        let reads = AskedWhetherActive(scheduler)
+        var config = try writerConfig(directory: directory, count: 16, backend: SlowBackend(delay: .zero, batches: .init()))
+        try await PhotoIndex(config: config).index()
+        let asked = Mutex(0)
+        config.faces = .openModel("sface", in: directory)
+        config.faces?.isInstalled = { asked.withLock { $0 += 1 }; return false }
+        config.scheduler = reads
+        config.resumesUnfinishedWork = true
+        config.resumeWait = sleep.wait
+        let intents = WorkIntents(directory: directory)
+        intents.begin(UnfinishedWork(kind: .faces, scope: PhotoQuery(), started: .now))
+        // Once the faces were found blocked, while the loop asks whether the app is open, a pass leaves its entry and arms.
+        let index = PhotoIndex(config: config)
+        reads.once(when: { asked.withLock { $0 } >= 1 }) {
+            intents.begin(UnfinishedWork(kind: .index, started: .now))
+            Resumption.arm(index, afterCall: true)
+        }
+        try await eventually { reads.fired }
+        try await eventually { sleep.isWaiting }
+        sleep.elapse()
+        try await eventually { index.unfinished.map(\.kind) == [.faces] }
+    }
+
+    /// A call that leaves work just as the loop has found none left and is about to end: the loop goes on with it.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func workLeftJustAsTheLoopEndsIsGoneOnWith() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = try await cutPass(after: 1)
+        let sleep = ManualSleep()
+        let scheduler = ManualScheduler.permitting(task, bundleIdentifier: bundle)
+        scheduler.activate()
+        let reads = AskedWhetherActive(scheduler)
+        var config = try writerConfig(directory: directory, count: Self.photos, backend: SlowBackend(delay: .zero, batches: .init()))
+        config.scheduler = reads
+        config.resumesUnfinishedWork = true
+        config.resumeWait = sleep.wait
+        let index = PhotoIndex(config: config)
+        let intents = WorkIntents(directory: directory)
+        // As a pass the app started would: its entry written, and the loop armed as the call returns.
+        reads.once(when: { intents.all.isEmpty }) {
+            intents.begin(UnfinishedWork(kind: .index, started: .now))
+            Resumption.arm(index, afterCall: true)
+        }
+        try await eventually { reads.fired }
+        try await eventually { sleep.isWaiting }
+        sleep.elapse()
+        try await eventually { index.unfinished.isEmpty && Resumption.task(for: index) == nil }
+        #expect(try committed(config).embedded == Self.photos)
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func withTheSwitchOffNothingRunsByItselfAndTheIndexSaysWorkIsLeft() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         _ = try await cutPass(after: 1)
@@ -746,6 +846,44 @@ final class ActivatingAfterFirstRead: BackgroundScheduler {
             let active = await base.isAppActive
             if !read.withLock({ defer { $0 = true }; return $0 }) { base.activate() }
             return active
+        }
+    }
+}
+
+/// A scheduler that runs `then`, on a task of its own, the first time it is asked whether the app is active while `when` holds.
+final class AskedWhetherActive: BackgroundScheduler {
+    private let base: ManualScheduler
+    private let hook = Mutex<(when: @Sendable () -> Bool, then: @Sendable () -> Void)?>(nil)
+    private let ran = Mutex(false)
+
+    var fired: Bool { ran.withLock { $0 } }
+
+    init(_ base: ManualScheduler) { self.base = base }
+
+    func once(when: @escaping @Sendable () -> Bool, then: @escaping @Sendable () -> Void) {
+        hook.withLock { $0 = (when, then) }
+    }
+
+    var bundleIdentifier: String? { base.bundleIdentifier }
+    func register(_ identifier: String, handler: @escaping @Sendable (any BackgroundWake) -> Void) throws(SchedulingError) {
+        try base.register(identifier, handler: handler)
+    }
+    func submit(_ request: MaintenanceRequest) async throws(SchedulingError) { try await base.submit(request) }
+    func cancel(_ identifier: String) { base.cancel(identifier) }
+    func onActivation(_ handler: @escaping @Sendable () -> Void) -> ActivationObservation { base.onActivation(handler) }
+    func wrapUpTime(for name: String) async -> (any BackgroundWake)? { await base.wrapUpTime(for: name) }
+
+    var isAppActive: Bool {
+        get async {
+            let then = hook.withLock { hook -> (@Sendable () -> Void)? in
+                guard let found = hook, found.when() else { return nil }
+                hook = nil
+                return found.then
+            }
+            // On a task of its own, as a call the app makes is.
+            if let then { await Task.detached { then() }.value }
+            if then != nil { ran.withLock { $0 = true } }
+            return await base.isAppActive
         }
     }
 }

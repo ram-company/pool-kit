@@ -129,33 +129,34 @@ public struct People: Sendable {
     }
 
     @_spi(PoolCLI) public init(evidence: Evidence, record: PeopleRecord) {
-        let anchors = Anchors(evidence.faces, resolving: record.anchors)
+        let resolved = record.resolved
+        let anchors = Anchors(evidence.faces, resolving: PeopleRecord.anchors(of: resolved.effective))
         let byID = Dictionary(evidence.faces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         // What the person said, in order: a later word on the same face replaces an earlier one.
         var explicit = [Int64: String](), rejected = Set<[String]>(), rejectedPhotos = Set<[String]>(), ignores = [(decision: Int, faces: [Int64])]()
         // Faces the person said are not a given person, as "these and that person are different people".
         var apart = [(faces: [Int64], person: String)]()
-        for decision in record.effective {
+        for decision in resolved.effective {
             switch decision.kind {
             case .assign(let person, let faces):
-                let person = record.canonical(person)
+                let person = resolved.canonical(person)
                 for face in anchors.faces(at: faces) {
                     explicit[face] = person
                     rejected.remove(["\(face)", person])
                 }
             case .reject(let person, let faces):
-                let person = record.canonical(person)
+                let person = resolved.canonical(person)
                 for face in anchors.faces(at: faces) {
                     if explicit[face] == person { explicit[face] = nil }
                     rejected.insert(["\(face)", person])
                 }
             case .rejectPhoto(let person, let photo):
-                rejectedPhotos.insert([photo, record.canonical(person)])
+                rejectedPhotos.insert([photo, resolved.canonical(person)])
             case .ignore(let faces):
                 ignores.append((decision.id, anchors.faces(at: faces)))
             case .different(.faces(let faces), .person(let person)), .different(.person(let person), .faces(let faces)):
-                apart.append((anchors.faces(at: faces), record.canonical(person)))
+                apart.append((anchors.faces(at: faces), resolved.canonical(person)))
             case .merge, .different, .undo, .rename:
                 break
             }
@@ -218,8 +219,8 @@ public struct People: Sendable {
             sourceNames[key] = (name, isOwner)
             known.append(ImportedPerson(key: key, name: name, isOwner: isOwner))
             if let joined = record.people.first(where: { $0.imported == key }) {
-                viewOf[key] = record.canonical(joined.id)
-            } else if let same = record.person(named: name), same.imported == nil {
+                viewOf[key] = resolved.canonical(joined.id)
+            } else if let same = resolved.person(named: name), same.imported == nil {
                 // Only someone the person named themselves takes a source's person of that name in: one
                 // adopted from the source is that one source person, and a namesake stays apart.
                 viewOf[key] = same.id
@@ -297,7 +298,7 @@ public struct People: Sendable {
         var views = [PersonView]()
         var linked = Set<String>()
         for key in viewOf.keys.sorted() { linked.insert(viewOf[key]!) }
-        for person in record.people where record.canonical(person.id) == person.id {
+        for person in record.people where resolved.canonical(person.id) == person.id {
             let owner = sourceNames.contains { viewOf[$0.key] == person.id && $0.value.isOwner }
             views.append(PersonView(
                 id: person.id, name: person.name, isOwner: owner, origin: linked.contains(person.id) ? .both : .pool, hidden: person.hidden, imported: nil,
@@ -331,16 +332,17 @@ public struct People: Sendable {
 
     /// The labels grouping must keep apart, from what the person said.
     @_spi(PoolCLI) public static func constraints(record: PeopleRecord, faces: [FaceRecord]) -> FaceGrouping.Constraints {
-        let anchors = Anchors(faces, resolving: record.anchors)
+        let resolved = record.resolved
+        let anchors = Anchors(faces, resolving: PeopleRecord.anchors(of: resolved.effective))
         var constraints = FaceGrouping.Constraints()
         constraints.people = Set(record.people.map(\.id))
-        for decision in record.effective {
+        for decision in resolved.effective {
             switch decision.kind {
             case .assign(let person, let faces):
                 // A face is one person at a time: a later name replaces an earlier one and leaves other labels be.
                 for face in anchors.faces(at: faces) {
                     constraints.labels[face, default: []].subtract(constraints.people)
-                    constraints.labels[face, default: []].insert(record.canonical(person))
+                    constraints.labels[face, default: []].insert(resolved.canonical(person))
                 }
             case .different(let one, let other):
                 // Faces taken out of a group leave the sides they shared with the faces that stay: the later word
@@ -352,7 +354,7 @@ public struct People: Sendable {
                 }
                 let labels = [one, other].enumerated().map { side, subject -> String in
                     switch subject {
-                    case .person(let id): return record.canonical(id)
+                    case .person(let id): return resolved.canonical(id)
                     case .faces(let faces):
                         let label = "different \(decision.id).\(side)"
                         for face in anchors.faces(at: faces) { constraints.labels[face, default: []].insert(label) }
@@ -556,7 +558,9 @@ extension People {
 
 @_spi(PoolCLI) extension PeopleRecord {
     /// Every face the decisions that still hold point at.
-    public var anchors: [FaceAnchor] {
+    public var anchors: [FaceAnchor] { Self.anchors(of: effective) }
+
+    static func anchors(of effective: [PeopleDecision]) -> [FaceAnchor] {
         effective.flatMap { decision -> [FaceAnchor] in
             switch decision.kind {
             case .assign(_, let faces), .reject(_, let faces), .ignore(let faces): faces

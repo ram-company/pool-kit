@@ -42,6 +42,8 @@ public final class PhotoIndex: Sendable, Observable {
     /// What a search text can name, read once per revision of the directory's writer (a pass, a text job
     /// or a removal, from any `PhotoIndex`) and per install.
     private let names = Mutex<(read: (Int, ModelInstallation.InstallStamp), interpreter: QueryInterpreter, names: QueryNames)?>(nil)
+    /// The interpreter with people, kept until a run, a removal, an install or an edit to the people record.
+    let peopleInterpreter = Mutex<(read: (Int, ModelInstallation.InstallStamp, Int), interpreter: QueryInterpreter)?>(nil)
 
     /// Tells the server, at most once a day, that this app runs on a device, when the config has a publishable key.
     let license: LicenseClient
@@ -180,26 +182,27 @@ public final class PhotoIndex: Sendable, Observable {
     }
 
     /// The model's first load after an install, which compiles it: done here, so the first pass or search does not wait for it.
-    /// A cold compile runs on in Core ML when the call is cancelled; the engine marks it when it ends, so the next call finds it done.
+    /// Calls on one model directory that overlap share the compile, and each returns when it has ended.
+    /// A cold compile runs on in Core ML when the call is cancelled: a call that comes meanwhile waits for it, and the
+    /// engine marks it when it ends, so the next call finds it done.
     private func compileModel() async throws(PhotoIndexError) {
         // A model the config cannot run is the error of the pass or search that needs it, as before.
         guard let backend = try? model(), await backend.needsImageEncoderCompile() else { return }
         // An install that failed, or a call that was left, starts no compile.
         if Task.isCancelled { throw .model(.cancelled) }
-        installation.loadDid(.started(compiles: true, at: .now))
-        let compiled = await Indexer<PhotoIndexError>.unlessCancelled { () async -> Result<Void, PhotoIndexError> in
-            do throws(ModelError) { return .success(try await backend.base.compileImageEncoder()) } catch { return .failure(.lifted(error, installs: backend.installs)) }
+        let ended = await installation.compiled { [installation] in
+            // The compile this call waited to start after may have been the one it asked for.
+            guard await backend.needsImageEncoderCompile() else { return }
+            installation.loadDid(.started(compiles: true, at: .now))
+            do throws(ModelError) {
+                try await backend.base.compileImageEncoder()
+                installation.loadDid(.finished)
+            } catch {
+                // Best effort: `modelLoad` says it failed, and the pass loads the model as before, on a GPU stand-in where there is one.
+                installation.loadDid(.failed(.lifted(error, installs: backend.installs)))
+            }
         }
-        switch compiled {
-        case nil:
-            installation.loadDid(.cancelled)
-            throw .model(.cancelled)
-        case .failure(let error)?:
-            // Best effort: `modelLoad` says it failed, and the pass loads the model as before, on a GPU stand-in where there is one.
-            installation.loadDid(.failed(error))
-        case .success?:
-            installation.loadDid(.finished)
-        }
+        if !ended { throw .model(.cancelled) }
     }
 
     /// Runs one pass over the config's photo library with the config's options, then puts photos into
@@ -242,8 +245,7 @@ public final class PhotoIndex: Sendable, Observable {
 
     /// Runs `pass` with `query` as where the directory's passes start.
     func starting(with query: PhotoQuery, _ pass: () async throws(PhotoIndexError) -> IndexSummary) async throws(PhotoIndexError) -> IndexSummary {
-        do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
-        guard query.people.isEmpty else { throw .notSupported("Starting with a person's photos is not built yet.") }
+        try query.requireJobScope(byPerson: "Starting with a person's photos is not built yet.")
         writer.start(with: query)
         return try await pass()
     }
@@ -426,9 +428,10 @@ public final class PhotoIndex: Sendable, Observable {
     /// It goes through the same writer as `index()`: asked while a pass or another text job of the
     /// directory runs in this process, it waits for its turn, and while another process indexes the
     /// directory it throws `IndexError.indexerRunning`. Cancel the task to leave: the call throws
-    /// `.indexing(.cancelled)`, the text saved so far stays, and the next call reads the rest. Photos on the device
-    /// are read first, newest first, and photos only in iCloud after, those most likely to hold text first (scored once
-    /// from their search vectors, when the index holds them). As before a
+    /// `.indexing(.cancelled)`, the text saved so far stays, and the next call reads the rest. Unread photos
+    /// are read a run of the newest 1,000 at a time, newest run first: inside a run the photos on the device first, newest
+    /// first, then the photos only in iCloud, those most likely to hold text first (scored once from their search
+    /// vectors, when the index holds them). As before a
     /// pass, photos the person no longer shares leave the index first. A filter by person is refused.
     /// When `config.power` pauses it (by default only when the device is seriously hot), the call returns with the text
     /// read so far and `paused` set, `status` says `.paused`, and the job stays in `unfinished` for later.
@@ -441,6 +444,7 @@ public final class PhotoIndex: Sendable, Observable {
     /// a larger `newest` reads only those not read yet. Inside them the order is `readText(in:)`'s. A `newest` below 1 is
     /// refused as `.search(.invalidQuery(.limitOutOfRange))`. Until it ends well, `unfinished` holds a `.text` entry
     /// with `query` and `newest`, so a job that goes on later reads the newest `newest` again, counted when it starts.
+    /// A call that is refused for what it asks changes nothing there.
     @discardableResult
     @concurrent public func readText(in query: PhotoQuery = PhotoQuery(), newest: Int) async throws(PhotoIndexError) -> TextSummary {
         try await readText(in: query, newest: newest, counts: nil)
@@ -481,22 +485,27 @@ public final class PhotoIndex: Sendable, Observable {
         in query: PhotoQuery, newest: Int? = nil, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, time: BackgroundTime,
         origin: PowerConditions.Origin,
     ) async throws(PhotoIndexError) -> (summary: TextSummary, paused: IndexPause?) {
-        if let newest, newest < 1 { throw .search(.invalidQuery(.limitOutOfRange(newest))) }
+        let request = try ReadingRequest.text(in: query, newest: newest)
         license.noteUse()
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
         let network = !time.isWake
         return try await writer.pass(for: nil, time: time, open: opener(.writing), progress: { _ in }) { [self] store, publish in
             let intents = WorkIntents(directory: config.directory)
-            let intent = UnfinishedWork(kind: .text, scope: query, newest: newest, started: .now)
-            intents.begin(intent)
             let job = IndexingSignposts.begin("Read text")
             defer { IndexingSignposts.end(job) }
             do throws(PhotoIndexError) {
+                // Every refusal comes before the entry is written: a call that is refused leaves the unfinished job as it was asked.
+                if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
+                guard let source = config.photoLibrary else { return .success((TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero), nil)) }
+                // The job lists nothing: without this, a source that refuses would read as photos that cannot be loaded.
+                do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
+                let scope = try request.scope(in: store, of: source)
+                let intent = request.begin(in: intents)
                 let pause = config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
                 let (summary, paused) = try await readText(
-                    store, query: query, newest: newest, counts: counts, network: network, pause: pause, publish: publish)
+                    store, source, scope: scope, newest: request.newest, counts: counts, network: network, pause: pause, publish: publish)
                 // Without the network, photos only in iCloud are left unread: the job stays for an opening that may fetch them.
-                if paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
+                if let intent, paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
                 return .success((summary, paused))
             } catch PhotoIndexError.index(.cancelled) {
                 return .failure(.indexing(.cancelled))
@@ -508,21 +517,11 @@ public final class PhotoIndex: Sendable, Observable {
     }
 
     private func readText(
-        _ store: OpenedIndex, query: PhotoQuery, newest: Int?, counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool,
+        _ store: OpenedIndex, _ source: any AssetSource, scope: PhotoQuery, newest: Int?,
+        counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool,
         pause: @escaping @Sendable (_ remaining: Int) -> IndexPause?, publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> (summary: TextSummary, paused: IndexPause?) {
-        if case .withheld(let reason) = try await keepReadable(reading: store, writing: store) { throw .source(reason) }
-        do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
-        guard query.people.isEmpty else { throw .notSupported("Filtering by person is not built yet.") }
-        guard let source = config.photoLibrary else { return (TextSummary(read: 0, withText: 0, unreadable: 0, duration: .zero), nil) }
-        // The job lists nothing: without this, a source that refuses would read as photos that cannot be loaded.
-        do throws(SourceError) { try source.requireAccess() } catch { throw .source(error) }
-        let scope: PhotoQuery, unread: Int, oldest: PendingCursor?
-        do throws(IndexError) { scope = try store.settled(query) } catch { throw .index(error) }
-        // Another indexed source would otherwise read as a library with nothing left to read.
-        guard scope.sources.isEmpty || scope.sources.contains(source.id) else {
-            throw .notSupported("Reading the text of a source other than the config's photo library is not built yet.")
-        }
+        let unread: Int, oldest: PendingCursor?
         do throws(IndexError) {
             if let newest, let scoped = Indexer<PhotoIndexError>.scope(scope, to: source) {
                 oldest = try Indexer<PhotoIndexError>.oldest(ofNewest: newest, in: scoped, store)
@@ -770,19 +769,19 @@ public final class PhotoIndex: Sendable, Observable {
 
     /// The interpreter for what the index can name now, read again after a pass or a removal. As for a search, photos
     /// the person no longer shares leave first, so none lends its place a name.
-    func readNames() async throws(PhotoIndexError) -> (QueryInterpreter, QueryNames) {
+    func readNames() async throws(PhotoIndexError) -> (interpreter: QueryInterpreter, names: QueryNames, read: (Int, ModelInstallation.InstallStamp)) {
         license.noteUse()
         // Read before the store is chosen, so names read from a store an install has replaced are never taken as current.
         let generation = installation.generation
         let store = try await readable()
         if case .withheld(let reason) = try await keepReadable(reading: store, writing: nil) { throw .source(reason) }
         let stamp = (writer.revision, generation)
-        if let cached = names.withLock({ $0 }), cached.read == stamp { return (cached.interpreter, cached.names) }
+        if let cached = names.withLock({ $0 }), cached.read == stamp { return (cached.interpreter, cached.names, stamp) }
         let read: QueryNames
         do throws(IndexError) { read = try store.queryNames() } catch { throw .index(error) }
         let interpreter = QueryInterpreter(vocabulary: QueryVocabulary(read))
         names.withLock { $0 = (stamp, interpreter, read) }
-        return (interpreter, read)
+        return (interpreter, read, stamp)
     }
 
     /// The index for reading. One that does not exist yet or waits for a migration is made or migrated
@@ -844,12 +843,24 @@ struct ModelBackend: EmbeddingBackend {
     let installs: Bool
     /// Told of every image-encoder load, a pass's, an embeddings call's or `prepare()`'s compile, as it starts and ends.
     var loads: ModelInstallation?
+    /// The passes' encoder load under way, which a pass after one stopped during it takes over.
+    let passLoad = EncoderLoad()
 
     var imageSide: CGFloat { base.imageSide }
     var encoderOrder: [ComputeUnits] { base.encoderOrder }
 
     func imageEncoders(count: Int) async throws(PhotoIndexError) -> [any ImageEncoding<PhotoIndexError>] {
-        try await reported { () throws(ModelError) in try await base.imageEncoders(count: count).map { Encoder(base: $0, installs: installs) } }
+        try await passLoad.encoders(count: count) { await loadEncoders(count: count) }
+    }
+
+    private func loadEncoders(count: Int) async -> Result<[any ImageEncoding<PhotoIndexError>], PhotoIndexError> {
+        do throws(PhotoIndexError) {
+            return .success(try await reported { () throws(ModelError) in
+                try await base.imageEncoders(count: count).map { Encoder(base: $0, installs: installs) }
+            })
+        } catch {
+            return .failure(error)
+        }
     }
 
     func imageEncoder(_ units: ComputeUnits) async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError> {
@@ -895,6 +906,57 @@ struct ModelBackend: EmbeddingBackend {
     }
 }
 
+/// The encoders a pass loads, while they load. A cold load does not look at cancellation, so a pass stopped during it
+/// leaves it running: the next pass that asks for as many encoders while nobody waits for it takes it over, instead of
+/// loading the model a second time beside it. Nothing is kept once it ends.
+final class EncoderLoad: Sendable {
+    typealias Loaded = Result<[any ImageEncoding<PhotoIndexError>], PhotoIndexError>
+
+    private struct Running {
+        let id: UUID
+        let count: Int
+        let task: Task<Loaded, Never>
+        var waiting: Int
+    }
+
+    private let running = Mutex<Running?>(nil)
+
+    func encoders(count: Int, _ load: @escaping @Sendable () async -> Loaded) async throws(PhotoIndexError) -> [any ImageEncoding<PhotoIndexError>] {
+        let joined: (id: UUID, task: Task<Loaded, Never>)? = running.withLock { running in
+            if var left = running {
+                // Another caller's encoders are never shared: two passes would use and unload the same ones.
+                guard left.count == count, left.waiting == 0 else { return nil }
+                left.waiting = 1
+                running = left
+                return (left.id, left.task)
+            }
+            let id = UUID()
+            let task = Task { [self] in
+                let loaded = await load()
+                self.running.withLock { if $0?.id == id { $0 = nil } }
+                return loaded
+            }
+            running = Running(id: id, count: count, task: task, waiting: 1)
+            return (id, task)
+        }
+        guard let joined else { return try await load().get() }
+        // Left as the caller is cancelled, not once its task runs again: the next pass may ask before that.
+        let left = Mutex(false)
+        let leave = { @Sendable [self] in
+            guard !left.withLock({ defer { $0 = true }; return $0 }) else { return }
+            running.withLock { if $0?.id == joined.id { $0?.waiting -= 1 } }
+        }
+        let loaded = await withTaskCancellationHandler {
+            await Indexer<PhotoIndexError>.unlessCancelled { await joined.task.value }
+        } onCancel: {
+            leave()
+        }
+        leave()
+        guard let loaded else { throw .model(.cancelled) }
+        return try loaded.get()
+    }
+}
+
 struct PlacesAdapter: PlaceLookupLoading {
     let base: any PlaceLookupLoading<PlacesError>
 
@@ -906,7 +968,7 @@ struct PlacesAdapter: PlaceLookupLoading {
 }
 
 /// The index as search reads it, with its errors as the facade's.
-struct StoreAdapter: SearchIndex {
+struct StoreAdapter: SearchIndex, RowScanning {
     let store: any SearchIndex<IndexError>
 
     func settled(_ query: PhotoQuery) throws(PhotoIndexError) -> PhotoQuery { try lift { () throws(IndexError) in try store.settled(query) } }
@@ -933,6 +995,11 @@ struct StoreAdapter: SearchIndex {
 
     func locations(_ query: PhotoQuery) throws(PhotoIndexError) -> [PhotoLocation] {
         try lift { () throws(IndexError) in try store.locations(query) }
+    }
+
+    func scanningRows<Result>(_ query: PhotoQuery, _ body: (RowScan) throws -> Result) throws(PhotoIndexError) -> Result? {
+        guard let rows = store as? any RowScanning<IndexError> else { return nil }
+        return try lift { () throws(IndexError) in try rows.scanningRows(query, body) }
     }
 
     func scanFrames(_ visit: (String, Double, UnsafeBufferPointer<Float16>) throws -> Void) throws(PhotoIndexError) {

@@ -66,6 +66,36 @@ jobs:
           swift test -c release --no-parallel --force-resolved-versions 2>&1 | tee "$RUNNER_TEMP/test.log"
           grep -Eq "Test run with [1-9][0-9]* tests? in [0-9]+ suites? passed" "$RUNNER_TEMP/test.log"
 
+  # A job of its own, beside the device builds: it builds the package once more, for the Simulator.
+  sample-test:
+    name: Test the sample app
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.2
+        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+
+      - name: Test the sample app on an iPhone simulator
+        working-directory: Examples/PhotoSearch
+        run: |
+          set -euo pipefail
+          # By id: which iPhones an image has changes with it. The newest iOS it has, and its first iPhone.
+          simulator="$(xcrun simctl list devices available --json | python3 -c '
+          import json, re, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          def version(name):
+              found = re.search(r"iOS-(\d+)-(\d+)", name)
+              return (int(found.group(1)), int(found.group(2))) if found else None
+          newest = sorted((name for name in runtimes if version(name)), key=version, reverse=True)
+          print(next(device["udid"] for name in newest for device in runtimes[name] if device["name"].startswith("iPhone")))')"
+          # One simulator: the runner has three cores and 7 GB, and the tests are values, with nothing to run side by side.
+          xcodebuild test -project PhotoSearch.xcodeproj -scheme PhotoSearch -destination "platform=iOS Simulator,id=$simulator" -derivedDataPath "$RUNNER_TEMP/sample" -skipMacroValidation -parallel-testing-enabled NO -quiet
+
   # The products ship in iOS and visionOS apps too; the tests above build them for macOS only.
   devices:
     name: Build for iOS and visionOS

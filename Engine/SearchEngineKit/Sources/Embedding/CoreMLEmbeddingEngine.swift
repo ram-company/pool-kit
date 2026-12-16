@@ -67,9 +67,8 @@ final class CoreMLEmbeddingEngine {
     /// Bumped by a deliberate image model unload (sign-out, a model change, memory), so a load that was in flight
     /// then is dropped instead of stored over it.
     private var imagePreparationGeneration: UInt = 0
-    /// The background Neural Engine compile that replaces the stand-in, and the mode it compiles.
-    private var neuralEngineUpgradeTask: Task<Void, Never>?
-    private var neuralEngineUpgradeMode: IndexingComputeMode?
+    /// The background Neural Engine compile that replaces the stand-in, and when it started.
+    private var neuralEngineUpgrade: (state: NeuralEngineUpgrade, task: Task<Void, Never>)?
     private var neuralEngineUpgradeStart = SuspendingClock.now
     /// Counts the app's returns to the foreground, so a GPU refusal from before one does not hold the copy after it.
     private var foregroundReturns: UInt = 0
@@ -86,8 +85,6 @@ final class CoreMLEmbeddingEngine {
     private let model: any CoreMLEmbeddingModel
     private let descriptor: EmbeddingModelDescriptor
     private let inferenceScheduler: InferenceScheduler
-    private let textInputPool: MLMultiArrayPool
-    private let textAttentionMaskPool: MLMultiArrayPool
     private var textEmbeddingCache = [String: [Float]]()
     private var textEmbeddingCacheOrder = [String]()
 
@@ -99,9 +96,6 @@ final class CoreMLEmbeddingEngine {
         self.inferenceScheduler = inferenceScheduler
         descriptor = model.descriptor
         dimension = model.descriptor.dimension
-        let textInputShape = [NSNumber(value: 1), NSNumber(value: model.descriptor.textTokenCount)]
-        textInputPool = MLMultiArrayPool(shape: textInputShape, dataType: .int32)
-        textAttentionMaskPool = MLMultiArrayPool(shape: textInputShape, dataType: .int32)
     }
 
     // MARK: Static Functions
@@ -238,7 +232,7 @@ final class CoreMLEmbeddingEngine {
             }
             try self.install(loaded, mode: mode, isStandIn: plan == .gpuStandIn)
             if plan == .gpuStandIn {
-                self.startNeuralEngineUpgrade(mode: mode)
+                self.startNeuralEngineUpgrade(mode: mode, generation: generation)
             }
             try Task.checkCancellation()
         }
@@ -246,7 +240,7 @@ final class CoreMLEmbeddingEngine {
 
     /// Waits for a background Neural Engine compile started by a GPU stand-in, if one is running.
     func waitForNeuralEngineUpgrade() async {
-        await neuralEngineUpgradeTask?.value
+        await neuralEngineUpgrade?.task.value
     }
 
     func prepareTextSearch(mode: IndexingComputeMode = .foreground) async throws {
@@ -501,7 +495,7 @@ final class CoreMLEmbeddingEngine {
 
     /// A compile past the limit of its turn is taken for one that never returns: nothing waits behind it any longer.
     private var isCompilingStandInsMode: Bool {
-        neuralEngineUpgradeTask != nil && neuralEngineUpgradeMode == imageComputeMode
+        neuralEngineUpgrade?.state.mode == imageComputeMode
             && neuralEngineUpgradeStart.duration(to: .now) < CoreMLModelPreparationGate.neuralEngineUpgrade.permitLimit
     }
 
@@ -554,21 +548,24 @@ final class CoreMLEmbeddingEngine {
     /// Compiles `mode` for the Neural Engine at background priority on its own permit, then replaces the GPU stand-in
     /// between batches. A batch already running keeps the model it started with, and the input buffers stay, so
     /// nothing in flight is dropped or repeated. When the stand-in is gone by then (a mode change, an unload, the
-    /// engine itself), the compile is still remembered, so the next load of that mode is direct. A stand-in loaded
-    /// while a compile of its mode is under way is replaced by that one.
-    private func startNeuralEngineUpgrade(mode: IndexingComputeMode) {
-        if neuralEngineUpgradeTask != nil, neuralEngineUpgradeMode == mode {
+    /// engine itself), the compile is still remembered, so the next load of that mode is direct.
+    private func startNeuralEngineUpgrade(mode: IndexingComputeMode, generation: UInt) {
+        let (upgrade, starts) = NeuralEngineUpgrade.serving(
+            standInOf: mode,
+            generation: generation,
+            running: neuralEngineUpgrade?.state,
+        )
+        guard starts else {
+            neuralEngineUpgrade?.state = upgrade
             return
         }
         let modelName = descriptor.imageBatchModelName
         let compileMarker = compileMarker
-        neuralEngineUpgradeMode = mode
         neuralEngineUpgradeStart = .now
-        neuralEngineUpgradeTask = Task(priority: .background) { @EmbeddingActor [weak self] in
+        let task = Task(priority: .background) { @EmbeddingActor [weak self] in
             defer {
-                if let self, self.neuralEngineUpgradeMode == mode {
-                    self.neuralEngineUpgradeTask = nil
-                    self.neuralEngineUpgradeMode = nil
+                if let self, self.neuralEngineUpgrade?.state.mode == mode {
+                    self.neuralEngineUpgrade = nil
                 }
             }
             let startedAt = ContinuousClock.now
@@ -603,6 +600,8 @@ final class CoreMLEmbeddingEngine {
             }
             let swaps = ImageModelLoadPlan.canSwap(
                 upgradeMode: mode,
+                upgradeGeneration: neuralEngineUpgrade?.state.standInGeneration ?? generation,
+                currentGeneration: imagePreparationGeneration,
                 currentMode: imageComputeMode,
                 currentIsStandIn: isImageModelStandIn,
                 currentBatchSize: imageBatchSize,
@@ -618,6 +617,7 @@ final class CoreMLEmbeddingEngine {
                 "swapped": "\(swaps)",
             ])
         }
+        neuralEngineUpgrade = (upgrade, task)
     }
 
     /// Loads the text model on `mode`. A model loaded on other compute units is replaced, so a query made while the
@@ -781,21 +781,7 @@ final class CoreMLEmbeddingEngine {
                              outputFeatureName: String) async throws -> [Float] {
         try Task.checkCancellation()
 
-        let textInputArray = try textInputPool.checkoutBuffer()
-        let attentionMaskArray = try textAttentionMaskPool.checkoutBuffer()
-        defer {
-            textInputPool.returnBuffer(textInputArray)
-            textAttentionMaskPool.returnBuffer(attentionMaskArray)
-        }
-
-        let input = try await model.makeTextInput(
-            text: text,
-            context: TextInputContext(
-                inputNames: inputNames,
-                textInputArray: textInputArray,
-                attentionMaskArray: attentionMaskArray,
-            ),
-        )
+        let input = try await model.makeTextInput(text: text, context: TextInputContext(inputNames: inputNames))
         try Task.checkCancellation()
 
         let extracted = try await inferenceScheduler.run(priority: .interactive) {

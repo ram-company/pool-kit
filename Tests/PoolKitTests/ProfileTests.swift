@@ -158,7 +158,9 @@ import Testing
         let few = try await nothing.profile([.dog], now: now, calendar: calendar)
         #expect(few.entries[0].value == .unknown(.stillIndexing))
         #expect(abs(few.entries[0].coverage - 20.0 / 240) < 1e-9)
-        #expect(few.library == .init(photos: 20, days: few.library?.days ?? 0))
+        // The newest 20, each taken at 07:00 UTC: the greens of 0, 3 … 45 days ago (16) and the reds of 0, 14, 28 and 42
+        // (4). The reds of 0 and 42 days ago share their day with a green, so 18 days have a photo.
+        #expect(few.library == .init(photos: 20, days: 18))
         let fewFits = try await nothing.fit(of: [FitItem(id: "r", text: "red")], now: now, calendar: calendar)
         #expect(fewFits.unknown == .stillIndexing)
         #expect(abs(fewFits.coverage - 20.0 / 240) < 1e-9)

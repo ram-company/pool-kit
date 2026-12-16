@@ -16,7 +16,7 @@ public struct PhotoLibrarySource: AssetSource {
     public static let sourceID = "photos"
     public var id: String { Self.sourceID }
 
-    /// Whether a thumbnail missing on this device may be fetched from iCloud.
+    /// Whether a picture, video or original missing on this device may be fetched from iCloud, to index or to show.
     public var fetchesFromICloud: Bool
     /// What the host has of the interfaces macOS does not document; nil reads through PhotoKit alone.
     let internals: (any PhotoLibraryInternals)?
@@ -319,12 +319,6 @@ public struct PhotoLibrarySource: AssetSource {
         fullAccessInternals?.readsLibraryFiles == true
     }
 
-    /// `asset` at the size its loader will find: PhotoKit's knows the photo as it is now, another loader goes by the record.
-    /// It may wait for as long as Photos is busy, so callers ask within a time limit.
-    func sized(_ asset: PhotoRecord) async -> PhotoRecord {
-        await (images as? any CurrentPhotos)?.current(asset) ?? asset
-    }
-
     /// Whether indexing may read Photos' own small copies first: they are PhotoKit's pixels, so only for PhotoKit's loader.
     var readsLibraryCopies: Bool { images is PhotoKitImageLoader }
 
@@ -392,8 +386,7 @@ public struct PhotoLibrarySource: AssetSource {
             case .failure, nil: return nil
             }
         }
-        switch try await Self.within(timeout, { [self] () async throws(ImageFailure) in
-            let asset = await sized(asset)
+        switch try await Self.within(timeout, { () async throws(ImageFailure) in
             let size = AssetSources.indexingTargetSize(width: asset.pixelWidth, height: asset.pixelHeight, side: side)
             guard size.width > 0 else { throw .unreadable("Photos lists it with no pixels.") }
             return try await loader.image(for: asset, request: Self.indexingRequest(size: size, stage: stage))
@@ -451,7 +444,9 @@ public struct PhotoLibrarySource: AssetSource {
     /// Photos only: a video's original is far too large to download for one attribute.
     @concurrent
     public func creator(for id: String, network: Bool) async -> CreatorRead {
-        guard let asset = await resolvedAsset(id), asset.mediaType == .image else { return .none }
+        // Not found is also a lookup given up on or a library that answered nothing: never final.
+        guard let asset = await resolvedAsset(id) else { return .unreadable }
+        guard asset.mediaType == .image else { return .none }
         // Nothing is downloaded for an attribute this host cannot read; `readsCreators` says so first.
         guard let internals = fullAccessInternals else { return .unreadable }
         let options = PHContentEditingInputRequestOptions()
@@ -469,16 +464,17 @@ public struct PhotoLibrarySource: AssetSource {
     @concurrent
     public func videoFrame(for asset: PhotoRecord, at time: Duration, longSide: CGFloat) async -> CGImage? {
         let loader = loader
+        let network = fetchesFromICloud
         guard case .success(let url)? = try? await Self.within(.seconds(60), { () async throws(ImageFailure) in
-            try await loader.videoFile(for: asset, allowsNetwork: true)
+            try await loader.videoFile(for: asset, allowsNetwork: network)
         }) else { return nil }
         return await VideoSampler.frame(at: url, time: time, longSide: longSide)
     }
 
-    /// Downloads from iCloud when needed.
+    /// Downloads from iCloud when needed and `fetchesFromICloud` allows it.
     @concurrent
     public func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage {
-        try await viewingImage(for: asset, longSide: longSide, network: true, timeout: .seconds(120))
+        try await viewingImage(for: asset, longSide: longSide, network: fetchesFromICloud, timeout: .seconds(120))
     }
 
     /// What Photos keeps on this device, without the network: a few seconds at most.
@@ -532,7 +528,6 @@ public struct PhotoLibrarySource: AssetSource {
                     }
                     return try await photoKit.image(for: resolved, request: request)
                 }
-                let asset = await sized(asset)
                 guard let request = Self.viewingRequest(for: asset, longSide: longSide, network: network) else { throw .unreadable("Photos lists it with no pixels.") }
                 return try await loader.image(for: asset, request: request)
             }
@@ -774,16 +769,17 @@ extension PhotoLibrarySource.Access {
 
 extension PhotoLibrarySource {
     /// The record this source lists for a photo, keyed and signed as the index keys it.
+    /// Its caption, keywords and rating are left empty: Photos looks them up one photo at a time.
     ///
     /// Use it to load a photo's pictures through `PhotoIndex` before the index has listed it,
     /// such as a photo taken since the last indexing.
     public static func record(for asset: PHAsset) -> PhotoRecord {
-        PhotoRecord(asset, stored: nil)
+        PhotoRecord(asset, stored: nil, readsDetails: false)
     }
 }
 
 extension PhotoRecord {
-    init(_ asset: PHAsset, stored: StoredDetails?) {
+    init(_ asset: PHAsset, stored: StoredDetails?, readsDetails: Bool = true) {
         let kind: PhotoKind = switch asset.mediaType {
         case .video: .video
         default: asset.mediaSubtypes.contains(.photoLive) ? .live : .photo
@@ -810,7 +806,7 @@ extension PhotoRecord {
             caption = stored.caption
             keywords = stored.keywords
             rating = stored.rating
-        } else if #available(macOS 27, iOS 27, visionOS 27, *) {
+        } else if readsDetails, #available(macOS 27, iOS 27, visionOS 27, *) {
             caption = asset.extendedMetadata.caption.flatMap { $0.isEmpty ? nil : $0 }
             keywords = asset.extendedMetadata.keywords
             rating = asset.rating == .unset ? nil : asset.rating.rawValue

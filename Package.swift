@@ -121,15 +121,9 @@ let package = Package(
                 .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
             ],
             path: "Engine/SearchEngineKit",
-            exclude: [
-                // Weights are downloaded and verified at run time; the repository keeps stubs.
-                "Resources/ModelAssets/siglip2_base_patch16_224_image_batch.mlpackage",
-                "Resources/ModelAssets/siglip2_base_patch16_224_text.mlpackage",
-            ],
             sources: ["Sources"],
             resources: [
                 .copy("Resources/ModelAssets/siglip2_tokenizer.model"),
-                .copy("Resources/ModelAssets/siglip2_export_manifest.json"),
                 .copy("PrivacyInfo.xcprivacy"),
             ],
             swiftSettings: engineSwiftSettings,
@@ -263,6 +257,7 @@ let package = Package(
             name: "PoolIndexSQLiteTests",
             dependencies: [
                 "PoolIndexSQLite", "PoolIndex", "PoolSources", "PoolSearch", "PoolPlaces", "PoolCategories", "PoolFaces", "PoolPeopleTesting", "PoolPlacesTesting",
+                "PoolSearchScan", "PoolSearchTesting", "PoolModels",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             // An index the store wrote before it moved into PoolKit.

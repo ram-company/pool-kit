@@ -63,6 +63,20 @@ struct ImageLoadingTests {
         ])
     }
 
+    /// A source that may not fetch from iCloud asks for no download to show a photo or a video's frame either.
+    @Test func aSourceThatDoesNotFetchShowsOnlyWhatIsOnTheDevice() async {
+        let loader = FixedImageLoader(failure: .notOnDevice)
+        let source = PhotoLibrarySource(fetchesFromICloud: false, images: loader)
+
+        await #expect(throws: ImageFailure.notOnDevice) { try await source.image(for: Self.record("a"), longSide: 200) }
+        _ = await source.videoFrame(for: Self.record("v", kind: .video), at: .seconds(1), longSide: 200)
+
+        #expect(loader.calls == [
+            .image("a", ImageRequest(size: CGSize(width: 200, height: 150))),
+            .videoFile("v", allowsNetwork: false),
+        ])
+    }
+
     @Test func aLoadersFailureIsWhatTheViewerHears() async {
         let source = PhotoLibrarySource(images: FixedImageLoader(failure: .notOnDevice))
         await #expect(throws: ImageFailure.notOnDevice) { try await source.onDeviceImage(for: Self.record("a"), longSide: 200) }
@@ -125,39 +139,6 @@ struct ImageLoadingTests {
             gate.wait()
             throw .cancelled
         }
-    }
-
-    /// A loader that answers at once but whose look at the photo as it is now blocks, as `fetchAssets` did on the phone.
-    final class BlockingLookup: ImageLoading, CurrentPhotos {
-        let gate = DispatchSemaphore(value: 0)
-
-        func current(_ photo: PhotoRecord) async -> PhotoRecord {
-            block()
-            return photo
-        }
-
-        private func block() { gate.wait() }
-
-        func image(for photo: PhotoRecord, request: ImageRequest) async throws(ImageFailure) -> CGImage { throw .notOnDevice }
-        func data(for photo: PhotoRecord, request: ImageDataRequest) async throws(ImageFailure) -> Data { throw .notOnDevice }
-        func videoFile(for photo: PhotoRecord, allowsNetwork: Bool) async throws(ImageFailure) -> URL { throw .notOnDevice }
-        func release() { for _ in 0..<8 { gate.signal() } }
-    }
-
-    @Test func aBlockedLookOfThePhotoAsItIsNowIsInsideTheTimeLimit() async {
-        let loader = BlockingLookup()
-        let releasing = Task.detached {
-            try? await Task.sleep(for: .seconds(5))
-            loader.release()
-        }
-        defer { releasing.cancel(); loader.release() }
-        let source = PhotoLibrarySource(images: loader)
-        let start = ContinuousClock.now
-        await #expect(throws: LoadTimedOut.self) {
-            try await source.indexingImage(for: Self.record("a"), side: 100, stage: .localFull, timeout: .milliseconds(200))
-        }
-        #expect(await source.fetch(Self.record("a"), shortSide: 100, strategy: .image, network: false, timeout: .milliseconds(200)) == nil)
-        #expect(ContinuousClock.now - start < .seconds(2))
     }
 
     /// Lets `loader` go after `delay`, so a test that waits for it ends either way.
@@ -265,39 +246,6 @@ struct ImageLoadingTests {
             .startPreheating(["b"], ImageRequest(size: CGSize(width: 150, height: 200))),
         ])
         #expect(Array(loader.calls.dropFirst(2)) == [.stopPreheating(["b"], ImageRequest(size: CGSize(width: 150, height: 200))), .stopAllPreheating])
-    }
-
-    final class CountingCurrentLoader: ImageLoading, CurrentPhotos {
-        let backing: FixedImageLoader
-        let currentCalls = Mutex(0)
-
-        init(data: [String: Data]) { backing = FixedImageLoader(data: data) }
-
-        func current(_ photo: PhotoRecord) async -> PhotoRecord {
-            currentCalls.withLock { $0 += 1 }
-            return photo
-        }
-
-        /// Photos has no picture to draw, though the file serves.
-        func image(for photo: PhotoRecord, request: ImageRequest) async throws(ImageFailure) -> CGImage {
-            do { return try await backing.image(for: photo, request: request) } catch { throw .unreadable("no picture") }
-        }
-
-        func data(for photo: PhotoRecord, request: ImageDataRequest) async throws(ImageFailure) -> Data {
-            try await backing.data(for: photo, request: request)
-        }
-
-        func videoFile(for photo: PhotoRecord, allowsNetwork: Bool) async throws(ImageFailure) -> URL {
-            try await backing.videoFile(for: photo, allowsNetwork: allowsNetwork)
-        }
-    }
-
-    @Test func aJobResolvesCurrentSizeOnceAcrossFallbacks() async throws {
-        let loader = CountingCurrentLoader(data: ["a": try Self.png(width: 400, height: 300)])
-        let source = PhotoLibrarySource(images: loader)
-        let image = try #require(await source.jobImage(for: Self.record("a"), side: 300, network: true))
-        #expect((image.width, image.height) == (400, 300))
-        #expect(loader.currentCalls.withLock { $0 } == 1)
     }
 
     @Test func assetCacheBoundsAndExpiresPrefetchedHandles() {

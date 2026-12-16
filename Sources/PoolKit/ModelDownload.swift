@@ -2,6 +2,7 @@ import Foundation
 import Observation
 @_spi(PoolCLI) import PoolCategoriesHead
 import PoolIndex
+@_spi(PoolCLI) import PoolIndexPipeline
 @_spi(PoolCLI) import PoolIndexSQLite
 @_spi(PoolCLI) import PoolModels
 import Synchronization
@@ -107,6 +108,8 @@ final class ModelInstallation: Sendable, Observable {
     private let state = Mutex(State())
     private let loadChanges = MainThreadChanges(\ModelInstallation.load)
     private let loadState = Mutex(ModelLoads())
+    /// The compile under way.
+    private let compiling = Mutex<Task<Void, Never>?>(nil)
 
     private struct State {
         var download = ModelDownload.notStarted
@@ -176,6 +179,23 @@ final class ModelInstallation: Sendable, Observable {
             return loads.now != before
         }
         if changed { loadChanges.changed(self) }
+    }
+
+    /// Runs `compile`, the first load of the directory's image model, unless one is under way, and returns when it has
+    /// ended: calls that overlap wait for the one compile and read how it ended from `load`, since a second load of
+    /// the model beside the first compiles it again. False for a call cancelled meanwhile, which leaves on its own:
+    /// the load runs on in Core ML whoever waits, so it stays the one under way until it ends.
+    func compiled(_ compile: @escaping @Sendable () async -> Void) async -> Bool {
+        let task = compiling.withLock { running in
+            if let running { return running }
+            let task = Task { [self] in
+                await compile()
+                compiling.withLock { $0 = nil }
+            }
+            running = task
+            return task
+        }
+        return await Indexer<PhotoIndexError>.unlessCancelled { await task.value } != nil
     }
 
     /// Runs `install` once every earlier call in this process has ended, and hands `report` each state it

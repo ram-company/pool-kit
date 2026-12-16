@@ -10,9 +10,12 @@ import Synchronization
 /// pauses, should the app still be active then; while it is away it waits for the next activation, which always tries
 /// at once. With `keepsCurrent` on it goes on only with a cut pass, which may fetch
 /// from iCloud as the activation pass never does, and leaves text and faces to the activation pass, which reads them
-/// after its own sync.
+/// after its own sync. Work that waits for a change no wait brings (a face model to install, a name the index lacks)
+/// waits for the next activation, or for a call that leaves work, never for the clock.
 enum Resumption {
-    private static let loops = Mutex<[String: Task<Void, Never>]>([:])
+    private static let loops = Mutex<[String: Loop]>([:])
+    /// The directory whose loop runs the current task: the calls a loop makes do not arm it again.
+    @TaskLocal private static var looping: String?
     private static let activations = Mutex<[String: Activation]>([:])
 
     /// What a loop does next.
@@ -28,14 +31,29 @@ enum Resumption {
         case done
         case paused
         case left(progressed: Bool)
+        /// Work is left that no try can do until something changes: no wait on the clock helps it.
+        case blocked
     }
 
-    /// The phase after a try and the attempt the next wait is reckoned from; nil once no owned work is left.
+    /// Who started a loop: a launch tries at once, a call that left work after a wait.
+    private enum Start {
+        case launch
+        case afterCall
+    }
+
+    /// A directory's loop, and how it starts again should a call arm it during a try that then finds nothing to do.
+    private struct Loop {
+        let task: Task<Void, Never>
+        var again: Start?
+    }
+
+    /// The phase after a try and the attempt the next wait is reckoned from; nil once no owned work is left that a try can do.
     static func next(
         after outcome: Outcome, attempt: Int, active: Bool, backoff: Backoff, using generator: inout some RandomNumberGenerator,
     ) -> (phase: Phase, attempt: Int)? {
         switch outcome {
         case .done: return nil
+        case .blocked: return (.waitingForActivation, attempt)
         case .paused: return (active ? .waitingForPauseToLift : .waitingForActivation, attempt)
         case .left(let progressed):
             let attempt = progressed ? 0 : attempt
@@ -49,12 +67,14 @@ enum Resumption {
         case activated
         case waited
         case lifted
+        /// A call of the directory ended with work left.
+        case called
     }
 
-    /// The one activation observer a directory registers, handing each activation to the wait running then; one
-    /// that comes while nothing waits is kept for the next wait.
+    /// The one activation observer a directory registers, handing each activation and call to the wait running then;
+    /// one that comes while nothing waits is kept for the next wait.
     private final class Activation: Sendable {
-        private let state = Mutex<(waiting: CheckedContinuation<Wake, Never>?, missed: Bool, wait: Int)>((nil, false, 0))
+        private let state = Mutex<(waiting: CheckedContinuation<Wake, Never>?, missed: Bool, called: Bool, wait: Int)>((nil, false, false, 0))
         private let observation = Mutex<ActivationObservation?>(nil)
 
         func observe(_ observation: ActivationObservation) {
@@ -70,13 +90,15 @@ enum Resumption {
             let racer = Mutex<Task<Void, Never>?>(nil)
             defer { racer.withLock { $0 }?.cancel() }
             return await withCheckedContinuation { continuation in
-                let (missed, wait) = state.withLock { state in
-                    defer { state.missed = false }
+                let (kept, wait) = state.withLock { state -> (Wake?, Int) in
                     state.wait += 1
-                    if !state.missed { state.waiting = continuation }
-                    return (state.missed, state.wait)
+                    // A call kept goes first: it leaves work a try may not have read.
+                    let kept: Wake? = state.called ? .called : state.missed ? .activated : nil
+                    if kept == .called { state.called = false } else { state.missed = false }
+                    if kept == nil { state.waiting = continuation }
+                    return (kept, state.wait)
                 }
-                if missed { return continuation.resume(returning: .activated) }
+                if let kept { return continuation.resume(returning: kept) }
                 guard let other else { return }
                 racer.withLock {
                     $0 = Task { [self] in
@@ -85,6 +107,16 @@ enum Resumption {
                     }
                 }
             }
+        }
+
+        /// Ends the wait running now with `.called`; a call while nothing waits is kept for the next wait, since the try
+        /// under way may have read what is unfinished before it.
+        func called() {
+            state.withLock { state in
+                defer { state.waiting = nil }
+                if state.waiting == nil { state.called = true }
+                return state.waiting
+            }?.resume(returning: .called)
         }
 
         /// Drops an activation kept while the app was found active, which the try about to run answers.
@@ -110,28 +142,57 @@ enum Resumption {
     }
 
     /// Starts `index`'s loop unless one runs: at launch it tries at once if the app is active, and after a call
-    /// it tries after a wait. Without a scheduler there is no app to be open, so only a launch tries, once.
+    /// it tries after a wait. Without a scheduler there is no app to be open, so only a launch tries, once. A loop that
+    /// runs is told, so one about to end goes round once more instead.
     static func arm(_ index: PhotoIndex, afterCall: Bool = false) {
         guard !index.unfinished.isEmpty, !afterCall || index.config.scheduler != nil else { return }
+        let start = afterCall ? Start.afterCall : .launch
+        guard looping != key(index) else { return }
+        let running = loops.withLock { loops in
+            if var loop = loops[key(index)] {
+                // A launch tries sooner than a call, so it wins.
+                loop.again = loop.again == .launch ? .launch : start
+                loops[key(index)] = loop
+                return true
+            }
+            loops[key(index)] = Loop(task: Task { await $looping.withValue(key(index)) { await run(index, start: start) } })
+            return false
+        }
+        if running { activations.withLock { $0[key(index)] }?.called() }
+    }
+
+    /// A try reads what is unfinished afresh: only an arm after this can be one it missed.
+    private static func trying(_ key: String) {
+        loops.withLock { $0[key]?.again = nil }
+    }
+
+    /// Ends `key`'s loop, unless it was armed since its last try began: then it starts again as that arm asked.
+    private static func end(_ key: String) -> Start? {
         loops.withLock { loops in
-            guard loops[key(index)] == nil else { return }
-            loops[key(index)] = Task { await run(index, afterCall: afterCall) }
+            guard let again = loops[key]?.again else {
+                loops[key] = nil
+                return nil
+            }
+            loops[key]?.again = nil
+            return again
         }
     }
 
     /// The loop running for `index`'s directory, for tests to wait on.
     static func task(for index: PhotoIndex) -> Task<Void, Never>? {
-        loops.withLock { $0[key(index)] }
+        loops.withLock { $0[key(index)]?.task }
     }
 
     private static func key(_ index: PhotoIndex) -> String {
         index.config.directory.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
-    private static func run(_ index: PhotoIndex, afterCall: Bool) async {
-        defer { loops.withLock { _ = $0.removeValue(forKey: key(index)) } }
+    private static func run(_ index: PhotoIndex, start: Start) async {
         guard let scheduler = index.config.scheduler else {
-            _ = await resume(index, scheduler: nil)
+            repeat {
+                trying(key(index))
+                _ = await resume(index, scheduler: nil)
+            } while end(key(index)) != nil
             return
         }
         let (activation, isNew) = activations.withLock { activations in
@@ -144,21 +205,19 @@ enum Resumption {
         defer { activations.withLock { $0.removeValue(forKey: key(index)) }?.cancel() }
         var generator = SystemRandomNumberGenerator()
         // Asked once the observer is in place: an activation between the two is kept, never missed.
-        let active = await scheduler.isAppActive
-        var phase: Phase, attempt = 0
-        switch (active, afterCall) {
-        case (false, _): phase = .waitingForActivation
-        case (true, false): phase = .running
-        case (true, true):
-            phase = .waitingOut(Backoff.standard.delay(attempt: 0, using: &generator))
-            attempt = 1
-        }
+        var (phase, attempt) = first(after: start, active: await scheduler.isAppActive, using: &generator)
         while true {
             switch phase {
             case .waitingForActivation:
-                _ = await activation.next()
+                // A call that left work while the app is open is tried after a wait, as one would be without this loop.
+                if await activation.next() == .called {
+                    if await scheduler.isAppActive { (phase, attempt) = first(after: .afterCall, active: true, using: &generator) }
+                    continue
+                }
             case .waitingForPauseToLift:
                 let wake = await activation.next { await pauseLifts(for: index) ? .lifted : nil }
+                // The pause holds a call's work too.
+                if wake == .called { continue }
                 // Lifted after the person left: their return tries at once.
                 if wake == .lifted, !(await scheduler.isAppActive) {
                     phase = .waitingForActivation
@@ -166,6 +225,10 @@ enum Resumption {
                 }
             case .waitingOut(let delay):
                 let wake = await activation.next { [sleep = index.config.resumeWait] in (try? await sleep(delay)) != nil ? .waited : nil }
+                if wake == .called {
+                    (phase, attempt) = first(after: .afterCall, active: await scheduler.isAppActive, using: &generator)
+                    continue
+                }
                 // Left while the wait ran: the person's return tries at once.
                 if wake == .waited, !(await scheduler.isAppActive) {
                     phase = .waitingForActivation
@@ -174,10 +237,25 @@ enum Resumption {
             case .running:
                 activation.forgetMissed()
             }
+            trying(key(index))
             let outcome = await resume(index, scheduler: scheduler)
             let active = await scheduler.isAppActive
-            guard let step = next(after: outcome, attempt: attempt, active: active, backoff: .standard, using: &generator) else { return }
-            (phase, attempt) = step
+            if let step = next(after: outcome, attempt: attempt, active: active, backoff: .standard, using: &generator) {
+                (phase, attempt) = step
+            } else if let again = end(key(index)) {
+                (phase, attempt) = first(after: again, active: active, using: &generator)
+            } else {
+                return
+            }
+        }
+    }
+
+    /// Where a loop `start` began goes first, and the attempt its next wait is reckoned from.
+    private static func first(after start: Start, active: Bool, using generator: inout some RandomNumberGenerator) -> (phase: Phase, attempt: Int) {
+        switch (active, start) {
+        case (false, _): (.waitingForActivation, 0)
+        case (true, .launch): (.running, 0)
+        case (true, .afterCall): (.waitingOut(Backoff.standard.delay(attempt: 0, using: &generator)), 1)
         }
     }
 
@@ -224,8 +302,10 @@ enum Resumption {
             case .failure: return await left()
             }
         }
+        let resumed = maintained ? nil : await index.resumeUnfinished(time: .wrapUp)
         // Paused for power or heat: the loop waits for the pause to lift, as after a paused pass.
-        if !maintained, await index.resumeUnfinished(time: .wrapUp) == .paused { return owned() > 0 ? .paused : .done }
-        return await left()
+        if resumed == .paused { return owned() > 0 ? .paused : .done }
+        let outcome = await left()
+        return resumed == .blocked && outcome == .left(progressed: false) ? .blocked : outcome
     }
 }

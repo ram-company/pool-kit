@@ -59,8 +59,8 @@ public struct WatchMatch: Sendable, Hashable, Codable, Identifiable {
     /// The watch and its inbox go.
     func removeWatch(_ id: String) throws(Failure)
     /// Photos waiting to be checked, by row, each with when the index first stored it (nil for a photo of its source's
-    /// first listing) and its vector under the model the index was opened with (nil when it has none).
-    func photosAwaitingWatches(limit: Int) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, firstStored: Date?, vector: [Float]?)]
+    /// first listing) and, with `vectors`, its vector under the model the index was opened with (nil when it has none).
+    func photosAwaitingWatches(limit: Int, vectors: Bool) throws(Failure) -> [(rowID: Int64, record: PhotoRecord, firstStored: Date?, vector: [Float]?)]
     /// In one commit: stores `matches` (a photo already in a watch's inbox is not added again), ends the wait of
     /// `evaluated`, and keeps each watch's newest `keeping` matches.
     func saveWatchMatches(

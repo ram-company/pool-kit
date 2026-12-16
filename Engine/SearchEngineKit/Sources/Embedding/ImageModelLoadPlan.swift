@@ -34,14 +34,16 @@ enum ImageModelLoadPlan: Equatable, Sendable {
 
     /// Whether a finished Neural Engine load may replace the stand-in. Each batch holds its own model reference from
     /// the moment it starts, so the swap never drops or repeats a batch in flight; the packed input buffers are
-    /// shared, so the batch size must match. An unload leaves no stand-in, so nothing comes back after one; a
-    /// stand-in loaded again since is replaced like the first.
+    /// shared, so the batch size must match.
     static func canSwap(upgradeMode: IndexingComputeMode,
+                        upgradeGeneration: UInt,
+                        currentGeneration: UInt,
                         currentMode: IndexingComputeMode?,
                         currentIsStandIn: Bool,
                         currentBatchSize: Int?,
                         upgradeBatchSize: Int?) -> Bool {
-        currentIsStandIn
+        upgradeGeneration == currentGeneration
+            && currentIsStandIn
             && currentMode == upgradeMode
             && currentBatchSize != nil
             && currentBatchSize == upgradeBatchSize
@@ -90,6 +92,33 @@ enum GPUStandIn: Equatable, Sendable {
         case .serving: .runsOnGPU
         case .held, .released: compiling ? .waits : .fails
         }
+    }
+}
+
+// MARK: - NeuralEngineUpgrade
+
+/// The background Neural Engine compile that replaces a GPU stand-in: the mode it compiles, and the generation of the
+/// stand-in it replaces when it finishes.
+struct NeuralEngineUpgrade: Equatable, Sendable {
+
+    // MARK: Properties
+
+    let mode: IndexingComputeMode
+    private(set) var standInGeneration: UInt
+
+    // MARK: Static Functions
+
+    /// The compile that serves a stand-in of `mode` installed at `generation`, and whether it has to start. One
+    /// already compiling `mode` is joined and replaces this newer stand-in, which an unload may have put after the
+    /// one it was started for.
+    static func serving(standInOf mode: IndexingComputeMode,
+                        generation: UInt,
+                        running: NeuralEngineUpgrade?) -> (upgrade: NeuralEngineUpgrade, starts: Bool) {
+        guard var running, running.mode == mode else {
+            return (NeuralEngineUpgrade(mode: mode, standInGeneration: generation), true)
+        }
+        running.standInGeneration = generation
+        return (running, false)
     }
 }
 

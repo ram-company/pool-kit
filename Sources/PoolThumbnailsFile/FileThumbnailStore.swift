@@ -57,15 +57,11 @@ public final class FileThumbnailStore: ThumbnailStore {
     }
 
     private struct State: Sendable {
-        var contents = ThumbnailContents(generation: 0)
+        var files = Files(contents: ThumbnailContents(generation: 0))
+        /// Whether `files` is what the files held when last looked at: false at first, and once another process replaced them.
+        var isLoaded = false
         /// Each photo's average colour with the version it was taken from, from any of its records.
         var colors = [Digest128: Color]()
-        /// The file, mapped; mapped again when an entry lies past its end.
-        var mapped: Data?
-        var isLoaded = false
-        /// The tier that alone fills the file: nothing more of it is taken, and what is there stays.
-        var fullTier: ThumbnailTier?
-        var unsaved = 0
         var appendsUntilRoomCheck = 0
         var hasRoom = true
         /// When the file was last checked for having been replaced by another process.
@@ -81,6 +77,24 @@ public final class FileThumbnailStore: ThumbnailStore {
             }
             return colors
         }
+
+        /// Takes `contents` as what the files hold: whatever was known of the files before goes with it.
+        mutating func read(_ contents: ThumbnailContents) {
+            files = Files(contents: contents)
+            colors = Self.colors(of: contents)
+            isLoaded = true
+        }
+    }
+
+    /// What one reading of the files gave, with this process's writes since; replaced whole when they are read again.
+    private struct Files: Sendable {
+        var contents: ThumbnailContents
+        /// The file, mapped; mapped again when an entry lies past its end.
+        var mapped: Data?
+        /// The tier that alone fills the file: nothing more of it is taken, and what is there stays.
+        var fullTier: ThumbnailTier?
+        /// Changes the index on disk does not hold yet.
+        var unsaved = 0
     }
 
     private struct Color: Sendable {
@@ -165,13 +179,13 @@ public final class FileThumbnailStore: ThumbnailStore {
         let memoryBytes = memory.withLock { $0.images.totalCost }
         return state.withLock { state in
             Usage(
-                memoryBytes: memoryBytes, diskBytes: state.contents.generation == 0 ? 0 : Int(state.contents.validLength),
-                storedCount: state.contents.entries.count)
+                memoryBytes: memoryBytes, diskBytes: state.files.contents.generation == 0 ? 0 : Int(state.files.contents.validLength),
+                storedCount: state.files.contents.entries.count)
         }
     }
 
     /// What the index holds now: tests.
-    var indexedContents: ThumbnailContents { state.withLock(\.contents) }
+    var indexedContents: ThumbnailContents { state.withLock(\.files.contents) }
 
     /// The photo's average colour, taken from its thumbnail when it was stored, for a tile to show while
     /// its picture loads. Read from memory only; nil until the store has read its files.
@@ -221,7 +235,7 @@ public final class FileThumbnailStore: ThumbnailStore {
             guard state.isLoaded else { return nil }
             if let last = state.lastFileCheck, now - last < fileCheckInterval { return nil }
             state.lastFileCheck = now
-            return (state.contents.generation, state.contents.purges)
+            return (state.files.contents.generation, state.files.contents.purges)
         }
         guard let known else { return false }
         let header = (try? FileHandle(forReadingFrom: dataURL)).flatMap { handle in
@@ -234,7 +248,7 @@ public final class FileThumbnailStore: ThumbnailStore {
         forget { _ in true }
         state.withLock { state in
             state.isLoaded = false
-            state.mapped = nil
+            state.files.mapped = nil
         }
         return true
     }
@@ -244,10 +258,10 @@ public final class FileThumbnailStore: ThumbnailStore {
         let version = ThumbnailRecord.version(key.contentVersion)
         let url = dataURL
         let found: (bytes: Data, entry: ThumbnailEntry)? = state.withLock { state in
-            guard let entry = state.contents.entries[slot], entry.version == version else { return nil }
+            guard let entry = state.files.contents.entries[slot], entry.version == version else { return nil }
             let end = Int(entry.offset + entry.length)
-            if (state.mapped?.count ?? 0) < end { state.mapped = try? Data(contentsOf: url, options: .alwaysMapped) }
-            guard let mapped = state.mapped, mapped.count >= end else { return nil }
+            if (state.files.mapped?.count ?? 0) < end { state.files.mapped = try? Data(contentsOf: url, options: .alwaysMapped) }
+            guard let mapped = state.files.mapped, mapped.count >= end else { return nil }
             return (mapped[mapped.startIndex + Int(entry.offset)..<mapped.startIndex + end], entry)
         }
         guard let found else { return nil }
@@ -259,9 +273,9 @@ public final class FileThumbnailStore: ThumbnailStore {
               record.payloadLength == found.entry.payloadLength, record.payloadCheck == ThumbnailRecord.check(payload),
               let image = ThumbnailPixels.image(inflating: Data(payload), width: Int(record.width), height: Int(record.height)) else {
             state.withLock { state in
-                guard state.contents.entries[slot] == found.entry else { return }
-                state.contents.entries[slot] = nil
-                state.contents.deadBytes += found.entry.length
+                guard state.files.contents.entries[slot] == found.entry else { return }
+                state.files.contents.entries[slot] = nil
+                state.files.contents.deadBytes += found.entry.length
             }
             return nil
         }
@@ -282,7 +296,7 @@ public final class FileThumbnailStore: ThumbnailStore {
         }
         guard key.pixelSide <= limits.diskPixelSide, max(image.width, image.height) <= limits.diskPixelSide, let slot = ThumbnailSlot(key) else { return }
         let version = ThumbnailRecord.version(key.contentVersion)
-        let missing = state.withLock { $0.contents.entries[slot]?.version != version && $0.fullTier != slot.tier }
+        let missing = state.withLock { $0.files.contents.entries[slot]?.version != version && $0.files.fullTier != slot.tier }
         let wantsTiny = tiny.map { !$0.holds(photo: slot.photo, version: version) } ?? false
         guard missing || wantsTiny else { return }
         // One budget for every write that holds a picture, the square-only ones too; one write per key at a time.
@@ -345,12 +359,8 @@ public final class FileThumbnailStore: ThumbnailStore {
                 try? FileManager.default.removeItem(at: dataURL)
                 try? FileManager.default.removeItem(at: indexURL)
                 state.withLock { state in
-                    state.contents = ThumbnailContents(generation: 0)
-                    state.colors = State.colors(of: state.contents)
-                    state.mapped = nil
+                    state.read(ThumbnailContents(generation: 0))
                     state.unerased = [:]
-                    state.fullTier = nil
-                    state.unsaved = 0
                 }
             }
             forget { source == nil || $0.source == source }
@@ -422,7 +432,7 @@ public final class FileThumbnailStore: ThumbnailStore {
         guard creating || FileManager.default.fileExists(atPath: directory.path) else {
             state.withLock { state in
                 guard !state.isLoaded else { return }
-                state.contents = ThumbnailContents(generation: 0)
+                state.files = Files(contents: ThumbnailContents(generation: 0))
                 state.isLoaded = true
             }
             return
@@ -445,7 +455,7 @@ public final class FileThumbnailStore: ThumbnailStore {
     @discardableResult
     private func catchUp() -> Bool {
         let known = state.withLock {
-            (isLoaded: $0.isLoaded, generation: $0.contents.generation, validLength: $0.contents.validLength, purges: $0.contents.purges)
+            (isLoaded: $0.isLoaded, generation: $0.files.contents.generation, validLength: $0.files.contents.validLength, purges: $0.files.contents.purges)
         }
         let file: Data?
         do {
@@ -465,11 +475,8 @@ public final class FileThumbnailStore: ThumbnailStore {
             try? FileManager.default.removeItem(at: indexURL)
             try? FileManager.default.removeItem(at: compactingURL)
             state.withLock { state in
-                state.contents = ThumbnailContents(generation: 0)
-                state.colors = State.colors(of: state.contents)
-                state.mapped = nil
+                state.read(ThumbnailContents(generation: 0))
                 state.unerased = [:]
-                state.isLoaded = true
             }
             return true
         }
@@ -478,7 +485,7 @@ public final class FileThumbnailStore: ThumbnailStore {
         var reachedByIndex = false
         if known.isLoaded, generation == known.generation, purges == known.purges, UInt64(file.count) > known.validLength {
             // Another process appended: only what follows is new.
-            contents = state.withLock(\.contents)
+            contents = state.withLock(\.files.contents)
         } else if let indexed = (try? Data(contentsOf: indexURL)).flatMap({
             ThumbnailFile.contents(ofIndex: $0, generation: generation, fileLength: UInt64(file.count))
         }) {
@@ -509,12 +516,8 @@ public final class FileThumbnailStore: ThumbnailStore {
                     state.unerased[slot] = nil
                 }
             }
-            state.contents = contents
-            state.colors = State.colors(of: state.contents)
-            state.mapped = nil
-            state.isLoaded = true
-            state.fullTier = nil
-            state.unsaved = max(state.unsaved, unsaved)
+            state.read(contents)
+            state.files.unsaved = unsaved
         }
         if !reachedByIndex { saveIndex() }
         return true
@@ -524,12 +527,12 @@ public final class FileThumbnailStore: ThumbnailStore {
         guard hasRoom() else { return }
         let limit = UInt64(max(0, limits.diskBytes))
         let fits: Bool? = state.withLock { state in
-            guard state.contents.entries[record.slot]?.version != record.version, state.fullTier != record.slot.tier else { return nil }
-            return state.contents.validLength + record.length <= limit
+            guard state.files.contents.entries[record.slot]?.version != record.version, state.files.fullTier != record.slot.tier else { return nil }
+            return state.files.contents.validLength + record.length <= limit
         }
         guard let fits else { return }
         if !fits, !compact(for: record) { return }
-        var contents = state.withLock(\.contents)
+        var contents = state.withLock(\.files.contents)
         if contents.generation == 0 {
             contents = ThumbnailContents(generation: UInt64.random(in: 1...UInt64.max))
             guard FileManager.default.createFile(atPath: dataURL.path, contents: ThumbnailFile.header(generation: contents.generation)) else { return }
@@ -547,12 +550,12 @@ public final class FileThumbnailStore: ThumbnailStore {
             offset: offset, payloadLength: record.payloadLength, version: record.version, source: record.source, color: record.color)
         let (shouldSave, replaced) = state.withLock { state -> (Bool, ThumbnailEntry?) in
             if record.color != 0 { state.colors[record.slot.photo] = Color(version: record.version, source: record.source, packed: record.color) }
-            state.contents.generation = contents.generation
-            let replaced = state.contents.entries.updateValue(entry, forKey: record.slot)
-            if let replaced { state.contents.deadBytes += replaced.length }
-            state.contents.validLength = offset + record.length
-            state.unsaved += 1
-            return (state.unsaved >= Self.indexEvery, replaced)
+            state.files.contents.generation = contents.generation
+            let replaced = state.files.contents.entries.updateValue(entry, forKey: record.slot)
+            if let replaced { state.files.contents.deadBytes += replaced.length }
+            state.files.contents.validLength = offset + record.length
+            state.files.unsaved += 1
+            return (state.files.unsaved >= Self.indexEvery, replaced)
         }
         // The edited photo's earlier picture is erased, so no rebuilt index can bring it back.
         if let replaced { erase([replaced], with: handle) }
@@ -564,13 +567,13 @@ public final class FileThumbnailStore: ThumbnailStore {
     /// away from. When that tier alone fills half, the file stays as it is and takes no more of it:
     /// starting over would empty every thumbnail at once.
     private func compact(for record: ThumbnailRecord) -> Bool {
-        let contents = state.withLock(\.contents)
+        let contents = state.withLock(\.files.contents)
         let half = UInt64(max(0, limits.diskBytes)) / 2
         let bytes = { (entries: [ThumbnailSlot: ThumbnailEntry]) in entries.values.reduce(UInt64(ThumbnailFile.headerLength) + record.length) { $0 + $1.length } }
         var kept = contents.entries
         if bytes(kept) > half { kept = kept.filter { $0.key.tier == record.slot.tier } }
         guard bytes(kept) <= half else {
-            state.withLock { $0.fullTier = record.slot.tier }
+            state.withLock { $0.files.fullTier = record.slot.tier }
             return false
         }
         guard let file = try? Data(contentsOf: dataURL, options: .alwaysMapped) else { return false }
@@ -603,12 +606,9 @@ public final class FileThumbnailStore: ThumbnailStore {
             return false
         }
         state.withLock { state in
-            state.contents = next
-            state.colors = State.colors(of: state.contents)
-            state.mapped = nil
+            state.read(next)
             state.unerased = [:]
-            state.fullTier = nil
-            state.unsaved += 1
+            state.files.unsaved = 1
         }
         excludeFromBackup()
         saveIndex()
@@ -619,16 +619,16 @@ public final class FileThumbnailStore: ThumbnailStore {
     /// a record is dead first, so a kill after it never leaves the picture findable, then its pixels.
     private func kill(where matches: (ThumbnailSlot, ThumbnailEntry) -> Bool) {
         let removed = state.withLock { state -> Bool in
-            let victims = state.contents.entries.filter { matches($0.key, $0.value) }
+            let victims = state.files.contents.entries.filter { matches($0.key, $0.value) }
             for (slot, entry) in victims {
-                state.contents.entries[slot] = nil
-                state.contents.deadBytes += entry.length
+                state.files.contents.entries[slot] = nil
+                state.files.contents.deadBytes += entry.length
                 state.colors[slot.photo] = nil
                 state.unerased[slot] = entry
             }
             if !victims.isEmpty {
-                state.fullTier = nil
-                state.unsaved += 1
+                state.files.fullTier = nil
+                state.files.unsaved += 1
             }
             return !victims.isEmpty
         }
@@ -646,8 +646,8 @@ public final class FileThumbnailStore: ThumbnailStore {
         let erased = erase(waiting.map(\.value), with: handle)
         let purges = state.withLock { state -> UInt64 in
             for (slot, entry) in waiting where erased.contains(entry.offset) && state.unerased[slot] == entry { state.unerased[slot] = nil }
-            state.contents.purges &+= 1
-            return state.contents.purges
+            state.files.contents.purges &+= 1
+            return state.files.contents.purges
         }
         if (try? handle.seek(toOffset: ThumbnailFile.purgesOffset)) != nil { try? handle.write(contentsOf: ThumbnailFile.purgeCount(purges)) }
         try? handle.synchronize()
@@ -677,9 +677,9 @@ public final class FileThumbnailStore: ThumbnailStore {
     /// index never reaches past what is there.
     private func saveIndex() {
         let contents = state.withLock { state -> ThumbnailContents? in
-            guard state.unsaved > 0, state.contents.generation != 0 else { return nil }
-            state.unsaved = 0
-            return state.contents
+            guard state.files.unsaved > 0, state.files.contents.generation != 0 else { return nil }
+            state.files.unsaved = 0
+            return state.files.contents
         }
         guard let contents else { return }
         if let handle = try? FileHandle(forWritingTo: dataURL) {

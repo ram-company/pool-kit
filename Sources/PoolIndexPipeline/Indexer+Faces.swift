@@ -76,7 +76,7 @@ extension Indexer {
                 }
                 left = try await runJob(
                     // As reading text: iCloud fetches stop scaling at about 12 at once, and the reader takes its own turns.
-                    width: max(1, width), batch: 32,
+                    width: width, batch: 32,
                     preparePage: { items in await (source as? any BatchAssetLookup)?.prefetchAssets(ids: items.map(\.record.id), for: .job) },
                     // Asked before each photo starts, so a pause stops within the photos in flight; the check samples the device itself.
                     shouldStop: pause.map { pause in

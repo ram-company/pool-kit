@@ -92,13 +92,15 @@ public struct IndexSummary: Sendable, Hashable, Codable {
     }
 }
 
-/// How a pass runs. The defaults are a Mac's: 16 local reads, 48 iCloud fetches and 3 encoders at once.
+/// How a pass runs. The defaults are a Mac's: 16 local reads, 48 iCloud fetches and 3 encoders at once. A count set
+/// below the least a pass can run with is kept as that least: one local read, one encoder, no iCloud fetch.
 public struct IndexOptions: Sendable {
-    public var localWorkers = 16
-    /// iCloud throughput rises to about 12 fetches/s at 48 to 64 at once and falls past that.
-    public var remoteWorkers = 48
+    public var localWorkers = 16 { didSet { localWorkers = max(1, localWorkers) } }
+    /// iCloud throughput rises to about 12 fetches/s at 48 to 64 at once and falls past that. 0 fetches nothing from
+    /// iCloud: photos only there stay pending.
+    public var remoteWorkers = 48 { didSet { remoteWorkers = max(0, remoteWorkers) } }
     /// 1 is the Neural Engine alone, 2 adds the GPU (245 photos/s against 205), 3 the CPU as well.
-    public var encoders = 3
+    public var encoders = 3 { didSet { encoders = max(1, encoders) } }
     public var retryFailures = false
     public var limit: Int?
     @_spi(PoolCLI) public var job = IndexJob.stills

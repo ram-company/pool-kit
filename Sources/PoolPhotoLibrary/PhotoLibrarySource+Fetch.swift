@@ -61,7 +61,6 @@ extension PhotoLibrarySource {
             guard !Task.isCancelled else { return nil }
             return large(await fetch(sized, asset: resolved, photoKit: photoKit, shortSide: side, strategy: .derivative, network: true, timeout: .seconds(60)))
         }
-        guard case .success(let asset)? = try? await Self.within(.seconds(5), { [self] in await sized(asset) }) else { return nil }
         func large(_ fetched: Fetched?) -> CGImage? {
             guard let image = fetched?.image, AssetSources.isJobSized(image, width: asset.pixelWidth, height: asset.pixelHeight, side: side) else { return nil }
             return image
@@ -117,7 +116,6 @@ extension PhotoLibrarySource {
             let sized = PhotoKitImageLoader.sized(asset, by: resolved)
             return await fetch(sized, asset: resolved, photoKit: photoKit, shortSide: shortSide, strategy: strategy, network: network, timeout: timeout)
         }
-        guard case .success(let asset)? = try? await Self.within(timeout, { [self] in await sized(asset) }) else { return nil }
         return await fetch(sized: asset, shortSide: shortSide, strategy: strategy, network: network, timeout: timeout)
     }
 

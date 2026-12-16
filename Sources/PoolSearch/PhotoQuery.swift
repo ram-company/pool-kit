@@ -169,14 +169,23 @@ public struct PhotoQuery: Sendable, Hashable, Codable {
 
     /// The exact place test: inside one of the outlines, or filed under one of the names.
     public func containsPlace(id: String, location: Coordinate?) -> Bool {
-        guard !resolution.placeAreas.isEmpty, !resolution.placeNamedIDs.contains(id) else { return true }
+        containsPlace(filedUnderPlace: resolution.placeNamedIDs.contains(id), location: location)
+    }
+
+    private func containsPlace(filedUnderPlace: Bool, location: Coordinate?) -> Bool {
+        guard !resolution.placeAreas.isEmpty, !filedUnderPlace else { return true }
         guard let location else { return false }
         return resolution.placeAreas.contains { $0.match(location) != nil }
     }
 
     /// The exact tests an index's filters only narrow to: the places, then the areas and boxes.
     public func containsExactly(id: String, location: Coordinate?) -> Bool {
-        guard containsPlace(id: id, location: location) else { return false }
+        containsExactly(filedUnderPlace: resolution.placeNamedIDs.contains(id), location: location)
+    }
+
+    /// `containsExactly(id:location:)` for a photo known by whether it is filed under one of the place names.
+    package func containsExactly(filedUnderPlace: Bool, location: Coordinate?) -> Bool {
+        guard containsPlace(filedUnderPlace: filedUnderPlace, location: location) else { return false }
         guard hasRegion else { return true }
         guard let location else { return false }
         return areas.contains { $0.match(location) != nil } || boxes.contains { $0.contains(location) }

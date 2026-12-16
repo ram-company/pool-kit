@@ -11,7 +11,7 @@ import PoolFacesTesting
 @_spi(PoolCLI) import PoolPlaces
 @_spi(PoolCLI) import PoolPlacesTesting
 import PoolSearch
-@_spi(PoolCLI) import PoolSources
+@_spi(PoolCLI) @testable import PoolSources
 import PoolSourcesTesting
 import Synchronization
 import Testing
@@ -162,6 +162,86 @@ struct IndexerTests {
         #expect(again.encoders == 0)
     }
 
+    /// A count below the least a pass can run with counts as that least: it never ends the process or leaves the pass
+    /// waiting. With no iCloud fetch at once, every photo on the device is still embedded.
+    @Test(.timeLimit(.minutes(1)), arguments: [[-1, 48, 3], [0, 48, 3], [16, -1, 3], [16, 0, 3], [16, 48, 0], [16, 48, -1]])
+    func aPassRunsWithTheLeastItCanWhenACountIsBelowIt(counts: [Int]) async throws {
+        var options = Indexer<ModelError>.Options()
+        (options.localWorkers, options.remoteWorkers, options.encoders) = (counts[0], counts[1], counts[2])
+        let summary = try await indexer().update(sources: [source], options: options)
+        #expect((summary.embedded, summary.fromLocal, summary.unavailable) == (3, 3, 0))
+    }
+
+    /// As a pass: a job asked to do less than one thing at once does one at a time.
+    @Test(.timeLimit(.minutes(1)), arguments: [-1, 0])
+    func aJobAskedForLessThanOneAtOnceWorksOneAtATime(width: Int) async throws {
+        var saved = [Int64]()
+        let unreadable = try await indexer().runJob(
+            width: width, batch: 2,
+            page: { (after: Int64) throws(IndexError) in after == 0 ? ([(1, "a"), (2, "b"), (3, "c")], 3) : ([], nil) },
+            work: { (item: String) -> Result<String, ModelError>? in .success(item) },
+            save: { answers throws(IndexError) in saved += answers.map(\.rowID) })
+        #expect(unreadable == 0 && saved.sorted() == [1, 2, 3])
+    }
+
+    /// A video whose every frame comes back without a usable vector is unreadable, not indexed with nothing to find it by;
+    /// one with a usable frame keeps that frame.
+    @Test func aVideoWithNoFrameAVectorCanBeMadeOfIsUnreadable() async throws {
+        struct Clips: AssetSource {
+            let id = "memory"
+            let frame: CGImage, usable: CGImage
+            func requireAccess() throws(SourceError) { }
+            func assets() async throws(SourceError) -> [PhotoRecord] {
+                ["broken", "half"].map { id in
+                    var clip = record(id, date: 1)
+                    (clip.kind, clip.duration) = (.video, .seconds(4))
+                    return clip
+                }
+            }
+            func image(for asset: PhotoRecord, longSide: CGFloat) async throws(ImageFailure) -> CGImage { frame }
+            func videoFrames(for asset: PhotoRecord, side: CGFloat, lane: FetchLane) async -> [VideoFrame] {
+                guard lane == .local else { return [] }
+                return [VideoFrame(time: .seconds(1), image: frame), VideoFrame(time: .seconds(2), image: asset.id == "half" ? usable : frame)]
+            }
+        }
+        struct NaNs: EmbeddingBackend, ImageEncoding {
+            var imageSide: CGFloat { 64 }
+            var batchSize: Int { 1 }
+            func imageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> { self }
+            func embed(text: String) async throws(ModelError) -> [Float] { [0, 0, 0] }
+            func embed(_ images: [CGImage]) async throws(ModelError) -> [[Float]?] {
+                // Only a green picture has a usable vector.
+                images.map { image in ColorBackend.Encoder.color(image).map { $0[1] > 0.5 ? $0 : [.nan, 0, 0] } }
+            }
+        }
+        let clips = Clips(frame: try image(red: 1, green: 0, blue: 0), usable: try image(red: 0, green: 1, blue: 0))
+        let indexer = Indexer<ModelError>(store: store, embedding: NaNs(), text: FixedTextReader(text: ""), places: FixedPlaceNames(places: []))
+        _ = try await indexer.update(sources: [clips])
+        var frames = Indexer<ModelError>.Options()
+        frames.job = .videoFrames(PhotoQuery())
+        let summary = try await indexer.update(sources: [clips], options: frames)
+        #expect((summary.embedded, summary.failed) == (1, 1))
+        let broken = try #require(store.photo(id: "broken")), half = try #require(store.photo(id: "half"))
+        #expect(broken.framesUnreadable && broken.frames == nil)
+        #expect(!half.framesUnreadable && half.frames?.count == 1)
+    }
+
+    /// Work handed over by a caller already cancelled is never started, so it neither runs on nor answers.
+    @Test(.timeLimit(.minutes(1)))
+    func workFromACallerCancelledBeforeItRanNeitherRunsNorAnswers() async throws {
+        let ran = Mutex(false)
+        let caller = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await Indexer<ModelError>.unlessCancelled {
+                ran.withLock { $0 = true }
+                return 1
+            }
+        }
+        #expect(await caller.value == nil)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!ran.withLock { $0 })
+    }
+
     @Test func aPhotoWithAVectorAndAFailureDoesNotHideAPendingOne() async throws {
         let pair = InMemoryAssetSource(
             records: [record("red", date: 2), record("green", date: 1)],
@@ -174,6 +254,30 @@ struct IndexerTests {
         let summary = try await indexer().update(sources: [pair])
         #expect(summary.embedded == 1)
         #expect(store.photo(id: "green")?.vector == [0, 1, 0])
+    }
+
+    /// A vector an encoder returns with a value that is not a number is a failed embedding: nothing a search scores.
+    @Test(arguments: [Float.nan, .infinity, -.infinity])
+    func aVectorThatIsNotAllNumbersIsAFailedEmbedding(value: Float) async throws {
+        struct Broken: EmbeddingBackend {
+            let value: Float
+            var imageSide: CGFloat { 64 }
+            func imageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> { Encoder(value: value) }
+            func embed(text: String) async throws(ModelError) -> [Float] { [0, 0, 0] }
+            struct Encoder: ImageEncoding {
+                let value: Float
+                var batchSize: Int { 2 }
+                func embed(_ images: [CGImage]) async throws(ModelError) -> [[Float]?] {
+                    images.map { image in ColorBackend.Encoder.color(image).map { $0[1] > 0.5 ? [0, value, 0] : $0 } }
+                }
+            }
+        }
+        let indexer = Indexer<ModelError>(store: store, embedding: Broken(value: value), text: FixedTextReader(text: ""), places: FixedPlaceNames(places: []))
+        let summary = try await indexer.update(sources: [source])
+        #expect((summary.embedded, summary.failed) == (2, 1))
+        #expect(store.photo(id: "green")?.vector == nil)
+        #expect(store.photo(id: "green")?.failure != nil)
+        #expect(store.photo(id: "red")?.vector == [1, 0, 0])
     }
 
     @Test func aMissingImageIsStoredAsUnavailable() async throws {

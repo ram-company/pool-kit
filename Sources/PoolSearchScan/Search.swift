@@ -89,7 +89,9 @@ import PoolSources
         var bestFrame = [String: (score: Double, time: Double, excluded: Double)]()
         // Each text's best frame, for `Match.textScores`.
         var bestFramePerText = [String: [Double]]()
-        if let target {
+        // Only a video has frames: a search among other kinds reads none.
+        let amongVideos = query.kinds.isEmpty || query.kinds.contains(.video) || query.kinds.contains(.screenRecording)
+        if let target, amongVideos {
             try wrapped(
                 index.scanFrames { id, time, vector in
                     let value = closeness(of: vector, to: target)
@@ -107,16 +109,76 @@ import PoolSources
             guard id != query.similarTo, query.containsExactly(id: id, location: location) else { return nil }
             let area = location.flatMap { Self.nearestArea(query.areas, to: $0) }
             guard let target, let vector else { return (nil, area, nil) }
-            var value = closeness(of: vector, to: target), moment: Duration?
-            // An excluded text is compared with the picture the score came from: the frame, when one wins.
-            var against = -Double.infinity
-            if let frame = bestFrame[id], frame.score > value {
+            let scored = scored(closeness(of: vector, to: target), frame: bestFrame[id]) { excluded.reduce(-.infinity) { max($0, Self.dot($1, vector)) } }
+            return scored.map { ($0.score, area, $0.moment) }
+        }
+
+        /// A picture's own score and its video's best frame as one: the better of the two, with the frame's moment
+        /// when it wins; nil under the score floor, or when an excluded text is closer. An excluded text is compared
+        /// with the picture the score came from: the frame's, or `ownExcluded`, the picture's own closest.
+        func scored(_ own: Double, frame: (score: Double, time: Double, excluded: Double)?, against ownExcluded: () -> Double) -> (score: Double, moment: Duration?)? {
+            var value = own, moment: Duration?, against: Double
+            if let frame, frame.score > value {
                 (value, moment, against) = (frame.score, Duration(seconds: frame.time), frame.excluded)
             } else {
-                for text in excluded { against = max(against, Self.dot(text, vector)) }
+                against = ownExcluded()
             }
             if let minimum = query.minimumScore, value < minimum { return nil }
-            return against > value ? nil : (value, area, moment)
+            return against > value ? nil : (value, moment)
+        }
+
+        /// The best `k` by score with the photos the words found, and how many passed: every row's id, place and vector read.
+        func scanned(best k: Int) throws(SearchError<Failure>) -> (best: [Candidate], fromText: [Candidate], totalCount: Int) {
+            var best = TopK<Candidate>(capacity: k) { a, b in a.score != b.score ? a.score > b.score : a.id < b.id }
+            var fromText = [Candidate](), totalCount = 0
+            try wrapped(
+                index.scanVectors(query) { id, location, vector in
+                    guard let standing = standing(of: id, at: location, vector: vector), let score = standing.score else { return }
+                    totalCount += 1
+                    let candidate = Candidate(id: id, score: score, area: standing.area, moment: standing.moment)
+                    if textRanks[id] != nil { fromText.append(candidate) }
+                    best.insert(candidate)
+                })
+            return (best.sorted, fromText, totalCount)
+        }
+
+        /// `scanned(best:)` for an index that scans by row: no photo is asked its id until it is among the best. Nil
+        /// from an index that cannot.
+        func scannedByRow(best k: Int) throws(SearchError<Failure>) -> (best: [Candidate], fromText: [Candidate], totalCount: Int)? {
+            guard let target, let rows = index as? any RowScanning<Failure> else { return nil }
+            return try wrapped(
+                rows.scanningRows(query) { scan -> (best: [Candidate], fromText: [Candidate], totalCount: Int) in
+                    // The few photos a search knows by id, as rows.
+                    let similar = try query.similarTo.flatMap { try scan.rows([$0])[$0] }
+                    let frames = Dictionary(uniqueKeysWithValues: try scan.rows(Array(bestFrame.keys)).compactMap { id, row in bestFrame[id].map { (row, $0) } })
+                    let testsPlace = query.hasRegion || !query.resolution.placeAreas.isEmpty, areas = query.areas
+                    let filedUnderPlace = query.resolution.placeAreas.isEmpty ? [] : Set(try scan.rows(Array(query.resolution.placeNamedIDs)).values)
+                    let foundByWords = Set(try scan.rows(Array(textRanks.keys)).values)
+
+                    // Photos that tie with the last of the best stay until their ids settle the order.
+                    var best = TopK<Scored>(capacity: k, keepingTies: { $0.score == $1.score }) { a, b in a.score != b.score ? a.score > b.score : a.row < b.row }
+                    var fromText = [Scored](), totalCount = 0, leastOfBest = -Double.infinity
+                    let targets = byClosestText ? textTargets : [target], widened = WidenedRow(dimension: target.count)
+                    try scan.vectors { row, location, vector in
+                        guard row != similar, !testsPlace || query.containsExactly(filedUnderPlace: filedUnderPlace.contains(row), location: location) else { return }
+                        widened.take(vector)
+                        guard let scored = scored(widened.closest(of: targets), frame: frames.isEmpty ? nil : frames[row], against: { widened.closest(of: excluded) }) else { return }
+                        totalCount += 1
+                        let byWords = !foundByWords.isEmpty && foundByWords.contains(row)
+                        // Nearly every photo scores under the last of the best: it is counted and nothing more.
+                        guard byWords || !(scored.score < leastOfBest) else { return }
+                        let candidate = Scored(row: row, score: scored.score, area: areas.isEmpty ? nil : location.flatMap { Self.nearestArea(areas, to: $0) }, moment: scored.moment)
+                        if byWords { fromText.append(candidate) }
+                        best.insert(candidate)
+                        if best.sorted.count >= k { leastOfBest = best.sorted[k - 1].score }
+                    }
+                    let ids = try scan.ids((best.sorted + fromText).map(\.row))
+                    func candidate(_ scored: Scored) -> Candidate? {
+                        ids[scored.row].map { Candidate(id: $0, score: scored.score, area: scored.area, moment: scored.moment) }
+                    }
+                    let ordered = best.sorted.compactMap(candidate).sorted { a, b in a.score != b.score ? a.score > b.score : a.id < b.id }
+                    return (Array(ordered.prefix(k)), fromText.compactMap(candidate), totalCount)
+                })
         }
 
         /// The best `depth` photos in order, and how many passed the filters.
@@ -127,25 +189,17 @@ import PoolSources
             var foundByWords = [String: Match]()
             var top: TopK<Match>
             if byScore {
-                // Score first with only ids, then read the winners' rows.
-                var best = TopK<Candidate>(capacity: k) { a, b in a.score != b.score ? a.score > b.score : a.id < b.id }
-                var fromText = [Candidate]()
-                try wrapped(
-                    index.scanVectors(query) { id, location, vector in
-                        guard let standing = standing(of: id, at: location, vector: vector), let score = standing.score else { return }
-                        totalCount += 1
-                        let candidate = Candidate(id: id, score: score, area: standing.area, moment: standing.moment)
-                        if textRanks[id] != nil { fromText.append(candidate) }
-                        best.insert(candidate)
-                    })
+                // Score first without rows, then read the winners'.
+                let best: [Candidate], fromText: [Candidate]
+                if let scored = try scannedByRow(best: k) { (best, fromText, totalCount) = scored } else { (best, fromText, totalCount) = try scanned(best: k) }
                 let records = Dictionary(
-                    try wrapped(index.records(ids: Array(Set(best.sorted.map(\.id) + fromText.map(\.id))))).map { ($0.id, $0) },
+                    try wrapped(index.records(ids: Array(Set(best.map(\.id) + fromText.map(\.id))))).map { ($0.id, $0) },
                     uniquingKeysWith: { first, _ in first })
                 func match(_ candidate: Candidate) -> Match? {
                     records[candidate.id].map { Match(photo: $0, score: candidate.score, area: candidate.area, moment: candidate.moment) }
                 }
                 top = TopK<Match>(capacity: k) { _, _ in false }
-                top.replace(with: best.sorted.compactMap(match))
+                top.replace(with: best.compactMap(match))
                 for candidate in fromText { foundByWords[candidate.id] = match(candidate) }
             } else {
                 top = TopK<Match>(capacity: k) { a, b in
@@ -238,6 +292,9 @@ import PoolSources
     /// A photo scored before its row is read.
     private struct Candidate { let id: String; let score: Double; let area: AreaMatch?; let moment: Duration? }
 
+    /// A photo scored by its row, before its id is read.
+    private struct Scored { let row: Int64; let score: Double; let area: AreaMatch?; let moment: Duration? }
+
     /// How many results by vector and by words take part in hybrid fusion.
     static var fusionDepth: Int { 1000 }
 
@@ -277,22 +334,42 @@ import PoolSources
     /// The first `count` photos of `ranked` after each group of near-duplicates folds into its first.
     private func distinct(_ ranked: [Match], upTo count: Int) throws(SearchError<Failure>) -> [Match] {
         var kept = [(match: Match, vector: [Float])]()
-        for match in ranked {
+        var vectors = [String: [Float]](), read = 0
+        for (position, match) in ranked.enumerated() {
             if kept.count == count { break }
+            if position == read {
+                let run = ranked[read..<min(read + Self.foldingRun, ranked.count)]
+                vectors = try storedVectors(of: run.map(\.photo.id))
+                read += run.count
+            }
             // A photo without a vector yet has no look to compare: it stays.
-            let vector = try wrapped(index.vector(for: match.photo.id)).map(Self.normalized) ?? []
+            let vector = vectors[match.photo.id] ?? []
             if kept.allSatisfy({ $0.vector.isEmpty || vector.isEmpty || vDSP.dot($0.vector, vector) < Self.duplicateSimilarity }) { kept.append((match, vector)) }
         }
         return kept.map(\.match)
     }
 
+    /// How many ranked photos' vectors folding reads at a time.
+    private static var foldingRun: Int { 64 }
+
+    /// The stored vector of each of `ids` that has one, at unit length: in one read from an index that scans by row,
+    /// else one by one.
+    private func storedVectors(of ids: [String]) throws(SearchError<Failure>) -> [String: [Float]] {
+        if let rows = index as? any RowScanning<Failure>, let stored = try wrapped(rows.scanningRows(PhotoQuery()) { try $0.stored(ids) }) {
+            return stored.mapValues(Self.normalized)
+        }
+        var vectors = [String: [Float]]()
+        for id in ids { vectors[id] = try wrapped(index.vector(for: id)).map(Self.normalized) }
+        return vectors
+    }
+
     /// Each match's score to each text, from its stored vector and, for a video, each text's best frame.
     private func scoredPerText(_ page: [Match], targets: [[Float]], frames: [String: [Double]]) throws(SearchError<Failure>) -> [Match] {
         guard !targets.isEmpty else { return page }
-        return try page.map { match throws(SearchError<Failure>) in
+        let vectors = try storedVectors(of: page.map(\.photo.id))
+        return page.map { match in
             var match = match
-            let stored = try wrapped(index.vector(for: match.photo.id)).map(Self.normalized)
-            let fromPhoto = stored.map { vector in targets.map { Double(vDSP.dot($0, vector)) } }
+            let fromPhoto = vectors[match.photo.id].map { vector in targets.map { Double(vDSP.dot($0, vector)) } }
             switch (fromPhoto, frames[match.photo.id]) {
             case (let photo?, let frames?): match.textScores = zip(photo, frames).map { max($0, $1) }
             case (let photo?, nil): match.textScores = photo
@@ -378,10 +455,13 @@ struct TopK<Element> {
     private(set) var sorted: [Element] = []
     let capacity: Int
     let areInIncreasingOrder: (Element, Element) -> Bool
+    /// Elements the order sets apart only for now: those tied with the last of the best stay, beyond `capacity`.
+    let areTied: (Element, Element) -> Bool
 
-    init(capacity: Int, by areInIncreasingOrder: @escaping (Element, Element) -> Bool) {
+    init(capacity: Int, keepingTies areTied: @escaping (Element, Element) -> Bool = { _, _ in false }, by areInIncreasingOrder: @escaping (Element, Element) -> Bool) {
         self.capacity = capacity
         self.areInIncreasingOrder = areInIncreasingOrder
+        self.areTied = areTied
         sorted.reserveCapacity(capacity + 1)
     }
 
@@ -391,13 +471,47 @@ struct TopK<Element> {
     }
 
     mutating func insert(_ element: Element) {
-        if sorted.count == capacity, let last = sorted.last, !areInIncreasingOrder(element, last) { return }
+        if sorted.count >= capacity, let last = sorted.last, !areInIncreasingOrder(element, last), !areTied(element, last) { return }
         var low = 0, high = sorted.count
         while low < high {
             let mid = (low + high) / 2
             if areInIncreasingOrder(sorted[mid], element) { low = mid + 1 } else { high = mid }
         }
         sorted.insert(element, at: low)
-        if sorted.count > capacity { sorted.removeLast() }
+        while sorted.count > capacity, capacity == 0 || !areTied(sorted[capacity - 1], sorted[sorted.count - 1]) { sorted.removeLast() }
+    }
+}
+
+/// One stored vector as floats, in memory a whole scan reuses. The arithmetic is `Search.dot`'s, so a photo scores
+/// the same to the last bit either way.
+private final class WidenedRow {
+    private let floats: UnsafeMutablePointer<Float>
+    private let dimension: Int
+    /// Whether the vector taken last has the targets' length: one of another length scores nothing.
+    private var fits = false
+
+    init(dimension: Int) {
+        self.dimension = dimension
+        floats = .allocate(capacity: max(dimension, 1))
+    }
+
+    deinit { floats.deallocate() }
+
+    func take(_ vector: UnsafeBufferPointer<Float16>) {
+        fits = vector.count == dimension && vector.baseAddress != nil
+        guard fits else { return }
+        var source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: vector.baseAddress), height: 1, width: vImagePixelCount(dimension), rowBytes: dimension * 2)
+        var destination = vImage_Buffer(data: floats, height: 1, width: vImagePixelCount(dimension), rowBytes: dimension * 4)
+        vImageConvert_Planar16FtoPlanarF(&source, &destination, vImage_Flags(kvImageNoFlags))
+    }
+
+    /// The closest of `targets` to the vector taken last; minus infinity without targets.
+    func closest(of targets: [[Float]]) -> Double {
+        targets.reduce(-.infinity) { closest, target in
+            guard fits, target.count == dimension else { return max(closest, 0) }
+            var sum: Float = 0
+            vDSP_dotpr(target, 1, floats, 1, &sum, vDSP_Length(dimension))
+            return max(closest, Double(sum))
+        }
     }
 }

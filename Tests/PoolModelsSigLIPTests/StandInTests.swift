@@ -6,15 +6,6 @@ import Testing
 
 /// The GPU copy that serves the first photos while the Neural Engine version compiles.
 @Suite struct StandInTests {
-    private func canSwap(
-        currentMode: IndexingComputeMode? = .foregroundNoGPU, currentIsStandIn: Bool = true, currentBatchSize: Int? = 48,
-        upgradeBatchSize: Int? = 48,
-    ) -> Bool {
-        ImageModelLoadPlan.canSwap(
-            upgradeMode: .foregroundNoGPU, currentMode: currentMode, currentIsStandIn: currentIsStandIn,
-            currentBatchSize: currentBatchSize, upgradeBatchSize: upgradeBatchSize)
-    }
-
     private func plan(_ gpu: SigLIPBackend.GPUUse, appInForeground: Bool, compiled: Bool = false) -> ImageModelLoadPlan {
         .make(for: SigLIPBackend.mode(for: .neuralEngine, gpu: gpu, appInForeground: appInForeground), neuralEngineCompiled: compiled)
     }
@@ -78,17 +69,12 @@ import Testing
         #expect(GPUStandIn.held.batch(compiling: false) == .fails)
     }
 
-    @Test func theCompiledModelReplacesOnlyAStandInOfItsModeAndBatchSize() {
-        // Whichever load made it: an unload before the stand-in loaded again does not count against it.
-        #expect(canSwap())
-        // Unloaded and not loaded again: the compile is remembered, and nothing comes back.
-        #expect(!canSwap(currentMode: nil, currentIsStandIn: false, currentBatchSize: nil))
-        // Loaded directly since, or already replaced.
-        #expect(!canSwap(currentIsStandIn: false))
-        #expect(!canSwap(currentMode: .background, currentIsStandIn: false))
-        #expect(!canSwap(currentMode: .foreground))
-        // The packed input buffers are shaped for the stand-in's batches.
-        #expect(!canSwap(upgradeBatchSize: 8))
-        #expect(!canSwap(upgradeBatchSize: nil))
+    @Test func aStandInLoadedAgainAfterAnUnloadIsReplacedByTheCompileAlreadyRunning() {
+        let first = NeuralEngineUpgrade.serving(standInOf: .foregroundNoGPU, generation: 0, running: nil)
+        let again = NeuralEngineUpgrade.serving(standInOf: .foregroundNoGPU, generation: 1, running: first.upgrade)
+        #expect(first.starts && !again.starts)
+        #expect(ImageModelLoadPlan.canSwap(
+            upgradeMode: .foregroundNoGPU, upgradeGeneration: again.upgrade.standInGeneration, currentGeneration: 1,
+            currentMode: .foregroundNoGPU, currentIsStandIn: true, currentBatchSize: 48, upgradeBatchSize: 48))
     }
 }

@@ -282,6 +282,107 @@ private struct OneCity: PlaceLookupLoading {
         await #expect { try await PhotoIndex(config: config).readText() } throws: { ($0 as? PhotoIndexError)?.code == "source.access_denied" }
     }
 
+    /// A call the index refuses changes nothing stored: the job cut short before it stays owed as it was asked.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aRefusedJobLeavesTheUnfinishedOneAsItWasAskedAcrossARelaunch() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        let hot = Mutex(false)
+        config.power = .custom { _ in hot.withLock { $0 } ? .pause : .run }
+        try await PhotoIndex(config: config).index()
+        // A second source in the index: naming it is asking for another library's text, not a name the index lacks.
+        var photos = try self.config()
+        photos.photoLibrary = Colours.library(["red": (1, 0, 0)])
+        try await PhotoIndex(config: photos).index()
+
+        // The pass and the receipt are in the range, and the receipt is the newest of them.
+        var range = PhotoQuery()
+        range.to = Date(timeIntervalSince1970: 2)
+        hot.withLock { $0 = true }
+        #expect(try await PhotoIndex(config: config).readText(in: range, newest: 1).paused == .byApp)
+        hot.withLock { $0 = false }
+        let owed = PhotoIndex(config: config).unfinished
+        #expect(owed.map(\.kind) == [.text] && owed.first?.scope == range && owed.first?.newest == 1)
+
+        var people = PhotoQuery(), crossed = PhotoQuery(), album = PhotoQuery(), other = PhotoQuery(), noDays = PhotoQuery(), blank = PhotoQuery()
+        (noDays.from, noDays.to) = (Date(timeIntervalSince1970: 1), Date(timeIntervalSince1970: 1))
+        blank.words = [" "]
+        people.people = ["Ada"]
+        (crossed.kinds, crossed.excludeScreenshots) = ([.screenshot], true)
+        album.albums = ["No such album"]
+        other.sources = ["photos"]
+        let refused = [
+            (people, "not_supported"), (crossed, "search.invalid_query"), (album, "index.unknown_name"), (other, "not_supported"),
+            (noDays, "search.invalid_query"), (blank, "search.invalid_query"),
+        ]
+        for (query, code) in refused {
+            await #expect { try await PhotoIndex(config: config).readText(in: query) } throws: { ($0 as? PhotoIndexError)?.code == code }
+            #expect(PhotoIndex(config: config).unfinished == owed, "after a call refused as \(code)")
+        }
+        await #expect { try await PhotoIndex(config: config).readText(newest: 0) } throws: { ($0 as? PhotoIndexError)?.code == "search.invalid_query" }
+        #expect(PhotoIndex(config: config).unfinished == owed)
+        var denied = config
+        denied.photoLibrary = InMemoryAssetSource(failure: .access(.denied))
+        await #expect { try await PhotoIndex(config: denied).readText() } throws: { ($0 as? PhotoIndexError)?.code == "source.access_denied" }
+        #expect(PhotoIndex(config: config).unfinished == owed)
+
+        // The next launch goes on with the job as it was asked: the newest photo of the range, and no other.
+        config.resumesUnfinishedWork = true
+        let relaunched = PhotoIndex(config: config)
+        await Resumption.task(for: relaunched)?.value
+        #expect(try textRead(relaunched) == ["receipt"])
+        #expect(relaunched.unfinished.isEmpty)
+    }
+
+    /// An older version wrote a job's entry before it checked the call: one that can never be read is removed at the
+    /// next launch, not gone on with at every one.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func anEntryNoJobCanReadIsRemovedWhenWorkGoesOn() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        try await PhotoIndex(config: config).index()
+        var people = PhotoQuery()
+        people.people = ["Ada"]
+        WorkIntents(directory: config.directory).begin(UnfinishedWork(kind: .text, scope: people, started: .now))
+        #expect(PhotoIndex(config: config).unfinished.map(\.kind) == [.text])
+        config.resumesUnfinishedWork = true
+        let relaunched = PhotoIndex(config: config)
+        await Resumption.task(for: relaunched)?.value
+        #expect(relaunched.unfinished.isEmpty)
+    }
+
+    /// A job over part of the library neither replaces nor ends the unfinished one over all of it.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aNarrowerJobLeavesTheUnfinishedOneOverTheLibraryOwed() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        let hot = Mutex(false)
+        config.power = .custom { _ in hot.withLock { $0 } ? .pause : .run }
+        try await PhotoIndex(config: config).index()
+        hot.withLock { $0 = true }
+        #expect(try await PhotoIndex(config: config).readText().paused == .byApp)
+        hot.withLock { $0 = false }
+        #expect(PhotoIndex(config: config).unfinished.map(\.kind) == [.text])
+
+        // Asked in an order: no job reads by it, so this is the library too, and the job before it stays covered.
+        var ordered = PhotoQuery()
+        ordered.sort = .newest
+        hot.withLock { $0 = true }
+        #expect(try await PhotoIndex(config: config).readText(in: ordered).paused == .byApp)
+        hot.withLock { $0 = false }
+        let owed = PhotoIndex(config: config).unfinished
+        #expect(owed.first?.scope == ordered)
+
+        var range = PhotoQuery()
+        range.to = Date(timeIntervalSince1970: 2)
+        #expect(try await PhotoIndex(config: config).readText(in: range, newest: 1).paused == nil)
+        #expect(try textRead(PhotoIndex(config: config)) == ["receipt"])
+        #expect(PhotoIndex(config: config).unfinished == owed)
+
+        config.resumesUnfinishedWork = true
+        let relaunched = PhotoIndex(config: config)
+        await Resumption.task(for: relaunched)?.value
+        #expect(try textRead(relaunched).isSuperset(of: ["pass", "receipt"]))
+        #expect(relaunched.unfinished.isEmpty)
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func photosThePersonStoppedSharingLeaveBeforeTheJobAndAWithheldLibraryRefusesIt() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let library = Colours.library(["red": (1, 0, 0), "green": (0, 1, 0), "blue": (0, 0, 1)])
