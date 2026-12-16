@@ -40,9 +40,10 @@ import Synchronization
         return stream
     }
 
-    /// Reads the battery state on the main thread first, so the first answer of `current()` is not a guess.
+    /// Reads the battery state on the main thread unless the last read is recent, so `current()` answers with neither a
+    /// guess nor a stale value.
     static func prepare() async {
-        await Charging.refresh()
+        await Charging.readIfStale()
     }
 }
 
@@ -55,6 +56,20 @@ extension PowerConditions.Thermal {
         case .critical: self = .critical
         @unknown default: self = .critical
         }
+    }
+}
+
+extension PhotoIndex {
+    /// The config's power check for a pass or a text or face job, made once the device has been read.
+    func powerCheck(origin: PowerConditions.Origin) async -> @Sendable (_ remaining: Int) -> IndexPause? {
+        await DeviceConditions.prepare()
+        return config.power.check(device: config.device, every: config.deviceSampling, origin: origin)
+    }
+
+    /// Why the config's power setting would pause a pass now with `remaining` photos left, once the device has been read.
+    func powerPause(remaining: Int, origin: PowerConditions.Origin) async -> IndexPause? {
+        await DeviceConditions.prepare()
+        return config.power.pause(for: config.device(), remaining: remaining, origin: origin)
     }
 }
 
@@ -100,17 +115,38 @@ enum Charging {
         return (type as String) == kIOPMACPowerKey
     }
 
-    static func refresh() async { }
+    static func readIfStale() async { }
 
     static func observe(_ changed: @escaping @Sendable () -> Void) -> (any NSObjectProtocol)? { nil }
     #elseif os(iOS) || os(visionOS)
-    private static let state = Mutex<(onPower: Bool, at: ContinuousClock.Instant?)>((false, nil))
+    /// UIKit's battery state is read on the main thread, so the process starts with no answer.
+    private enum Reading {
+        case unread
+        case read(onPower: Bool, at: ContinuousClock.Instant)
 
-    /// The last answer from the main thread; one older than five seconds asks again for later.
+        var onPower: Bool {
+            if case .read(let onPower, _) = self { onPower } else { false }
+        }
+
+        var isStale: Bool {
+            guard case .read(_, let at) = self else { return true }
+            return ContinuousClock.now - at > .seconds(5)
+        }
+    }
+
+    private static let state = Mutex(Reading.unread)
+
+    /// The last answer from the main thread; one older than five seconds asks again for later. Before the first read
+    /// it is a guess, `false`: callers that decide on it await `readIfStale()`.
     static var isOnExternalPower: Bool {
-        let (onPower, at) = state.withLock { $0 }
-        if at.map({ ContinuousClock.now - $0 > .seconds(5) }) ?? true { Task { await refresh() } }
-        return onPower
+        let reading = state.withLock { $0 }
+        if reading.isStale { Task { await refresh() } }
+        return reading.onPower
+    }
+
+    static func readIfStale() async {
+        guard state.withLock({ $0.isStale }) else { return }
+        await refresh()
     }
 
     static func refresh() async {
@@ -118,7 +154,7 @@ enum Charging {
             UIDevice.current.isBatteryMonitoringEnabled = true
             return UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
         }
-        state.withLock { $0 = (onPower, .now) }
+        state.withLock { $0 = .read(onPower: onPower, at: .now) }
     }
 
     /// Calls `changed` after each battery-state change, once `isOnExternalPower` gives the new state.
@@ -138,7 +174,7 @@ enum Charging {
     }
     #else
     static var isOnExternalPower: Bool { true }
-    static func refresh() async { }
+    static func readIfStale() async { }
     static func observe(_ changed: @escaping @Sendable () -> Void) -> (any NSObjectProtocol)? { nil }
     #endif
 }
