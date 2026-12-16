@@ -114,8 +114,11 @@ Sources/PoolModels                  Interface: SearchModel and its Runtime (`.ex
 Sources/PoolModelsSigLIP            Implementation: Pool's SigLIP 2 export through the engine. Models installs its files from
                                     the model manifest through a Downloader, asking for every missing file at once and
                                     placing each only once its checksum matches; SigLIPBackend reads them from the data folder
-                                    it is given, and without `usesGPU` never touches the GPU (one encoder, on the Neural
-                                    Engine in the engine's background mode); ScreenshotLabeler, the engine's screenshot head
+                                    it is given, and its `gpu` says when an encoder may run on the GPU: `.always` (a second encoder,
+                                    and a copy that embeds while the Neural Engine compiles), `.standInInForeground` (only that copy,
+                                    only in the foreground: in the background it takes no batch, and a memory warning lets it go) or
+                                    `.never` (one encoder, on the Neural Engine in the engine's background mode); `init(in:usesGPU:)`
+                                    means `.always` or `.never`; ScreenshotLabeler, the engine's screenshot head
                                     and zero-shot vote as a CategoryLabeling. Mac choices: the engine's file list is
                                     process-global, and the compute-unit mapping and the three-encoder default were measured
                                     on a Mac
@@ -221,7 +224,9 @@ Sources/PoolKit                     Composition root. Re-exports PoolSources, Po
                                     GeoNames places, Vision's text reader and both category labelers, with `standard(directory:)`
                                     as the default (`modelDirectory:` puts the model files in a folder of the app's choosing, which two
                                     of its apps may share; each keeps its own index); nothing is read until a piece is used. On iOS and visionOS the standard setup indexes with
-                                    one encoder and no GPU (the engine's screenshot classifier still takes Core ML's default units)
+                                    one encoder on the Neural Engine, and in the foreground a GPU copy embeds until the model's first
+                                    compile there ends (`.standInInForeground`, never in the background; the engine's screenshot
+                                    classifier still takes Core ML's default units)
                                     and downloads only on networks that are not expensive, on the background session
                                     `<bundle id>.pool.downloads`, whose events the app hands to
                                     `handleBackgroundDownloadEvents(for:)`; on a Mac it keeps
@@ -229,7 +234,9 @@ Sources/PoolKit                     Composition root. Re-exports PoolSources, Po
                                     PhotoIndex is the app-level facade over PoolConfig. prepare() downloads without a lock.
                                     The standard install holds IndexLock on `install.lock` to mark the model complete and place
                                     the head. Once the image files are verified, the best-effort Neural Engine compile can overlap
-                                    the remaining downloads. On success, prepare() waits for both. modelLoad tracks image encoder
+                                    the remaining downloads. On success, prepare() waits for both, except on iOS and visionOS in the
+                                    foreground, where it does not compile: the first pass starts on the GPU copy and compiles behind it.
+                                    modelLoad tracks image encoder
                                     loads through ModelBackend. Overlapping prepare() calls on one model directory share one compile
                                     (`ModelInstallation.compiled`), which runs until it ends whoever leaves; a pass takes over a load
                                     a stopped pass left (`EncoderLoad`), and overlapping text calls share one text model load.
@@ -297,7 +304,9 @@ Sources/PoolKit                     Composition root. Re-exports PoolSources, Po
                                     between two narrow jobs the later request wins.
                                     Resumption retries at launch and after a call leaves work, again on `Backoff`'s waits while the
                                     app stays active (work that cannot run until something changes, such as faces without an installed
-                                    model or an album the index lacks, waits for an activation or a call instead), after a power or heat pause once `deviceChanges` says the policy lets a
+                                    model, an album the index lacks or a text or face job refused for a reason `isRetryable` calls not
+                                    retryable, is never tried on `Backoff`: it waits for an activation or a call that leaves work, which
+                                    wakes the loop; a pass that fails is tried again on the waits whatever the reason), after a power or heat pause once `deviceChanges` says the policy lets a
                                     pass run (app still active), and at the next activation otherwise, unless resumesUnfinishedWork
                                     is off. A wake reads text with `jobImage(…, network: false)`. DurableFile writes work entries
                                     and background.json atomically with F_FULLFSYNC. PhotoIndexError wraps each component's
