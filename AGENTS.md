@@ -7,8 +7,10 @@ This package is PoolKit, `ram-company/pool-kit`: Pool's on-device search engine 
 ```text
 Engine/IndexingPipelineKit/Sources  Generic at-least-once indexing pipeline, EngineLog, and CoreMLModelConfiguration,
                                     the one place every MLModelConfiguration in this package is made
-Engine/SearchEngineKit/Sources      Embedding, vectors, the search index and search
-Engine/SearchEngineKit/Resources    The tokenizer; weights are downloaded
+Engine/SearchEmbeddingKit/Sources   Embedding, vectors, SigLIP 2 model loading and classification (no GRDB or macros;
+                                    PoolModelsSigLIP depends on this target alone, and SearchEngineKit re-exports it)
+Engine/SearchEmbeddingKit/Resources The tokenizer; weights are downloaded
+Engine/SearchEngineKit/Sources      The search index and search (re-exports SearchEmbeddingKit)
 Engine/Sentencepiece                The prebuilt tokenizer library (iOS, visionOS, their simulators, macOS)
 Sources/PoolSources                 Interface: AssetSource and its values, the photo record, traits, Coordinate,
                                     PhotoKind, SourceError, ImageFailure, the image sizing rules, VideoSampler;
@@ -187,7 +189,8 @@ Sources/PoolIndexPipeline           Implementation: Indexer<Failure>, the pass (
                                     status after embedding starts. Changes to the pixels invalidate any vector made from the old image.
                                     A vector with a value that is not finite is a failed embedding for a still and dropped for a frame.
                                     The feeder checks IndexOptions.startingWith before each page of 256. It embeds matches first,
-                                    then the remaining photos, newest first.
+                                    then the remaining photos, newest first. With IndexOptions.scope set, the pass embeds only
+                                    photos matching that settled query, newest first, and stops there.
                                     With downloads enabled, face and text jobs process unread stills in runs of 1,000, newest run
                                     first. Each run reads local photos before iCloud photos. With alsoText, a face job reads unread
                                     text from the same image. PoolKit enables this when the index has read text or a text job is
@@ -245,12 +248,18 @@ Sources/PoolKit                     Composition root. Re-exports PoolSources, Po
                                     listLibrary() saves metadata without loading a model and can run alongside prepare().
                                     locations(in:) reads coordinates and dates from the photos listed so far, without vectors.
                                     index() runs an Indexer pass over the photo library, then auto albums, with live IndexStatus.
-                                    With `config.faces`, the same writer then reads and groups faces under the pass's network
-                                    and power rules. A background wake skips this stage. The pass records outstanding face work
-                                    before clearing its index entry. A missing or unloadable face model leaves that work pending.
+                                    With `config.faces` and `indexOptions.readsFaces` (default `true`), the same writer then reads
+                                    and groups faces under the pass's network and power rules. Setting `readsFaces` to `false`
+                                    skips that stage so apps can call `readFaces()` separately. A background wake skips this stage.
+                                    The pass records outstanding face work before clearing its index entry. A missing or unloadable
+                                    face model leaves that work pending.
                                     `index(startingWith:)` prioritizes matching photos without limiting the pass. The writer checks
                                     the order before each page. Once adopted, the order survives cancellation, pauses and restarts
                                     in `UnfinishedWork.startingWith` until a pass succeeds or a later call replaces it.
+                                    `index(in:)` (and `indexContinuingInBackground(title:subtitle:in:)`) lists the library and
+                                    embeds only photos matching the query's filters, stopping there; optional face reading and
+                                    resumption (`UnfinishedWork.scope`) stay scoped to that query without downgrading an unfinished
+                                    library-wide pass, and `IndexProgress.isComplete` stays `false` while other photos remain unembedded.
                                     profile(_:) reads existing vectors on device. fit(of:) embeds the app's items and requires
                                     a completed prepare(). Both use SigLIP 2. Other PhotoIndex operations include
                                     pictures (PhotoIndex+Pictures: `thumbnail(for:fitting:)`, the `images(for:fitting:)` stream, a face's picture
@@ -259,9 +268,12 @@ Sources/PoolKit                     Composition root. Re-exports PoolSources, Po
                                     `Thumbnails` folder; one shared load per key; the person's selection checked before a stored
                                     picture is served and before a late one is kept), readText (the indexer's text job over the photos a PhotoQuery leaves in, in a writer run of
                                     its own that nothing joins, `indexOptions.localWorkers` photos in flight; creators and
-                                    descriptions are not run), readFaces, people, faces(of:), name, reject and merge
+                                    descriptions are not run), readFaces, people, person(containing:), faces(of:), name, reject and merge
                                     (PhotoIndex+People: the indexer's face job with `config.faces`, a FaceSetup of a reader and a
-                                    grouper, then People.regroup, which also pays grouping a stopped run left owed; edits go
+                                    grouper, then People.regroup, which also pays grouping a stopped run left owed; in `#if DEBUG`,
+                                    reading faces logs a one-time notice that unoptimized Swift runs 10x+ slower than Release;
+                                    `person(containing:)` resolves any `PersonFace` via anchor overlap to its current named person
+                                    or listed unnamed group `PersonSummary`; edits go
                                     through `config.people` and are refused once what the app was shown has changed; a reject
                                     from a group nobody named records the face apart from the group's other faces and groups again at once;
                                     `faces`, the run's FaceStatus, listing, reading, grouping, done or failed, set only by the run that holds
@@ -354,5 +366,5 @@ README.md, .github/                 The front page of `ram-company/pool-kit`:
 - Every host builds these modules from source, so every enum is exhaustive to a client: a `switch` without `@unknown default` breaks on a new case, and one with it only warns. `@frozen` therefore changes nothing in a build today; it marks the closed sets (an orientation, a hemisphere, a thermal state, a confidence, a choice between two or three fixed outcomes). An enum that will grow is not `@frozen`: `IndexStatus` and `IndexPause`, every error enum and the failure enums it carries (`SourceError.AccessFailure`, `IndexError.Name`, `QueryError.Conflict`), and `UnfinishedWork.Kind`. `pool`'s switches over these enums end in `@unknown default`; this package's own modules switch over each other's enums exhaustively, since they build as one package.
 - `import PoolKit` shows an app's surface: what the guides, the README and the sample call. Plumbing that only `pool` replaces (scheduling seams, and the store, model and labeler seams behind them as they move) is `@_spi(PoolCLI) public`: outside the surface a plain `import` shows, with no compatibility promise. A public type that adopts an SPI protocol does so in an `@_spi(PoolCLI) extension`; a type that is all plumbing is SPI itself. PoolKit re-exports such a module with `@_exported @_spi(PoolCLI) public import`, and a module or test that uses its SPI imports it with `@_spi(PoolCLI)`. A symbol a guide or the sample names stays public: the docs site's check fails on a guide that names an SPI symbol, since its list of the API leaves SPI out.
 - The docs site, docs.pool.day, describes `PhotoIndex`, `PoolConfig`, `PhotoQuery` and their results. Its list of error codes is read from the `details` switches in `PhotoIndexError.swift`, so keep each arm a `Details(…)` or an `error.details`, and its libraries table is the README's. A change to what `PhotoIndex` does or throws also updates the guide that describes it.
-- A target that calls one of Apple's required-reason APIs (UserDefaults, file timestamps such as `attributesOfItem` or `contentModificationDateKey`, disk space, system boot time, active keyboards) carries a `PrivacyInfo.xcprivacy` resource that names the category and its reason: `SearchEngineKit`, `PoolDownloads`, `PoolFolderSource`, `PoolIndexSQLite` and `PoolThumbnailsFile` today. CI fails on a call without one.
+- A target that calls one of Apple's required-reason APIs (UserDefaults, file timestamps such as `attributesOfItem` or `contentModificationDateKey`, disk space, system boot time, active keyboards) carries a `PrivacyInfo.xcprivacy` resource that names the category and its reason: `SearchEmbeddingKit`, `SearchEngineKit`, `PoolDownloads`, `PoolFolderSource`, `PoolIndexSQLite`, `PoolLicensingURLSession` and `PoolThumbnailsFile` today. CI fails on a call without one.
 - A change to `Package.resolved` also changes `THIRD_PARTY_NOTICES.md`: after `swift package resolve`, `python3 Notices/notices.py .` writes its marked blocks again from the resolved packages' licence files, and CI fails on a stale file.
