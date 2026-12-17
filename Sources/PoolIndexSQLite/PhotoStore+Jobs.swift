@@ -128,7 +128,7 @@ extension PhotoStore {
 
     /// How much of a search's telling words, weighted by rarity, a photo's words must hold. Every
     /// word finds nothing for everyday wording; any word lets a common one outvote the image
-    /// ranking. Measured in `.docs/benchmarks.md`.
+    /// ranking, as measured.
     static let tellingShare = 2.0 / 3
 
     /// Which of `ids` have words: text read from the photo, or a description that says something.

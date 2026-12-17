@@ -33,8 +33,8 @@ public struct ProfileReview: Sendable, Hashable {
         /// The trait's id.
         public var id: String { trait.id }
 
-        /// The value as it would be shared: the person's when they stated one, else the one from their photos.
-        public var value: ProfileValue { stated?.value(for: trait) ?? fromPhotos }
+        /// The value as it would be shared: the person's when they stated one, else the one from their photos, rounded.
+        public var value: ProfileValue { stated?.value(for: trait) ?? Rounding.rounded(fromPhotos) }
         /// That value in a few English words for a card.
         public var label: String { value.label(for: trait) }
     }

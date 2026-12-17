@@ -61,6 +61,8 @@ public struct FitReview: Sendable, Hashable {
         public let fit: Double
         /// Whether the item goes into what is shared.
         public fileprivate(set) var isShared = true
+        /// The fit as a word, as it is shared: of the rounded fit.
+        public var level: FitLevel { FitLevel(fit: Rounding.inferred(fit)) }
     }
 
     /// A review of everything in `fit`, each item shared.

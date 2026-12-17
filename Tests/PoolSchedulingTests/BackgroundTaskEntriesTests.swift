@@ -12,6 +12,19 @@ import Testing
         #expect(BackgroundTaskEntries.missing(for: task, in: ["BGTaskSchedulerPermittedIdentifiers": [task], "UIBackgroundModes": ["fetch", "processing"]]) == nil)
     }
 
+    /// An app extension has no `UIApplication` to ask for background time, so it gets no scheduler.
+    @Test func onlyAnAppBundleRunsBackgroundTasks() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "pool-bundles-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func bundle(_ name: String) throws -> Bundle {
+            let url = folder.appending(path: name)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return try #require(Bundle(url: url))
+        }
+        #expect(BackgroundTaskEntries.runsBackgroundTasks(in: try bundle("Photos.app")))
+        #expect(!BackgroundTaskEntries.runsBackgroundTasks(in: try bundle("Share.appex")))
+    }
+
     @Test func aManualSchedulerRegistersOnceAndWakesExpiresAndCompletesOnce() async throws {
         let scheduler = ManualScheduler.permitting(task)
         let expired = ManualSchedulerFlag()

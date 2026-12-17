@@ -64,12 +64,7 @@ extension UnfinishedWork {
 extension PhotoQuery {
     /// Refuses the photos no job is run over: filters that cancel each other out, and a filter by person, as `byPerson` says.
     func requireJobScope(byPerson refusal: String) throws(PhotoIndexError) {
-        do throws(QueryError) {
-            try requireNoConflicts()
-            try requireReadableFilters()
-        } catch {
-            throw .search(.invalidQuery(error))
-        }
+        do throws(QueryError) { try requireValidFilters() } catch { throw .search(.invalidQuery(error)) }
         guard people.isEmpty else { throw .notSupported(refusal) }
     }
 }
@@ -135,8 +130,8 @@ struct ReadingRequest: Sendable {
 
 /// The unfinished work of one index directory, one entry per kind. Each job keeps its own small file beside the
 /// index, `unfinished-<kind>-<start>.json`, written before the job starts and removed once it ends well, so one that
-/// stays says the job was cut short. A job writes only its own file and, after it, removes the other entries of its
-/// kind. Each write is whole and survives power loss.
+/// stays says the job was cut short. A job writes its own file and, after it, removes the other entries of its kind,
+/// retiring one an older version kept in `unfinished.json` with a marker file. Each write is whole and survives power loss.
 struct WorkIntents: Sendable {
     static let prefix = "unfinished-"
 
@@ -227,45 +222,5 @@ struct WorkIntents: Sendable {
             let file = directory.appending(path: name)
             return (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) }.flatMap(Self.entry).map { (file, $0) }
         }
-    }
-}
-
-/// A small file written whole: a new file under another name, synced, renamed into place, and the folder
-/// synced, so a power cut leaves either the old file or the new one.
-enum DurableFile {
-    static func write(_ data: Data, to file: URL) throws(PhotoIndexError) {
-        let folder = file.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let partial = file.path + ".partial-\(UUID().uuidString)"
-        let descriptor = open(partial, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { throw .index(.io("Cannot write \(file.path)")) }
-        let written = data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
-        let synced = flush(descriptor)
-        close(descriptor)
-        guard written == data.count, synced == 0 else {
-            unlink(partial)
-            throw .index(.io("Cannot write \(file.path)"))
-        }
-        #if os(iOS) || os(visionOS)
-        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: partial)
-        #endif
-        guard rename(partial, file.path) == 0 else {
-            unlink(partial)
-            throw .index(.io("Cannot write \(file.path)"))
-        }
-        syncFolder(of: file)
-    }
-
-    /// A rename or removal is in the folder: without this a power cut could bring the old entry back.
-    static func syncFolder(of file: URL) {
-        let folder = open(file.deletingLastPathComponent().path, O_RDONLY | O_CLOEXEC)
-        guard folder >= 0 else { return }
-        _ = flush(folder)
-        close(folder)
-    }
-
-    /// `fsync` leaves data in the drive's cache on Apple's systems; `F_FULLFSYNC` asks the drive to write it (fsync(2)).
-    private static func flush(_ descriptor: Int32) -> Int32 {
-        fcntl(descriptor, F_FULLFSYNC) == 0 ? 0 : fsync(descriptor)
     }
 }

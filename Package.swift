@@ -149,7 +149,7 @@ let package = Package(
             swiftSettings: strict),
         .target(name: "PoolFacesTesting", dependencies: ["PoolFaces"], swiftSettings: strict),
         .target(name: "PoolPeople", dependencies: ["PoolFaces"], swiftSettings: strict),
-        .target(name: "PoolPeopleFile", dependencies: ["PoolPeople"], swiftSettings: strict),
+        .target(name: "PoolPeopleFile", dependencies: ["PoolPeople", "PoolSources"], swiftSettings: strict),
         .target(name: "PoolPeopleTesting", dependencies: ["PoolPeople"], swiftSettings: strict),
         .target(name: "PoolThumbnailsFile", dependencies: ["PoolSources"], resources: [.copy("PrivacyInfo.xcprivacy")], swiftSettings: strict),
         .target(name: "PoolSearch", dependencies: ["PoolSources"], swiftSettings: strict),
@@ -193,7 +193,7 @@ let package = Package(
             swiftSettings: strict),
         .target(name: "PoolTextVision", dependencies: ["PoolIndex"], swiftSettings: strict),
         .target(name: "PoolLicensing", swiftSettings: strict),
-        .target(name: "PoolLicensingURLSession", dependencies: ["PoolLicensing"], resources: [.copy("PrivacyInfo.xcprivacy")], swiftSettings: strict),
+        .target(name: "PoolLicensingURLSession", dependencies: ["PoolLicensing", "PoolSources"], resources: [.copy("PrivacyInfo.xcprivacy")], swiftSettings: strict),
         .target(name: "PoolScheduling", swiftSettings: strict),
         // iOS and visionOS only: its source is empty elsewhere, and PoolKit links it only there.
         .target(name: "PoolSchedulingBackgroundTasks", dependencies: ["PoolScheduling"], swiftSettings: strict),

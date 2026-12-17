@@ -40,7 +40,7 @@ public enum FaceGrouping: Sendable {
             self.attachMargin = attachMargin
         }
 
-        /// Tuned on the people already named in one Photos library; `.docs/benchmarks.md` has the scores.
+        /// Tuned on the people already named in one Photos library.
         /// Each model has its own scale: Apple's vectors of two strangers are 0.6 alike, an open model's 0.15.
         /// Centres merge only when nearly the same: below 0.85 Apple's vectors merged different people.
         public static func tuned(for source: String) -> Options {

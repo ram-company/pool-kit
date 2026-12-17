@@ -360,7 +360,7 @@ public final class PhotoIndex: Sendable, Observable {
                 }
                 if let pause = summary.paused { IndexingSignposts.paused(pause, left: summary.progress.remaining) }
                 if let faces {
-                    summary.paused = try await facesInPass(store, setup: faces, owned: owedFaces, network: !skipsICloud, origin: origin, publish: publish)
+                    summary.paused = try await facesInPass(store, setup: faces, owned: owedFaces, network: options.remoteWorkers > 0, origin: origin, publish: publish)
                 }
                 return .success(summary)
             } catch PhotoIndexError.index(.cancelled) {
@@ -370,6 +370,13 @@ public final class PhotoIndex: Sendable, Observable {
             }
         }
     }
+
+    /// False with `indexOptions.remoteWorkers` 0: neither a pass nor a text or face job fetches from iCloud.
+    var downloadsFromICloud: Bool { config.indexOptions.remoteWorkers > 0 }
+
+    /// Whether a job that read with `network` and left `unreadable` photos is done: a photo only in iCloud waits for
+    /// a run that may fetch it, unless the app fetches nothing from there.
+    func jobEnds(network: Bool, unreadable: Int) -> Bool { network || !downloadsFromICloud || unreadable == 0 }
 
     /// The face setup a pass reads faces with after its embedding: the config's, while it has a photo library.
     var passFaces: FaceSetup? { config.photoLibrary == nil ? nil : config.faces }
@@ -487,7 +494,7 @@ public final class PhotoIndex: Sendable, Observable {
         let request = try ReadingRequest.text(in: query, newest: newest)
         license.noteUse()
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
-        let network = !time.isWake
+        let network = !time.isWake && downloadsFromICloud
         return try await writer.pass(for: nil, time: time, open: opener(.writing), progress: { _ in }) { [self] store, publish in
             let intents = WorkIntents(directory: config.directory)
             let job = IndexingSignposts.begin("Read text")
@@ -504,7 +511,7 @@ public final class PhotoIndex: Sendable, Observable {
                 let (summary, paused) = try await readText(
                     store, source, scope: scope, newest: request.newest, counts: counts, network: network, pause: pause, publish: publish)
                 // Without the network, photos only in iCloud are left unread: the job stays for an opening that may fetch them.
-                if let intent, paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
+                if let intent, paused == nil, jobEnds(network: network, unreadable: summary.unreadable) { intents.end(intent) }
                 return .success((summary, paused))
             } catch PhotoIndexError.index(.cancelled) {
                 return .failure(.indexing(.cancelled))
@@ -907,7 +914,7 @@ struct ModelBackend: EmbeddingBackend {
 
 /// The encoders a pass loads, while they load. A cold load does not look at cancellation, so a pass stopped during it
 /// leaves it running: the next pass that asks for as many encoders while nobody waits for it takes it over, instead of
-/// loading the model a second time beside it. Nothing is kept once it ends.
+/// loading the model a second time beside it. Nothing is kept once it ends, and encoders nobody took are unloaded.
 final class EncoderLoad: Sendable {
     typealias Loaded = Result<[any ImageEncoding<PhotoIndexError>], PhotoIndexError>
 
@@ -932,7 +939,15 @@ final class EncoderLoad: Sendable {
             let id = UUID()
             let task = Task { [self] in
                 let loaded = await load()
-                self.running.withLock { if $0?.id == id { $0 = nil } }
+                let orphaned = self.running.withLock { running in
+                    guard running?.id == id else { return false }
+                    defer { running = nil }
+                    return running?.waiting == 0
+                }
+                // Stopped during the load with no pass to take it over: nobody else will unload them.
+                if orphaned, case .success(let encoders) = loaded {
+                    for encoder in encoders { await encoder.unload() }
+                }
                 return loaded
             }
             running = Running(id: id, count: count, task: task, waiting: 1)
@@ -941,9 +956,16 @@ final class EncoderLoad: Sendable {
         guard let joined else { return try await load().get() }
         // Left as the caller is cancelled, not once its task runs again: the next pass may ask before that.
         let left = Mutex(false)
+        // Set when this caller leaves after the load ended counting on it: its encoders are then this caller's to unload.
+        let handedOver = Mutex(false)
         let leave = { @Sendable [self] in
             guard !left.withLock({ defer { $0 = true }; return $0 }) else { return }
-            running.withLock { if $0?.id == joined.id { $0?.waiting -= 1 } }
+            let counted = running.withLock { running in
+                guard running?.id == joined.id else { return false }
+                running?.waiting -= 1
+                return true
+            }
+            handedOver.withLock { $0 = !counted }
         }
         let loaded = await withTaskCancellationHandler {
             await Indexer<PhotoIndexError>.unlessCancelled { await joined.task.value }
@@ -951,7 +973,12 @@ final class EncoderLoad: Sendable {
             leave()
         }
         leave()
-        guard let loaded else { throw .model(.cancelled) }
+        guard let loaded else {
+            if handedOver.withLock({ $0 }) {
+                Task { if case .success(let encoders) = await joined.task.value { for encoder in encoders { await encoder.unload() } } }
+            }
+            throw .model(.cancelled)
+        }
         return try loaded.get()
     }
 }

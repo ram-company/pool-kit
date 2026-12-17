@@ -17,7 +17,7 @@ public enum CoreMLModelConfiguration {
 
     // MARK: Types
 
-    /// Whether the faster compile is on: off until a host asks for it, and off for good once any host turns
+    /// Whether the split compile is on: off until a host asks for it, and off for good once any host turns
     /// it off or a load fails with it.
     public final class Switch: Sendable {
 
@@ -85,7 +85,7 @@ public enum CoreMLModelConfiguration {
 
     // MARK: Static Functions
 
-    /// Whether a load on `computeUnits` gets the faster compile: part of what a model is compiled with, so
+    /// Whether a load on `computeUnits` gets the split compile: part of what a model is compiled with, so
     /// decide it once per load and pass it to `load` and to anything that records the compile.
     public static func appliesFasterCompile(to computeUnits: MLComputeUnits, compileSwitch: Switch = processSwitch) -> Bool {
         appliesFasterCompile(
@@ -106,8 +106,8 @@ public enum CoreMLModelConfiguration {
         return configuration
     }
 
-    /// Loads with a configuration for `computeUnits`. When a load with the faster compile fails, it is tried
-    /// once more without it, and the faster compile stays off for the process.
+    /// Loads with a configuration for `computeUnits`. When a load with the split compile fails, it is tried
+    /// once more without it, and the split compile stays off for the process.
     public static func load<Model>(computeUnits: MLComputeUnits = .all,
                                    fasterCompile: Bool? = nil,
                                    compileSwitch: Switch = processSwitch,
@@ -116,7 +116,7 @@ public enum CoreMLModelConfiguration {
             .model
     }
 
-    /// `load`, and whether the model that came back was compiled with the faster compile.
+    /// `load`, and whether the model that came back was compiled with the split compile.
     public static func loadNotingCompile<Model>(computeUnits: MLComputeUnits = .all,
                                                 fasterCompile: Bool? = nil,
                                                 compileSwitch: Switch = processSwitch,
@@ -214,7 +214,7 @@ public enum CoreMLModelConfiguration {
 
     private static func fallBack(after error: any Error, compileSwitch: Switch) {
         compileSwitch.turnOffAfterFailedLoad()
-        log.warning("Core ML load failed with the faster Neural Engine compile; loading without it from now on", context: [
+        log.warning("Core ML load failed with the Neural Engine compile option; loading without it from now on", context: [
             "error": error.localizedDescription
         ])
     }

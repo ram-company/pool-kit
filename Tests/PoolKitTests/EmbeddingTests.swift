@@ -102,6 +102,55 @@ private final class CountingEncoder: ImageEncoding, Sendable {
         #expect(encoder.counts.withLock { $0.loads } == 3)
     }
 
+    /// A caller that leaves while the encoder loads is let go at once, as the model's stop, and the load goes on for the next call.
+    @Test func aCallerThatLeavesDuringAColdLoadIsLetGoAtOnce() async throws {
+        let lease = EncoderLease(idleTime: .seconds(60))
+        let release = AsyncStream.makeStream(of: Void.self)
+        let encoder = CountingEncoder()
+        let image = try #require(CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
+        let load = { @Sendable () async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError> in
+            for await _ in release.stream { break }
+            return try await encoder.load()
+        }
+        let caller = Task { try await lease.embed([image], load: load) }
+        try await Task.sleep(for: .milliseconds(50))
+        caller.cancel()
+        await #expect { try await caller.value } throws: { ($0 as? PhotoIndexError)?.code == "model.cancelled" }
+        release.continuation.yield()
+        #expect(try await lease.embed([image], load: load).count == 1)
+        #expect(encoder.counts.withLock { $0.loads } == 1)
+    }
+
+    /// A pass stopped during its encoders' load leaves the load running for the next pass; when none comes, the
+    /// encoders are unloaded as it ends, not left to whoever drops them last.
+    @Test func aPassLoadNobodyTakesOverIsUnloadedWhenItEnds() async throws {
+        let load = EncoderLoad()
+        let encoder = CountingEncoder()
+        let release = AsyncStream.makeStream(of: Void.self)
+        let pass = Task {
+            try await load.encoders(count: 1) { () async -> EncoderLoad.Loaded in
+                for await _ in release.stream { break }
+                do throws(PhotoIndexError) { return .success([try await encoder.load()]) } catch { return .failure(error) }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        pass.cancel()
+        await #expect(throws: PhotoIndexError.self) { try await pass.value }
+        release.continuation.yield()
+        for _ in 0..<200 where encoder.counts.withLock({ $0.unloads }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(encoder.counts.withLock { ($0.loads, $0.unloads) } == (1, 1))
+    }
+
+    /// No image, no model: nothing is loaded or even made.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func noImagesNeedNoModel() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = index().config
+        config.makeEmbedding = { _ throws(ModelError) in throw .notInstalled("no model on this device") }
+        #expect(try await PhotoIndex(config: config).embeddings(of: []).isEmpty)
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func severalImagesComeBackInTheirOrder() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let photos = index()

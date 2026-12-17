@@ -678,6 +678,28 @@ struct ScriptedBackend: EmbeddingBackend {
         #expect(index.unfinished.isEmpty)
     }
 
+    /// `remoteWorkers = 0` fetches nothing from iCloud, for text either; a photo only there is not the job's to wait for.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func anAppThatFetchesNothingFromICloudReadsTextOnlyFromTheDevice() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try writerConfig(directory: directory, count: 16, backend: SlowBackend(delay: .zero, batches: .init()))
+        let asked = Mutex<[Bool]>([])
+        config.photoLibrary = NetworkRecordingSource(base: try #require(config.photoLibrary as? SlowListing).base, onDeviceOnly: { id in
+            (Int(id.split(separator: "-").last ?? "") ?? 0) % 2 == 0
+        }) { network in
+            asked.withLock { $0.append(network) }
+        }
+        config.indexOptions.remoteWorkers = 0
+        config.resumesUnfinishedWork = false
+        config.textReader = FixedTextReader(text: "")
+        let index = PhotoIndex(config: config)
+        try await index.index()
+        let summary = try await index.readText()
+        #expect(summary.read == 8 && summary.unreadable == 8)
+        #expect(!asked.withLock { $0 }.isEmpty)
+        #expect(asked.withLock { $0 }.allSatisfy { $0 == false })
+        #expect(index.unfinished.isEmpty)
+    }
+
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aCutTextJobIsResumedOverTheSamePhotosOnTheNextOpening() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let scheduler = ManualScheduler.permitting(task, bundleIdentifier: bundle)

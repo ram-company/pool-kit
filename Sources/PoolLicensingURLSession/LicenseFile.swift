@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PoolSources
 
 /// The install's License Check record, as `license.json` in PoolKit's folder.
 struct LicenseRecord: Codable, Hashable, Sendable {
@@ -75,27 +76,8 @@ struct LicenseFile: Sendable {
     }
 
     private func write(_ record: LicenseRecord) throws(Failure) {
-        var partial = url.deletingLastPathComponent().appending(path: "\(Self.fileName).\(UUID().uuidString).partial")
-        do {
-            let data = try JSONEncoder().encode(record)
-            let descriptor = open(partial.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-            guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))]) }
-            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-            try handle.write(contentsOf: data)
-            try handle.synchronize()
-            try handle.close()
-            // Set on every new file: the rename puts this file, and its attributes, in place of the last.
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try partial.setResourceValues(values)
-            Self.protect(partial)
-            guard rename(partial.path, url.path) == 0 else {
-                throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))])
-            }
-        } catch {
-            unlink(partial.path)
-            throw .unwritable(error.localizedDescription)
-        }
+        guard let data = try? JSONEncoder().encode(record) else { throw .unwritable("The record could not be encoded.") }
+        do throws(DurableFile.Failure) { try DurableFile.write(data, to: url, excludedFromBackup: true) } catch { throw .unwritable(error.reason) }
     }
 
     /// On iOS and visionOS, readable once the device was unlocked after starting, as the rest of PoolKit's folder: a pass the

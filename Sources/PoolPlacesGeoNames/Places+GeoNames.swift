@@ -2,6 +2,7 @@ public import Foundation
 public import PoolDownloads
 @_spi(PoolCLI) public import PoolPlaces
 public import PoolSources
+import Synchronization
 
 /// Place names and outlines for located photos, offline: GeoNames places of 500 people or more
 /// with their names in other languages, and the real outlines of cities, districts and regions.
@@ -22,7 +23,9 @@ extension Places {
     static let regionsFile = "admin1CodesASCII.txt"
     static let countriesFile = "countryInfo.txt"
     static let noticeFile = "NOTICE.txt"
-    static let countryNamesFile = "country-names-2.txt"
+    /// Version 3: a version 2 list made before the place files were installed lacks GeoNames' names.
+    static let countryNamesFile = "country-names-3.txt"
+    static let retiredCountryNamesFile = "country-names-2.txt"
     public static let markerPrefix = ".installed-"
     public static let files = [citiesFile, regionsFile, countriesFile, noticeFile, countryNamesFile]
 
@@ -160,25 +163,35 @@ extension Places {
     }
 
     /// Every country's name in every language the system knows, folded: built once (a second or two)
-    /// and kept beside the place files in `directory`.
+    /// and kept beside the place files in `directory`, once they are there to build it from.
     private static func countryKeys(in directory: URL) -> Set<String> {
         let file = directory.appending(path: countryNamesFile)
         if let text = try? String(contentsOf: file, encoding: .utf8) { return Set(text.split(separator: "\n").map(String.init)) }
+        let geoNames = try? String(contentsOf: directory.appending(path: countriesFile), encoding: .utf8)
+        if geoNames == nil, let built = withoutGeoNames.withLock({ $0[directory.path] }) { return built }
         let codes = Locale.Region.isoRegions.filter { $0.subRegions.isEmpty }.map(\.identifier).filter { $0.count == 2 }
         var keys = Set<String>()
         // The names `pool places` prints come from GeoNames, so every one of them must be accepted.
-        let geoNames = (try? String(contentsOf: directory.appending(path: countriesFile), encoding: .utf8)) ?? ""
-        for line in geoNames.split(whereSeparator: \.isNewline) where !line.hasPrefix("#") {
+        for line in (geoNames ?? "").split(whereSeparator: \.isNewline) where !line.hasPrefix("#") {
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
             if fields.count > 4 { keys.insert(key(String(fields[4]))) }
         }
         for code in codes {
             for name in countryNames(code) { keys.insert(key(name)) }
         }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? keys.sorted().joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+        // Without the GeoNames names the list is incomplete: kept, it would stay so after the install.
+        if geoNames != nil {
+            try? keys.sorted().joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+            try? FileManager.default.removeItem(at: directory.appending(path: retiredCountryNamesFile))
+            withoutGeoNames.withLock { $0[directory.path] = nil }
+        } else {
+            withoutGeoNames.withLock { $0[directory.path] = keys }
+        }
         return keys
     }
+
+    /// The lists built before the place files arrived, by folder, so a process builds each once.
+    private static let withoutGeoNames = Mutex<[String: Set<String>]>([:])
 }
 
 extension Places.Place {

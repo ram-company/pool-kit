@@ -94,6 +94,10 @@ internal import Synchronization
             guard manifest.format ?? format == format else {
                 throw .loadFailed("\(folder.path) is in format \(manifest.format ?? ""); this pool reads \(format).")
             }
+            // A folder a person adds is read, not trusted: a size of zero would trap where it is used.
+            guard [manifest.imageSize, manifest.batchSize, manifest.dimension, manifest.contextLength].allSatisfy({ $0 > 0 }) else {
+                throw .loadFailed("\(fileName) in \(folder.path) gives a size of zero or less.")
+            }
             let named = [manifest.tokenTable?.file, manifest.tokenTable?.scales, manifest.unigram?.file, manifest.unigram?.tests, manifest.sentencePiece?.file]
             if let outside = named.compactMap(\.self).first(where: { !staysInside($0) }) {
                 throw .loadFailed("\(fileName) in \(folder.path) names \(outside), which is not a file inside the model's folder.")
@@ -254,22 +258,32 @@ internal import Synchronization
         public var passes: Bool { tokensMatch && textCosine >= 0.99 && (imageCosine ?? 1) >= 0.95 }
     }
 
-    private struct Parity: Decodable {
+    struct Parity: Decodable {
         let texts: [String]
         let inputIDs: [[Int]]
         let textEmbeddings: [[Float]]
         let images: [String]
         let imageEmbeddings: [[Float]]
+
+        static func load(from folder: URL, dimension: Int) throws(ModelError) -> Parity {
+            let parity: Parity
+            do {
+                parity = try JSONDecoder().decode(Parity.self, from: Data(contentsOf: folder.appending(path: "parity.json")))
+            } catch {
+                throw .loadFailed("parity.json in \(folder.path): \(error.localizedDescription)")
+            }
+            guard parity.inputIDs.count == parity.texts.count, parity.textEmbeddings.count == parity.texts.count,
+                parity.imageEmbeddings.count == parity.images.count,
+                (parity.textEmbeddings + parity.imageEmbeddings).allSatisfy({ $0.count == dimension }) else {
+                throw .loadFailed("parity.json in \(folder.path) does not give one vector of \(dimension) for each text and image.")
+            }
+            return parity
+        }
     }
 
     /// Checks the tokenizer and preprocessing against what the converter measured (`parity.json`).
     public func selfCheck() async throws(ModelError) -> SelfCheck {
-        let parity: Parity
-        do {
-            parity = try JSONDecoder().decode(Parity.self, from: Data(contentsOf: folder.appending(path: "parity.json")))
-        } catch {
-            throw .loadFailed("parity.json in \(folder.path): \(error.localizedDescription)")
-        }
+        let parity = try Parity.load(from: folder, dimension: manifest.dimension)
         var tokensMatch = true, textCosine: Float = 1
         var tokenMismatch: String?
         for (index, sample) in parity.texts.enumerated() {

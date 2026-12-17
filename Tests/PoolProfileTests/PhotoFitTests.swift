@@ -53,4 +53,11 @@ struct PhotoFitTests {
         let shared = try JSONDecoder().decode(SharedFit.self, from: Data(#"{"approvedByPerson":true,"items":[{"id":"a","fit":0.1,"level":"likely"}]}"#.utf8))
         #expect(shared.items[0].level == .unlikely)
     }
+
+    /// The word a review shows is the word that is shared: 0.74 leaves as 0.75, which is likely.
+    @Test(arguments: [0.74, 0.26, 0.5]) func aReviewItemsLevelIsTheSharedOne(fit: Double) throws {
+        let review = FitReview(PhotoFit(entries: [.init(id: "a", fit: fit)]))
+        let item = try #require(review.items.first)
+        #expect(item.level == review.approved().items.first?.level)
+    }
 }

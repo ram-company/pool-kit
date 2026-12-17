@@ -95,7 +95,7 @@ final class WrapUpTime: BackgroundWake {
     /// False when the app cannot run in the background at all.
     func begin() -> Bool {
         let begun = application.beginBackgroundTask(withName: identifier) { [self] in
-            // On the main thread, and the app is suspended once it returns: handlers let go without waiting.
+            // On the main thread, and the app is suspended once it returns: handlers let go at once, or within a bounded wait.
             expiry.expire()
             end()
         }

@@ -8,7 +8,7 @@ import Synchronization
 
 /// What the face and text jobs score each photo's stored search vector against, so the photos they must download go
 /// in the order of how likely they are to hold a face or text. On a 38,521-photo library the lowest-scoring 30% held
-/// 3% of the photos with faces (Desert Ant, 400 random photos) and 3% of those with 40 characters of text or more.
+/// 3% of the photos with faces (one face model, 400 random photos) and 3% of those with 40 characters of text or more.
 enum LikelyOrder {
     static let person = ["a photo of a person", "a photo of people"]
     static let text = ["a photo with text", "a document with text", "a screenshot of an app", "a sign with words"]
