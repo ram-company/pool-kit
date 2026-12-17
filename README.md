@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="#install">
-    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.6.5" />
+    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.7.0" />
   </a>
   <a href="https://docs.pool.day/quickstart">
     <img src=".github/assets/chips/platforms.svg" alt="iOS 18, macOS 15 and visionOS 2" />
@@ -29,10 +29,10 @@ On an iPhone 17 Pro Max, a search over 50,000 photos takes 0.11 s.
 ## Install
 
 ```swift
-.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.6.5"))
+.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.7.0"))
 ```
 
-Add the `PoolKit` product to your target. You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. Releases are tagged 0.x versions. A patch release (0.6.x) never breaks the API, though it may add calls, and a breaking change always raises the minor version, so pin up to the next minor version, as above. The [changelog](https://docs.pool.day/versions) lists what each one changed.
+Add the `PoolKit` product to your target. You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. Releases are tagged 0.x versions. A patch release (0.7.x) never breaks the API, though it may add calls, and a breaking change always raises the minor version, so pin up to the next minor version, as above. The [changelog](https://docs.pool.day/versions) lists what each one changed.
 
 The first build asks you to trust three Swift macros that come with a dependency, SQLiteData: `PerceptionMacros`, `StructuredQueriesMacros` and `StructuredQueriesSQLiteMacros`. Xcode shows a "Trust & Enable" prompt for each; on a build machine, pass `-skipMacroValidation` to `xcodebuild`.
 
@@ -104,7 +104,7 @@ On an iPhone 17 Pro Max with 50,409 photos, a first index embeds 77 photos a sec
 | `PoolSources` | Where photos come from: the `AssetSource` protocol every photo source adopts, the photo record and its traits, a change to a library as a value (`LibraryChange`) with the inverse that takes it back, and the `ImageLoading` and `ThumbnailStore` protocols for loading pictures and keeping thumbnails. The image sizing rules the built-in sources share (`AssetSources`) and their video frame sampler are `@_spi(PoolCLI)`. |
 | `PoolFolderSource` | A photo source over a folder of images and videos. |
 | `PoolSourcesTesting` | An in-memory photo source for tests and previews, one that makes changes to the photos and albums it holds, and one whose person changes which photos they share. |
-| `PoolPhotoLibrary` | A photo source over the Apple Photos library through PhotoKit: photos, albums, video frames and copies in iCloud, and changes to it: delete, favourite, hide, and albums. With access to selected photos it reads only those, and changes to the library need full access. |
+| `PoolPhotoLibrary` | A photo source over the Apple Photos library through PhotoKit: photos, albums, video frames and copies in iCloud, and changes to it: delete, favourite, hide, and albums. With access to selected photos it reads only those, and changes to the library need full access. Its fetch benchmarks, its initialiser for macOS internals and what it says it can read of them are `@_spi(PoolCLI)`. |
 | `PoolPhotoLibraryInternals` | What an Apple Photos source may ask of interfaces macOS does not document, as a protocol a Mac tool implements. |
 | `PoolFaces` | Faces: the `FaceEmbedder` protocol every face model adopts, the `FaceReading` and `FaceGrouper` protocols, face vectors and records, and a face's box and measures. The gate that decides which faces shape groups, a face's anchor and its landmarks are `@_spi(PoolCLI)`. |
 | `PoolFacesVision` | Finds the faces in a photo with Apple Vision: each face's box, pose, sharpness and capture quality. |
