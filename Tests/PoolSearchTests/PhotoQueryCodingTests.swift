@@ -63,3 +63,13 @@ struct PhotoQueryCodingTests {
         #expect(read == Match(photo: photo, score: 0.2, area: nil))
     }
 }
+
+@Suite struct PhotoQueryValidationTests {
+    /// "No screenshots" is a filter like any other: a query with only it asks for every photo but screenshots.
+    @Test func aQueryWhoseOnlyFilterLeavesScreenshotsOutIsAQuestion() throws {
+        var query = PhotoQuery()
+        query.excludeScreenshots = true
+        #expect(try query.validated() == query)
+        #expect(throws: QueryError.empty) { try PhotoQuery().validated() }
+    }
+}

@@ -81,6 +81,36 @@ import Testing
         #expect(try ConvertedModel.Manifest.load(from: folder).sentencePiece?.file == "tokenizer/spiece.model")
     }
 
+    /// A folder a person adds is read, not trusted: sizes of zero and a parity file a row short are refused, never trapped on.
+    @Test func aManifestWithoutSizesOrAParityFileARowShortIsRefused() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "pool-manifest-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fields: [String: Any] = [
+            "id": "mine", "imageSize": 224, "batchSize": 16, "dimension": 512, "contextLength": 77, "padTokenID": 0,
+            "eosTokenID": 2, "attentionMask": false, "textPrefix": "", "crop": "center",
+        ]
+        let file = folder.appending(path: ConvertedModel.Manifest.fileName)
+        for size in ["imageSize", "batchSize", "dimension", "contextLength"] {
+            var broken = fields
+            broken[size] = 0
+            try JSONSerialization.data(withJSONObject: broken).write(to: file)
+            #expect(throws: ModelError.self, "\(size)") { try ConvertedModel.Manifest.load(from: folder) }
+        }
+
+        let parity = folder.appending(path: "parity.json")
+        var rows: [String: Any] = [
+            "texts": ["a dog", "a cat"], "inputIDs": [[1, 2]], "textEmbeddings": [[0.5], [0.5]], "images": [], "imageEmbeddings": [],
+        ]
+        try JSONSerialization.data(withJSONObject: rows).write(to: parity)
+        #expect(throws: ModelError.self) { try ConvertedModel.Parity.load(from: folder, dimension: 1) }
+        rows["inputIDs"] = [[1, 2], [3]]
+        try JSONSerialization.data(withJSONObject: rows).write(to: parity)
+        #expect(try ConvertedModel.Parity.load(from: folder, dimension: 1).texts.count == 2)
+        // A vector of another length than the model's would trap where it is compared.
+        #expect(throws: ModelError.self) { try ConvertedModel.Parity.load(from: folder, dimension: 2) }
+    }
+
     /// Two texts asked at once while the text model loads share that load; one that failed is not kept.
     @Test func overlappingTextCallsShareOneLoad() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "pool-text-\(UUID().uuidString)")

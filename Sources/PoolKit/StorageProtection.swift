@@ -4,22 +4,33 @@ import Foundation
 import PoolIndex
 @_spi(PoolCLI) import PoolIndexSQLite
 @_spi(PoolCLI) import PoolModels
+@_spi(PoolCLI) import PoolPeopleFile
 import PoolPlaces
 import PoolPlacesGeoNames
 
-/// On iOS and visionOS everything in the config's directory stays readable and writable while the device is locked,
+/// On iOS and visionOS what PoolKit keeps in the config's directory stays readable and writable while the device is locked,
 /// once it has been unlocked after starting: a pass the system starts in the background needs the
 /// index, its write-ahead log, the lock and the models, whatever class the host's files default to.
 enum StorageProtection {
-    /// The whole directory, files an earlier version left included. A failure leaves a file as it was.
+    /// The directory, so what PoolKit makes there takes its class, and what PoolKit keeps there, files an earlier
+    /// version left included. A failure leaves a file as it was.
     static func protect(_ directory: URL) {
         #if os(iOS) || os(visionOS)
-        let manager = FileManager.default
-        guard manager.fileExists(atPath: directory.path) else { return }
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
         set(directory.path)
-        guard let paths = manager.enumerator(atPath: directory.path) else { return }
-        for case let path as String in paths { set(directory.appending(path: path).path) }
+        for path in protectedPaths(in: directory) { set(path) }
         #endif
+    }
+
+    /// What PoolKit keeps in `directory`, its folders with all they hold: never the host's own files, which may be stricter.
+    static func protectedPaths(in directory: URL) -> [String] {
+        let manager = FileManager.default
+        let people = ((try? manager.contentsOfDirectory(atPath: directory.path)) ?? []).filter(JSONPeopleStore.writes)
+        let items = ownedItems(in: directory) + [directory.appending(path: PoolConfig.thumbnailsFolder)] + people.map { directory.appending(path: $0) }
+        return items.filter { manager.fileExists(atPath: $0.path) }.flatMap { item in
+            let inside = manager.enumerator(atPath: item.path)?.compactMap { ($0 as? String).map { item.appending(path: $0).path } } ?? []
+            return [item.path] + inside
+        }
     }
 
     /// The index and what SQLite and the lock make beside it, which a pass may have just made.

@@ -130,6 +130,15 @@ struct ProfileReviewTests {
         #expect(abs(shares.values.reduce(0, +) - 1) < 1e-9)
     }
 
+    /// The card shows what leaves: near a word's bound the value from the photos would read one word and share another.
+    @Test(arguments: [0.88, 0.63, 0.37, 0.12]) func aReviewItemShowsTheValueAsItIsShared(probability: Double) throws {
+        let review = ProfileReview(PhotoProfile(entries: [.init(trait: .dog, value: .probability(probability))]))
+        let item = try #require(review.items.first)
+        let shared = try #require(review.approved().values[ProfileTrait.dog.id]?.value)
+        #expect(item.value == shared)
+        #expect(item.label == shared.label(for: .dog))
+    }
+
     @Test func likelihoodWordsFollowTheRoundedProbabilities() {
         #expect([0.05, 0.1, 0.15, 0.35, 0.4, 0.6, 0.65, 0.85, 0.9, 0.95].map(ProfileLikelihood.init) == [
             .veryUnlikely, .veryUnlikely, .unlikely, .unlikely, .uncertain, .uncertain, .likely, .likely, .veryLikely, .veryLikely,

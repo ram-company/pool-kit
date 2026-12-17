@@ -210,6 +210,13 @@ public struct PhotoQuery: Sendable, Hashable, Codable {
         if words.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { throw .blankWord }
     }
 
+    /// Filters that neither rule each other out nor cannot be read: what a reader of the filters alone, a job or a
+    /// scan without texts and paging, asks of a query.
+    package func requireValidFilters() throws(QueryError) {
+        try requireNoConflicts()
+        try requireReadableFilters()
+    }
+
     public func validated() throws(QueryError) -> PhotoQuery {
         try requireNoConflicts()
         guard Self.limits.contains(limit) else { throw .limitOutOfRange(limit) }
@@ -219,7 +226,7 @@ public struct PhotoQuery: Sendable, Hashable, Codable {
         // An explicit newest or oldest order is a question on its own: the latest photos.
         let empty = !hasSemanticPart && sort == .relevance && !hasRegion && resolution.placeAreas.isEmpty && placeCandidates.isEmpty && from == nil && to == nil && kinds.isEmpty && !favoritesOnly
             && traits.isEmpty && !editedOnly && creators.isEmpty && categories.isEmpty && albums.isEmpty && events.isEmpty && people.isEmpty && places.isEmpty && words.isEmpty && minimumRating == nil && caption == nil
-            && hasLocation == nil && minimumDuration == nil && maximumDuration == nil && orientation == nil && sources.isEmpty
+            && hasLocation == nil && minimumDuration == nil && maximumDuration == nil && orientation == nil && sources.isEmpty && !excludeScreenshots
         guard !empty else { throw .empty }
         return self
     }

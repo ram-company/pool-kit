@@ -146,8 +146,7 @@ actor SearchStore {
     private static func makeMigrator() -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         #if DEBUG
-        // Opt-in via POOL_SCHEMA_PROBE=1 — see AppDatabaseBootstrap for why the
-        // probe no longer runs on every DEBUG launch.
+        // Opt-in via POOL_SCHEMA_PROBE=1: replaying every migration to find one edited in place took seconds of each DEBUG launch.
         if ProcessInfo.processInfo.environment["POOL_SCHEMA_PROBE"] != nil {
             migrator.eraseDatabaseOnSchemaChange = true
         }

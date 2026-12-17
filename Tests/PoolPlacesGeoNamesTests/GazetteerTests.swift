@@ -39,3 +39,17 @@ import Testing
         #expect(!Places.isInstalled(in: places))
     }
 }
+
+@Suite struct CountryNamesTests {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "pool-countries-\(UUID().uuidString)")
+
+    /// A country asked about before the place files are installed is answered from the system's names alone, and the
+    /// GeoNames names count once the files arrive.
+    @Test func countryNamesAreReadAgainOnceThePlaceFilesArrive() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(!Places.isCountry("Freedonia", places: directory))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try "FD\tFDN\t999\tFD\tFreedonia\n".write(to: directory.appending(path: Places.countriesFile), atomically: true, encoding: .utf8)
+        #expect(Places.isCountry("Freedonia", places: directory))
+    }
+}

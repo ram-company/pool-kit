@@ -67,4 +67,17 @@ import Testing
         source.share(.withheld(.unreadable("not now")))
         await #expect(throws: PhotoIndexError.self) { try await photos.similarGroups() }
     }
+
+    /// Filters are checked as for every other reader of them: dates out of order and a blank word are refused.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func filtersThatCannotBeReadAreRefused() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let photos = index(SharingSource(records: [], images: [:]))
+        var crossed = PhotoQuery()
+        (crossed.from, crossed.to) = (Date(timeIntervalSince1970: 10), Date(timeIntervalSince1970: 5))
+        var blank = PhotoQuery()
+        blank.words = [" "]
+        for query in [crossed, blank] {
+            await #expect { try await photos.similarGroups(in: query) } throws: { ($0 as? PhotoIndexError)?.code == "search.invalid_query" }
+        }
+    }
 }

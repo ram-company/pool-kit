@@ -115,6 +115,11 @@ public enum SchedulingError: Error, Sendable, Hashable {
     public static let backgroundModesKey = "UIBackgroundModes"
     public static let processingMode = "processing"
 
+    /// False in an app extension, which has no `UIApplication` and cannot submit background tasks.
+    public static func runsBackgroundTasks(in bundle: Bundle) -> Bool {
+        bundle.bundleURL.pathExtension != "appex"
+    }
+
     /// The first entry `info` lacks for `identifier` to run as a processing task, or nil.
     public static func missing(for identifier: String, in info: [String: Any]) -> SchedulingError? {
         let permitted = info[permittedIdentifiersKey] as? [String] ?? []

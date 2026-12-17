@@ -34,7 +34,7 @@ extension PhotoIndex {
                 options.embeds = false
                 options.loadsModelWhileListing = false
                 options.heard = { [writer] in writer.heardWork() }
-                let indexer = Indexer(store: store, embedding: NoModel(), text: config.textReader, places: PlacesAdapter(base: config.places))
+                let indexer = listingIndexer(on: store)
                 let sources = [config.photoLibrary].compactMap(\.self)
                 let listed = await following(indexer, publish: publish) { () async -> Result<IndexSummary, PhotoIndexError> in
                     do throws(IndexingError<PhotoIndexError>) {
@@ -53,6 +53,13 @@ extension PhotoIndex {
                 return .failure(error)
             }
         }
+    }
+}
+
+extension PhotoIndex {
+    /// An indexer for work that embeds nothing, a listing or a face job: it never makes or loads the search model.
+    func listingIndexer(on store: OpenedIndex) -> Indexer<PhotoIndexError> {
+        Indexer(store: store, embedding: NoModel(), text: config.textReader, places: PlacesAdapter(base: config.places))
     }
 }
 

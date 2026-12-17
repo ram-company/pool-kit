@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 @_spi(PoolCLI) import PoolIndexSQLite
 @_spi(PoolCLI) @testable import PoolKit
 @_spi(PoolCLI) import PoolSchedulingTesting
@@ -33,6 +34,31 @@ import Testing
         await #expect(throws: PhotoIndexError.self) { try await pass.value }
         #expect(time.completions.count == 1)
         #expect(!index.writer.isWriting)
+    }
+
+    /// A write that takes a moment to unwind, as an interrupted SQLite statement rolls back, keeps the lock until it
+    /// has: another process that took the lock at once would find the database still busy. On the main actor, as UIKit calls it.
+    @MainActor @Test @available(macOS 26, iOS 26, visionOS 26, *) func anExpiryLetsGoOfTheLockOnlyOnceTheWriteHasUnwound() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let scheduler = ManualScheduler(info: [:])
+        let index = try index(scheduler: scheduler, batches: SlowBackend.Batches())
+        let started = AsyncStream.makeStream(of: Void.self)
+        let unwound = Mutex(false)
+        let write = Task {
+            try await index.writer.pass(for: nil, open: index.opener(.writing), progress: { _ in }) { _, _ in
+                started.continuation.yield()
+                // Deaf to the stop for a moment, as a statement is while it rolls back.
+                usleep(300_000)
+                unwound.withLock { $0 = true }
+                return .success(())
+            }
+        }
+        for await _ in started.stream { break }
+        let time = try #require(scheduler.wrapUps.first { $0.identifier == IndexWriter.wrapUpName })
+        time.expire()
+        #expect(unwound.withLock { $0 })
+        #expect(IndexLock.holder(for: index.writer.database) == nil)
+        _ = try? await write.value
     }
 
     /// Time that has run out before the writer holds anything: it takes nothing, so nothing is left held.

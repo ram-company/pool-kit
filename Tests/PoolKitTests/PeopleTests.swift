@@ -113,6 +113,35 @@ import Testing
         #expect(try await index.readFaces().read == 0)
     }
 
+    /// `remoteWorkers = 0` fetches nothing from iCloud: neither a face call nor the faces after a pass asks for the network.
+    @Test(arguments: [false, true]) @available(macOS 26, iOS 26, visionOS 26, *)
+    func anAppThatFetchesNothingFromICloudReadsFacesOnlyFromTheDevice(afterAPass: Bool) async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let asked = Mutex<[Bool]>([])
+        // Half the photos are only in iCloud.
+        var config = try config { records, images in
+            NetworkRecordingSource(base: InMemoryAssetSource(records: records, images: images), onDeviceOnly: { id in
+                (Int(id.split(separator: "-").last ?? "") ?? 0) % 2 == 0
+            }) { network in asked.withLock { $0.append(network) } }
+        }
+        config.indexOptions.remoteWorkers = 0
+        config.resumesUnfinishedWork = false
+        let index = PhotoIndex(config: config)
+        if afterAPass { try await index.index() } else { try await index.readFaces() }
+        #expect(!asked.withLock { $0 }.isEmpty)
+        #expect(asked.withLock { $0 }.allSatisfy { $0 == false })
+        #expect(index.unfinished.isEmpty)
+    }
+
+    /// An app that only reads faces works with a config whose search model cannot even be made.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func facesAreReadWhenTheSearchModelCannotBeMade() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = try config()
+        config.makeEmbedding = { _ throws(ModelError) in throw .notInstalled("no model on this device") }
+        let summary = try await PhotoIndex(config: config).readFaces()
+        #expect(summary.read == 16 && summary.groups == 2)
+    }
+
     /// Each step of a face run has a value an app can show, grouping included, which said nothing before.
     @MainActor @Test @available(macOS 26, iOS 26, visionOS 26, *) func facesSaysEachStepOfARunAndEndsWithItsSummary() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -392,6 +421,41 @@ import Testing
         #expect(!left.contains(second) && !left.contains(face))
         try await index.name(group6, as: "Maya")
         #expect(try await index.search(photos(of: ["Maya"])).matches.count == 6)
+    }
+
+    /// A reject whose grouping fails records nothing: the group and the people file stay as they were, and it can be asked again.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aRejectWhoseGroupingFailsRecordsNothing() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        final class Switch: Sendable { let fails = Mutex(false) }
+        struct Switchable: FaceGrouper {
+            let base: any FaceGrouper
+            let switched: Switch
+            var signature: String { base.signature }
+            func groups(of faces: FacesToGroup, respecting said: FaceLabels) throws(FaceModelError) -> [[Int64]] {
+                if switched.fails.withLock({ $0 }) { throw .unreadable("the grouper exited") }
+                return try base.groups(of: faces, respecting: said)
+            }
+        }
+        let switched = Switch()
+        var config = try config()
+        let base = try #require(config.faces)
+        config.faces = FaceSetup(source: "made-up", makeReader: base.makeReader) { source in
+            Switchable(base: base.makeGrouper(source), switched: switched)
+        }
+        let index = PhotoIndex(config: config)
+        try await index.readFaces()
+        let group = try #require(try await index.people().first)
+        let face = try #require(try await index.faces(of: group).last)
+        let decisions = try config.people.load().decisions.count
+
+        switched.fails.withLock { $0 = true }
+        await #expect(throws: PhotoIndexError.self) { try await index.reject(face, from: group) }
+        #expect(try config.people.load().decisions.count == decisions)
+        #expect(try await index.people().map(\.photoCount) == [8, 8])
+
+        switched.fails.withLock { $0 = false }
+        try await index.reject(face, from: try #require(try await index.people().first { $0.id == group.id }))
+        #expect(try await index.people().map(\.photoCount).sorted() == [7, 8])
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func someoneOnlyPhotosNamesCanBeRenamedAndCorrected() async throws {

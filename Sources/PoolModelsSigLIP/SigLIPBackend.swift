@@ -74,7 +74,10 @@ final class SigLIPImageEncoder: ImageEncoding {
     }
 
     private func loadImageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> {
-        let mode = Self.mode(for: units, gpu: gpu, appInForeground: await Self.appInForeground())
+        try await loadImageEncoder(mode: Self.mode(for: units, gpu: gpu, appInForeground: await Self.appInForeground()))
+    }
+
+    private func loadImageEncoder(mode: IndexingComputeMode) async throws(ModelError) -> any ImageEncoding<ModelError> {
         do {
             let embedder = Embedder.siglip2Base()
             let batchSize = try await embedder.prepareForImageIndexing(mode: mode)
@@ -90,24 +93,27 @@ final class SigLIPImageEncoder: ImageEncoding {
     /// the compile behind the GPU stand-in. The same load as the pass's, so Core ML compiles it once. It needs
     /// only the image model's files, so it can run while the rest of an install is still on its way.
     public func compileImageEncoder() async throws(ModelError) {
-        guard await needsImageEncoderCompile() else { return }
+        guard let mode = await compileMode() else { return }
         Models.activateImageModel(in: data)
-        let encoder = try await loadImageEncoder(encoderOrder.first ?? .neuralEngine)
+        let encoder = try await loadImageEncoder(mode: mode)
         await encoder.settle()
         await encoder.unload()
-        // Behind a Mac's GPU stand-in the compile runs apart, and a failed one only logs: the engine marks the ones that end well.
-        if await needsImageEncoderCompile() { throw .loadFailed("The model's Neural Engine compile did not finish.") }
+        // Of the mode that loaded, since the app may have come to the foreground; the engine marks only compiles that end well.
+        if await !text.isImageModelCompiled(mode: mode) { throw .loadFailed("The model's Neural Engine compile did not finish.") }
     }
 
     /// Only a Neural Engine load compiles, and only the first after an install: the engine marks each one it finishes.
     /// True from the moment the image model's files are placed, before the install is complete. False while a load
     /// would start on the stand-in of `standInInForeground`: nothing waits for that compile, which runs behind the pass.
-    public func needsImageEncoderCompile() async -> Bool {
+    public func needsImageEncoderCompile() async -> Bool { await compileMode() != nil }
+
+    /// The mode the first encoder would load in now, when that load would compile.
+    private func compileMode() async -> IndexingComputeMode? {
         let units = encoderOrder.first ?? .neuralEngine
-        guard units == .neuralEngine || units == .all, Models.isImageModelPlaced(in: data) else { return false }
+        guard units == .neuralEngine || units == .all, Models.isImageModelPlaced(in: data) else { return nil }
         let mode = Self.mode(for: units, gpu: gpu, appInForeground: await Self.appInForeground())
-        if gpu == .standInInForeground, mode == .foregroundNoGPU { return false }
-        return await !text.isImageModelCompiled(mode: mode)
+        if gpu == .standInInForeground, mode == .foregroundNoGPU { return nil }
+        return await text.isImageModelCompiled(mode: mode) ? nil : mode
     }
 
     /// The engine gives a GPU stand-in to its foreground modes alone, so `standInInForeground` asks for one only while
@@ -172,7 +178,7 @@ final class StandInWatch: @unchecked Sendable {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in heard.yield(inBackground) }
         }
         // The app may have left while the stand-in loaded, before anything watched.
-        await MainActor.run { _ = heard.yield(UIApplication.shared.applicationState == .background) }
+        _ = heard.yield(!(await SigLIPBackend.appInForeground()))
         #else
         observers = []
         #endif

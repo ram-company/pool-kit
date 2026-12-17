@@ -114,9 +114,10 @@ public struct PoolConfig: Sendable {
     /// to keep them elsewhere, or PoolKit's with other limits.
     public var thumbnails: any ThumbnailStore
     /// On the M6 and A20 Pro, which have two Neural Engines, models compile only the program split across
-    /// both, on one thread, through a private Core ML option; elsewhere nothing changes. On unless the app
-    /// turns it off. A private option can draw questions in App Store review: `false` turns it off. Making
-    /// a `PhotoIndex` with `false` turns it off for the rest of the process, whatever later configs say.
+    /// both, on one thread, through a private Core ML option, which may make a model's first load faster (not
+    /// measured); elsewhere nothing changes. On unless the app turns it off. A private option can draw questions
+    /// in App Store review: `false` turns it off. Making a `PhotoIndex` with `false` turns it off for the rest of
+    /// the process, whatever later configs say.
     public var fasterNeuralEngineCompile = true
     /// The face model faces are read with and how they are grouped into people; nil, the default, reads
     /// no faces. PoolKit ships no face model: see `FaceSetup`.
@@ -317,7 +318,7 @@ struct Platform: Sendable {
 
     var continuedProcessing: (any ContinuedProcessing)? {
         #if os(iOS)
-        if #available(iOS 26, *) { return SystemContinuedProcessing() }
+        if #available(iOS 26, *), BackgroundTaskEntries.runsBackgroundTasks(in: .main) { return SystemContinuedProcessing() }
         #endif
         return nil
     }
@@ -332,7 +333,7 @@ struct Platform: Sendable {
 
     var scheduler: (any BackgroundScheduler)? {
         #if os(iOS) || os(visionOS)
-        SystemBackgroundScheduler()
+        BackgroundTaskEntries.runsBackgroundTasks(in: .main) ? SystemBackgroundScheduler() : nil
         #else
         nil
         #endif

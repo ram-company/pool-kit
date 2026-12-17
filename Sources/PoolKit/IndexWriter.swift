@@ -220,7 +220,7 @@ final class IndexWriter: Sendable, Observable {
         guard entered else { throw .index(.indexerRunning(pid: getpid())) }
         defer { startNext(afterExclusive: true) }
         let held = HeldWrite()
-        return try await section(open: open, held: held, time: .wrapUp, onExpiry: { _ = held.expire() }, body)
+        return try await section(open: open, held: held, time: .wrapUp, onExpiry: { held.expire() }, body)
     }
 
     /// Cancels the pass that runs and the one that waits, and returns once the database is let go.
@@ -287,10 +287,9 @@ final class IndexWriter: Sendable, Observable {
 
     private func start(_ run: Run) -> Task<Void, Never> {
         let held = HeldWrite()
-        // The expiry of the run's time lets go of everything held at once, then stops the run.
+        // The expiry of the run's time stops the run and lets go of everything held once it has unwound.
         let expired: @Sendable () -> Void = { [self, id = run.id] in
-            guard held.expire() else { return }
-            state.withLock { $0.running?.id == id ? $0.running?.task : nil }?.cancel()
+            held.expire { state.withLock { $0.running?.id == id ? $0.running?.task : nil }?.cancel() }
         }
         return Task.detached { [self] in
             let outcome: Outcome
@@ -433,12 +432,17 @@ final class HeldWrite: Sendable {
     private let state = Mutex(State())
     /// Stops the index's own store while it opens, before there is a store to stop.
     let opening = PhotoStore.Opening()
+    /// Signalled once the section has let go of its store, so a write the stop interrupted has rolled back.
+    private let unwound = DispatchSemaphore(value: 0)
+    /// How long an expiry waits for that before it lets go of the lock regardless: the app is suspended once it returns.
+    static let unwindLimit = DispatchTimeInterval.seconds(1)
 
     var isExpired: Bool { state.withLock { $0.expired } }
 
     /// Lets go of what is held; false, doing nothing, after an earlier expiry or once the section ended. Mid-open
     /// too: the open stops and rolls back, since the system ends an app suspended with a database or file lock held.
-    func expire() -> Bool {
+    /// `stop` ends the section's work; the lock goes once the store does, so no process takes it while SQLite writes.
+    @discardableResult func expire(stop: () -> Void = {}) -> Bool {
         let held = state.withLock { state -> (IndexLock?, OpenedIndex?)? in
             guard !state.expired, !state.ended else { return nil }
             state.expired = true
@@ -447,12 +451,20 @@ final class HeldWrite: Sendable {
         guard let (lock, store) = held else { return false }
         opening.stop()
         store?.stopWriting()
+        stop()
+        if store != nil { _ = unwound.wait(timeout: .now() + Self.unwindLimit) }
         lock?.release()
         return true
     }
 
     /// Drops the store so it closes, while an expiry can still let go of the lock.
-    func letGo() { state.withLock { $0.store = nil } }
+    func letGo() {
+        let held = state.withLock { state in
+            defer { state.store = nil }
+            return state.store != nil
+        }
+        if held { unwound.signal() }
+    }
 
     /// Keeps nothing, as the grant whose expiry holds this may outlive the section; called once the lock is released.
     func end() {

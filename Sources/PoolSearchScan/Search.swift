@@ -35,12 +35,7 @@ import PoolSources
     public static func locations(
         for query: PhotoQuery, in index: any SearchIndex<Failure>, people: any PeopleLookup<Failure>,
     ) throws(SearchError<Failure>) -> [PhotoLocation] {
-        do throws(QueryError) {
-            try query.requireNoConflicts()
-            try query.requireReadableFilters()
-        } catch {
-            throw .invalidQuery(error)
-        }
+        do throws(QueryError) { try query.requireValidFilters() } catch { throw .invalidQuery(error) }
         do throws(Failure) {
             let query = try people.resolving(index.settled(query))
             return try index.locations(query).filter { query.containsExactly(id: $0.id, location: $0.coordinate) }

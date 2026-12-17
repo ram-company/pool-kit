@@ -86,6 +86,16 @@ public struct IndexSummary: Sendable, Hashable, Codable {
         self.paused = paused
     }
 
+    /// A summary as a pass gives one, for an app's own tests and previews.
+    public init(
+        embedded: Int = 0, failed: Int = 0, unavailable: Int = 0, timedOut: Int = 0, fromLocal: Int = 0, fromRemote: Int = 0, encoders: Int = 1,
+        duration: Duration = .zero, embeddingDuration: Duration = .zero, progress: IndexProgress, notAnswering: [String] = [], paused: IndexPause? = nil,
+    ) {
+        self.init(
+            sync: [:], embedded: embedded, failed: failed, unavailable: unavailable, fromLocal: fromLocal, fromRemote: fromRemote, encoders: encoders,
+            duration: duration, embeddingDuration: embeddingDuration, progress: progress, notAnswering: notAnswering, paused: paused, timedOut: timedOut)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case sync, embedded, failed, unavailable, timedOut, fromLocal, fromRemote, encoders, progress, notAnswering, paused
         case duration = "seconds", embeddingDuration = "embeddingSeconds"

@@ -172,7 +172,7 @@ struct NeuralEngineCompileMarker: Sendable {
         defaults.set(entries, forKey: Self.defaultsKey)
     }
 
-    /// The faster compile is part of what Core ML compiled, so a model compiled without it is not compiled with it.
+    /// The split compile is part of what Core ML compiled, so a model compiled without it is not compiled with it.
     private func entry(model: String, mode: IndexingComputeMode, fasterCompile: Bool) -> String {
         let compile = fasterCompile ? "|split" : ""
         return "\(installStamp)|\(model)|\(mode.mlComputeUnits.rawValue)\(compile)"

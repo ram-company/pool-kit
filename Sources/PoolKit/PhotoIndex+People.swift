@@ -136,6 +136,7 @@ extension PhotoIndex {
     ) async throws(PhotoIndexError) -> FaceSummary {
         let request = try ReadingRequest.faces(in: query, newest: newest)
         guard let setup = config.faces else { throw .notSupported("Reading faces needs a face model: set config.faces.") }
+        let network = network && downloadsFromICloud
         license.noteUse()
         defer { if config.resumesUnfinishedWork { Resumption.arm(self, afterCall: true) } }
         let started = Mutex(false)
@@ -158,7 +159,7 @@ extension PhotoIndex {
                     let pause = await powerCheck(origin: origin)
                     let summary = try await readFaces(
                         store, request, noting: &intent, in: intents, setup: setup, counts: counts, network: network, pause: pause, publish: publish)
-                    if let intent, summary.paused == nil, network || summary.unreadable == 0 { intents.end(intent) }
+                    if let intent, summary.paused == nil, jobEnds(network: network, unreadable: summary.unreadable) { intents.end(intent) }
                     result = .success(summary)
                 } catch PhotoIndexError.index(.cancelled) {
                     result = .failure(.indexing(.cancelled))
@@ -184,7 +185,7 @@ extension PhotoIndex {
     ) async throws(PhotoIndexError) -> FaceSummary {
         var reading: FaceReadingScope?
         if let source = config.photoLibrary {
-            let indexer = try indexer(on: store)
+            let indexer = listingIndexer(on: store)
             writer.facesAre(.listingLibrary)
             // The library's photos first, without their vectors: an app that only reads faces never downloads or loads the search model.
             var listing = config.indexOptions
@@ -372,7 +373,7 @@ extension PhotoIndex {
             // A model that cannot load yet (not downloaded, an adapter's own install) leaves the faces owed, not the pass failed.
             let unloadable = Mutex(false)
             let summary = try await faceStage(
-                store, reading: FaceReadingScope(indexer: try indexer(on: store), scope: scope, oldest: nil), setup: setup, counts: nil, network: network, pause: pause,
+                store, reading: FaceReadingScope(indexer: listingIndexer(on: store), scope: scope, oldest: nil), setup: setup, counts: nil, network: network, pause: pause,
                 unloadable: { _ in unloadable.withLock { $0 = true } }, publish: publish)
             if unloadable.withLock({ $0 }) {
                 IndexingSignposts.facesOwed()
@@ -383,7 +384,7 @@ extension PhotoIndex {
                 throw .source(reason)
             }
             if let reason = summary.paused { return reason }
-            if network || summary.unreadable == 0, let owned { WorkIntents(directory: config.directory).end(owned) }
+            if jobEnds(network: network, unreadable: summary.unreadable), let owned { WorkIntents(directory: config.directory).end(owned) }
             return nil
         } catch {
             let failure: PhotoIndexError = Task.isCancelled || error.code == "index.cancelled" ? .indexing(.cancelled) : error
@@ -459,18 +460,19 @@ extension PhotoIndex {
             // The edit and the grouping it calls for go together: the writer first, then the people file, as `readFaces()` takes them.
             try await writer.pass(for: nil, open: opener(.writing), progress: { _ in }) { [self] store, _ in
                 do throws(PhotoIndexError) {
-                    try await edit(person, writing: store) { people throws(PhotoIndexError) in
+                    // Grouped under the record as it will be before it is saved: a grouping that fails records nothing.
+                    let regroup = { (record: PeopleRecord) throws(PhotoIndexError) in try Self.regroup(store, setup: setup, record: record) }
+                    try await edit(person, writing: store, beforeSaving: regroup) { people throws(PhotoIndexError) in
                         let group = try Self.group(person, in: people)
                         let found = People.Anchors(Array(people.faces.values), resolving: [face.anchor]).face(at: face.anchor)
                         guard let found, group.faces.contains(found) else { throw .people(.changed) }
                         // Up to 1,000 faces that stay, the best first, not 24 exemplars: a grouper that seeds people from what
-                        // the person said (Desert Ant's) lets the unnamed rest gather around the face that left. The cap keeps
+                        // the person said lets the unnamed rest gather around the face that left. The cap keeps
                         // the people file, read whole on every people call, from growing by a large group per reject.
                         let others = people.bestShots(of: group.faces.filter { $0 != found }, limit: 1_000).map(\.anchor)
                         guard !others.isEmpty else { throw .people(.invalid("A group of one face cannot lose it: ignore the face instead.")) }
                         return [.leaveGroup(faces: [face.anchor], others: others)]
                     }
-                    try Self.regroup(store, setup: setup, people: config.people)
                     return .success(())
                 } catch {
                     return .failure(Task.isCancelled ? .indexing(.cancelled) : error)
@@ -486,10 +488,9 @@ extension PhotoIndex {
         }
     }
 
-    /// Groups the index's faces again under what the record says now, as `readFaces()` ends.
-    private static func regroup(_ store: OpenedIndex, setup: FaceSetup, people: any PeopleStore) throws(PhotoIndexError) {
+    /// Groups the index's faces again under `record`, as `readFaces()` ends.
+    private static func regroup(_ store: OpenedIndex, setup: FaceSetup, record: PeopleRecord) throws(PhotoIndexError) {
         let index = try peopleIndex(store)
-        let record = try record(people)
         do throws(GroupingError<IndexError>) {
             _ = try People.regroup(index: index, record: record, sources: [setup.source], grouper: { source, _ in setup.makeGrouper(source) })
         } catch {
@@ -510,8 +511,11 @@ extension PhotoIndex {
     }
 
     /// One save of `changes`, worked out on the people as they are now, refused when any of `seen` has changed.
+    /// `beforeSaving` is handed the record as it will be saved; when it throws, nothing is, and when the save
+    /// fails it is handed the stored record again.
     private func edit(
-        _ seen: PersonSummary..., writing: OpenedIndex? = nil, changes: (People) throws(PhotoIndexError) -> [PeopleChange],
+        _ seen: PersonSummary..., writing: OpenedIndex? = nil, beforeSaving: ((PeopleRecord) throws(PhotoIndexError) -> Void)? = nil,
+        changes: (People) throws(PhotoIndexError) -> [PeopleChange],
     ) async throws(PhotoIndexError) {
         let (people, record) = try await current(writing: writing)
         guard seen.allSatisfy({ $0.seen.revision == record.revision }) else { throw .people(.changed) }
@@ -522,7 +526,16 @@ extension PhotoIndex {
         let wanted = try changes(people)
         // A source's name taken over by someone of the record goes by what the record says now, so it is free again.
         let imported = people.imported.filter { known in !record.people.contains { $0.imported == known.key } }
-        do throws(PeopleError) { try config.people.apply(wanted, imported: imported, expecting: record.revision) } catch { throw .people(error) }
+        if let beforeSaving {
+            var next = record
+            do throws(PeopleError) { for change in wanted { try next.apply(change, imported: imported) } } catch { throw .people(error) }
+            try beforeSaving(next)
+        }
+        do throws(PeopleError) { try config.people.apply(wanted, imported: imported, expecting: record.revision) } catch {
+            // Another writer saved first: what `beforeSaving` did for the unsaved record is redone for the stored one.
+            if let beforeSaving, let stored = try? config.people.load() { try? beforeSaving(stored) }
+            throw .people(error)
+        }
     }
 
     /// The people as the index and the record give them now, and that record. As for a search, photos the

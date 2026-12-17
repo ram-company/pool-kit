@@ -18,7 +18,7 @@ extension PhotoIndex {
     @concurrent public func similarGroups(
         in query: PhotoQuery = PhotoQuery(), minimumSimilarity: Double = 0.95, window: Duration = .seconds(90),
     ) async throws(PhotoIndexError) -> [SimilarGroup] {
-        do throws(QueryError) { try query.requireNoConflicts() } catch { throw .search(.invalidQuery(error)) }
+        do throws(QueryError) { try query.requireValidFilters() } catch { throw .search(.invalidQuery(error)) }
         license.noteUse()
         let store = try await readable()
         var query = query

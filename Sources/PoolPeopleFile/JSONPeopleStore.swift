@@ -1,6 +1,7 @@
 import Darwin
 public import Foundation
 @_spi(PoolCLI) public import PoolPeople
+import PoolSources
 
 /// The people record as one JSON file, readable by the person alone; the host picks the folder (`fileURL(in:)`).
 @_spi(PoolCLI) public struct JSONPeopleStore: PeopleStore {
@@ -70,24 +71,11 @@ public import Foundation
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(record) else { throw .unwritable("The people file could not be encoded") }
-        // Made private before it holds anything, then moved into place whole. Only the lock's holder
-        // writes it, so one left by a crash is simply replaced.
-        let partial = url.path + Self.partialSuffix
-        unlink(partial)
-        let file = open(partial, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard file >= 0 else { throw .unwritable("Could not write \(partial)") }
-        let written = data.withUnsafeBytes { write(file, $0.baseAddress, $0.count) }
-        let synced = fsync(file)
-        close(file)
-        guard written == data.count, synced == 0, rename(partial, url.path) == 0 else {
-            unlink(partial)
-            throw .unwritable("Could not write \(url.path)")
-        }
-        // The rename itself is in the folder: without this a power cut could bring the old file back.
-        let folder = open(url.deletingLastPathComponent().path, O_RDONLY | O_CLOEXEC)
-        if folder >= 0 {
-            fsync(folder)
-            close(folder)
+        // Only the lock's holder writes the partial file, so one left by a crash is simply replaced.
+        do throws(DurableFile.Failure) {
+            try DurableFile.write(data, to: url, partial: URL(filePath: url.path + Self.partialSuffix))
+        } catch {
+            throw .unwritable(error.reason)
         }
     }
 }

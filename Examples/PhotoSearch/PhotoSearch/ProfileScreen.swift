@@ -1,4 +1,4 @@
-@_spi(PoolCLI) import PoolKit
+import PoolKit
 import SwiftUI
 
 /// The profile flow, to try it: continue with photos, a moment of loading, then one card of what the photos say.

@@ -1,5 +1,6 @@
 public import CoreGraphics
 @_spi(PoolCLI) import PoolIndex
+@_spi(PoolCLI) import PoolIndexPipeline
 import PoolLicensingURLSession
 @_spi(PoolCLI) public import PoolModels
 @_spi(PoolCLI) import PoolSearch
@@ -20,6 +21,7 @@ extension PhotoIndex {
     /// An image the model cannot read throws `picture.unreadable`.
     @concurrent public func embeddings(of images: [CGImage]) async throws(PhotoIndexError) -> [Embedding] {
         license.noteUse()
+        guard !images.isEmpty else { return [] }
         let backend = try model()
         let vectors = try await embeddings.embed(images) { () async throws(PhotoIndexError) -> any ImageEncoding<PhotoIndexError> in
             try await backend.imageEncoder(backend.encoderOrder.first ?? .neuralEngine)
@@ -88,18 +90,20 @@ actor EncoderLease {
         }
         encoder = loading
         let loaded: any ImageEncoding<PhotoIndexError>
-        switch await loading.value {
-        case .success(let made): loaded = made
-        case .failure(let error):
+        // A cold load does not look at cancellation: a caller that leaves is let go, and the load goes on for the next.
+        switch await Indexer<PhotoIndexError>.unlessCancelled({ await loading.value }) {
+        case .success(let made)?: loaded = made
+        case .failure(let error)?:
             // A load that failed is tried again by the next call.
             if encoder == loading { encoder = nil }
             throw error
+        case nil: throw .model(.cancelled)
         }
         let batch = max(loaded.batchSize, 1)
         var vectors = [[Float]?]()
         vectors.reserveCapacity(images.count)
         for start in stride(from: 0, to: images.count, by: batch) {
-            if Task.isCancelled { throw .indexing(.cancelled) }
+            if Task.isCancelled { throw .model(.cancelled) }
             vectors += try await loaded.embed(Array(images[start..<min(start + batch, images.count)]))
         }
         return vectors

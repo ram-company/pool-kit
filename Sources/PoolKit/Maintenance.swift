@@ -2,6 +2,7 @@ public import Foundation
 @_spi(PoolCLI) import PoolIndex
 @_spi(PoolCLI) import PoolScheduling
 @_spi(PoolCLI) public import PoolSearch
+import PoolSources
 import Synchronization
 
 /// What the last background wake did, kept in the config's directory across launches.
@@ -388,12 +389,8 @@ final class Maintenance: Sendable {
             if case .unread = state.record { state.record = Record.read(file) }
             guard var stored = state.record.stored else { return .protectedData }
             change(&stored)
-            do throws(PhotoIndexError) {
-                guard let data = try? JSONEncoder().encode(stored) else { return .index(.io("Cannot encode \(file.path)")) }
-                try DurableFile.write(data, to: file)
-            } catch {
-                return error
-            }
+            guard let data = try? JSONEncoder().encode(stored) else { return .index(.io("Cannot encode \(file.path)")) }
+            do throws(DurableFile.Failure) { try DurableFile.write(data, to: file) } catch { return .index(.io(error.reason)) }
             state.record = .known(stored)
             return nil
         }
