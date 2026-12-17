@@ -101,6 +101,7 @@ public enum PhotoIndexError: Error, LocalizedError {
         self = switch error {
         case .failed(.index(.cancelled)), .index(.cancelled): .indexing(.cancelled)
         case .failed(let error): error
+        case .index(.unknownName(let kind, let name, let known)): .index(.unknownName(kind, name, known: known))
         case .index(let error): .indexing(.index(error))
         case .source(.access(let reason)): .source(.access(reason))
         case .source(let error): .indexing(.source(error))

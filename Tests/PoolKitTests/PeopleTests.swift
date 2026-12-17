@@ -704,6 +704,78 @@ import Testing
         await #expect(throws: PhotoIndexError.self) { try await index.readFaces(in: screenshots) }
         #expect(index.unfinished.first { $0.kind == .faces }?.scope == screenshots)
     }
+
+    /// `indexOptions.readsFaces = false` lets `index()` finish embedding without reading faces, while `readFaces()` still works later.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func readsFacesOffSkipsFacesInIndexUntilReadFacesIsCalled() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var cfg = try config()
+        cfg.indexOptions.readsFaces = false
+        cfg.resumesUnfinishedWork = false
+        let index = PhotoIndex(config: cfg)
+
+        let indexed = try await index.index()
+        #expect(indexed.embedded == 16)
+        #expect(index.faces == .notStarted)
+        #expect(try await index.people().isEmpty)
+        #expect(index.unfinished.isEmpty)
+
+        let summary = try await index.readFaces()
+        #expect(summary.read == 16 && summary.faces == 16 && summary.groups == 2)
+        #expect(try await index.people().count == 2)
+    }
+
+    /// `person(containing:)` follows a face across naming and across regrouping that changes unnamed group ids.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func personContainingFollowsAFaceAcrossNamingAndRegrouping() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = PhotoIndex(config: try config())
+        _ = try await index.readFaces()
+
+        let groups = try await index.people()
+        #expect(groups.count == 2)
+        let firstGroup = groups[0]
+        let firstCover = try #require(firstGroup.cover)
+
+        // Matches the exact face and a slightly shifted box in the same photo.
+        let foundUnnamed = try #require(try await index.person(containing: firstCover))
+        #expect(foundUnnamed.id == firstGroup.id && foundUnnamed.name == nil)
+        let shifted = PersonFace(
+            photo: firstCover.photo,
+            box: FaceBox(x: firstCover.box.x + 0.02, y: firstCover.box.y + 0.02, width: firstCover.box.width, height: firstCover.box.height))
+        #expect(try await index.person(containing: shifted)?.id == firstGroup.id)
+
+        // Naming retires the unnamed `g...` id; `person(containing:)` follows the same face to the named person.
+        try await index.name(firstGroup, as: "Maya")
+        let foundNamed = try #require(try await index.person(containing: firstCover))
+        #expect(foundNamed.name == "Maya" && foundNamed.id != firstGroup.id)
+        #expect(try await index.search(photos(of: [foundNamed.id])).matches.count == 8)
+
+        // Rejecting a face from the second unnamed group regroups and returns a fresh summary for a remaining face.
+        let secondGroup = try #require(try await index.people().first { $0.name == nil })
+        let secondFaces = try await index.faces(of: secondGroup)
+        let kept = secondFaces[0]
+        let rejected = secondFaces[1]
+        try await index.reject(rejected, from: secondGroup)
+        let afterReject = try #require(try await index.person(containing: kept))
+        #expect(afterReject.name == nil && afterReject.photoCount == 7)
+        #expect(try await index.person(containing: rejected) == nil)
+        // The returned summary carries the current revision and faces, so edits against it succeed.
+        try await index.name(afterReject, as: "Leo")
+        #expect(try await index.person(containing: kept)?.name == "Leo")
+
+        // Unknown photo / unknown box returns nil.
+        let missing = PersonFace(photo: "photo-999", box: FaceBox(x: 0.1, y: 0.1, width: 0.2, height: 0.2))
+        #expect(try await index.person(containing: missing) == nil)
+    }
+
+    /// Without `config.faces`, `person(containing:)` throws `not_supported`.
+    @Test @available(macOS 26, iOS 26, visionOS 26, *) func personContainingWithoutFacesThrowsNotSupported() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var cfg = try config()
+        cfg.faces = nil
+        let index = PhotoIndex(config: cfg)
+        let face = PersonFace(photo: "photo-0", box: FaceBox(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        await #expect { try await index.person(containing: face) } throws: { ($0 as? PhotoIndexError)?.code == "not_supported" }
+    }
 }
 
 /// A source whose albums the test changes between listings.

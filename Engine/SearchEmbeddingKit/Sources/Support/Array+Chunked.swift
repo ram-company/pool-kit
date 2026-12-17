@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated extension Array {
+package nonisolated extension Array {
     /// Consecutive slices of up to `size` elements, in order. Empty when `size` is not positive.
     func chunked(into size: Int) -> [[Element]] {
         guard size > 0 else {

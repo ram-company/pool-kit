@@ -3,16 +3,16 @@ import Foundation
 
 // MARK: - ProcessMemorySnapshot
 
-struct ProcessMemorySnapshot: Sendable, Equatable {
+package struct ProcessMemorySnapshot: Sendable, Equatable {
 
     // MARK: Properties
 
-    let footprintBytes: UInt64? // task_vm_info.phys_footprint, the value jetsam kills on
+    package let footprintBytes: UInt64? // task_vm_info.phys_footprint, the value jetsam kills on
 
     // MARK: Static Functions
 
     /// The highest `phys_footprint` this process has reached so far.
-    static func peakFootprintBytes() -> UInt64 {
+    package static func peakFootprintBytes() -> UInt64 {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(
             MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size
@@ -27,13 +27,13 @@ struct ProcessMemorySnapshot: Sendable, Equatable {
 
     /// Bytes allocated through malloc and still live, over every zone. Unlike the footprint it drops as soon as a
     /// buffer is freed, so a before/after pair around one step measures what that step holds.
-    static func mallocBytesInUse() -> UInt64 {
+    package static func mallocBytesInUse() -> UInt64 {
         var statistics = malloc_statistics_t()
         malloc_zone_statistics(nil, &statistics)
         return UInt64(statistics.size_in_use)
     }
 
-    static func current() -> ProcessMemorySnapshot {
+    package static func current() -> ProcessMemorySnapshot {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(
             MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size

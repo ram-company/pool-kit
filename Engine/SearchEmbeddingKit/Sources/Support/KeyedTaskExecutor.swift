@@ -1,9 +1,9 @@
-import Foundation
+package import Foundation
 import Synchronization
 
 /// Coalesces concurrent async work by key: callers for a key with work already
 /// in flight await the existing task instead of starting duplicate work.
-nonisolated final class KeyedTaskExecutor<
+package nonisolated final class KeyedTaskExecutor<
     Key: Hashable & Sendable,
     Success: Sendable,
     Failure: Error,
@@ -22,12 +22,12 @@ nonisolated final class KeyedTaskExecutor<
 
     // MARK: Lifecycle
 
-    init() { }
+    package init() { }
 
     // MARK: Functions
 
     @discardableResult
-    func run(for key: Key,
+    package func run(for key: Key,
              priority: TaskPriority? = nil,
              @_inheritActorContext operation: @escaping @isolated(any) @Sendable () async throws(Failure)
                  -> Success) async throws(Failure) -> Success {

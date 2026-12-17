@@ -121,7 +121,11 @@ public final class Embedder {
     /// takes 0.13 s. Nil keeps the app's scene-based choice.
     nonisolated let textComputeModeOverride: IndexingComputeMode?
 
-    nonisolated let inferenceScheduler: InferenceScheduler
+    package nonisolated static var siglip2CorpusSignature: String {
+        SigLIP2BasePatch16_224EmbeddingModel.modelCorpusSignature
+    }
+
+    package nonisolated let inferenceScheduler: InferenceScheduler
     nonisolated let model: any CoreMLEmbeddingModel
 
     private let engine: CoreMLEmbeddingEngine
@@ -275,11 +279,11 @@ public final class Embedder {
         return try await engine.embed(image: images)
     }
 
-    func prepareImageBatch(_ images: [PlatformImage]) async throws -> ImageBatchInput {
+    package func prepareImageBatch(_ images: [PlatformImage]) async throws -> ImageBatchInput {
         try await engine.prepareImageBatch(images)
     }
 
-    func runImageBatchPrediction(_ input: ImageBatchInput) async throws -> [[Float]?] {
+    package func runImageBatchPrediction(_ input: ImageBatchInput) async throws -> [[Float]?] {
         try await engine.runImageBatchPrediction(input)
     }
 

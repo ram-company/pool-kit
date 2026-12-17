@@ -1,7 +1,7 @@
 import Foundation
 import Metal
 
-extension Error {
+package extension Error {
 
     var indicatesBackgroundGPUDenial: Bool {
         var stack: [any Error] = [self]

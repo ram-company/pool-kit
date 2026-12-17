@@ -54,17 +54,40 @@ extension PhotoIndex {
         }
     }
 
+    /// `indexContinuingInBackground(title:subtitle:)`, embedding only the photos `query`'s filters leave in, as `index(in:)` does.
+    @available(iOS 26, *)
+    @available(macOS, unavailable)
+    @available(visionOS, unavailable)
+    @discardableResult
+    @concurrent public func indexContinuingInBackground(
+        title: String, subtitle: String? = nil, in query: PhotoQuery,
+    ) async throws(PhotoIndexError) -> IndexSummary {
+        try query.requireJobScope(byPerson: "Indexing a person's photos is not built yet.")
+        let filters = query.jobFilters
+        if filters == PhotoQuery() {
+            return try await indexContinuingInBackground(title: title, subtitle: subtitle, through: config.continuedProcessing)
+        }
+        var options = config.indexOptions
+        options.scopeQuery = filters
+        return try await indexContinuingInBackground(title: title, subtitle: subtitle, options: options, through: config.continuedProcessing)
+    }
+
     /// How far a pass is, in no language: "1,200 / 8,000" with the person's own digits and separators.
     static func progressLine(done: Int, of total: Int) -> String {
         "\(done.formatted()) / \(total.formatted())"
     }
 
     func indexContinuingInBackground(
-        title: String, subtitle: String?, through processing: (any ContinuedProcessing)?,
+        title: String, subtitle: String?, options baseOptions: IndexOptions? = nil, through processing: (any ContinuedProcessing)?,
         ticks tick: @escaping @Sendable () async -> Bool = { (try? await Task.sleep(for: .seconds(10))) != nil },
         stoppedAfterQuietTicks quietTicks: Int = 12,
     ) async throws(PhotoIndexError) -> IndexSummary {
-        guard let processing, let bundle = processing.bundleIdentifier else { return try await index() }
+        guard let processing, let bundle = processing.bundleIdentifier else {
+            if let baseOptions {
+                return try await index(options: baseOptions, owner: baseOptions.scopeQuery == nil ? nil : PassOwner(), origin: .app)
+            }
+            return try await index()
+        }
         let request = ContinuedRequest(
             identifier: Self.firstIndexPrefix(bundle: bundle) + "." + UUID().uuidString, title: title, subtitle: subtitle ?? "…")
         let task: any ContinuedTask
@@ -73,14 +96,18 @@ extension PhotoIndex {
         } catch .missingInfoPlistEntry(let key, let value) {
             throw .scheduling(.missingInfoPlistEntry(key: key, value: value))
         } catch {
+            if let baseOptions {
+                return try await index(options: baseOptions, owner: baseOptions.scopeQuery == nil ? nil : PassOwner(), origin: .app)
+            }
             return try await index()
         }
-        var options = config.indexOptions
+        var options = baseOptions ?? config.indexOptions
         options.loadsModelWhileListing = true
         let steps = Mutex(IndexSteps())
         let pass = Task { [options] () async -> Result<IndexSummary, PhotoIndexError> in
             do throws(PhotoIndexError) {
-                return .success(try await index(options: options, time: .continued(task), origin: .app) { status in
+                return .success(try await index(
+                    options: options, owner: options.scopeQuery == nil ? nil : PassOwner(), time: .continued(task), origin: .app) { status in
                     guard let counts = steps.withLock({ $0.after(status) }) else { return }
                     let line = if case .embedding(let photos, _) = status {
                         Self.progressLine(done: photos.total - photos.remaining, of: photos.total)

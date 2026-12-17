@@ -3,7 +3,7 @@ import PoolDownloads
 import PoolDownloadsTesting
 @_spi(PoolCLI) import PoolModels
 @_spi(PoolCLI) @testable import PoolModelsSigLIP
-import SearchEngineKit
+import SearchEmbeddingKit
 import Synchronization
 import Testing
 

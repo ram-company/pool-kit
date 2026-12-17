@@ -14,23 +14,23 @@ import Foundation
 /// `EmbedderError.modelResourcesMissing` when the selected installed version
 /// cannot be loaded or does not carry usable class metadata.
 @EmbeddingActor
-final class CategoryClassifier {
+package final class CategoryClassifier {
 
     // MARK: Types
 
-    struct Prediction: Sendable {
+    package struct Prediction: Sendable {
         /// Top-1 class name, taken from the model's baked-in class list.
-        let category: String
+        package let category: String
         /// Top-1 softmax probability.
-        let confidence: Float
+        package let confidence: Float
         /// Top-1 minus top-2 probability - feeds the conservative gate.
-        let margin: Float
+        package let margin: Float
     }
 
     // MARK: Static Properties
 
     /// Matches the flexible batch upper bound baked into the exported model.
-    nonisolated static let maxBatchSize = 512
+    package nonisolated static let maxBatchSize = 512
 
     /// Resolves `category_classifier.mlmodelc` from the installed model assets.
     nonisolated private static let modelName = "category_classifier"
@@ -48,13 +48,13 @@ final class CategoryClassifier {
 
     // MARK: Lifecycle
 
-    nonisolated init(inferenceScheduler: InferenceScheduler) {
+    package nonisolated init(inferenceScheduler: InferenceScheduler) {
         self.inferenceScheduler = inferenceScheduler
     }
 
     // MARK: Static Functions
 
-    nonisolated static func shouldLoadModel(hasModel: Bool,
+    package nonisolated static func shouldLoadModel(hasModel: Bool,
                                             loadedModelVersion: Int?,
                                             requestedModelVersion: Int) -> Bool {
         !hasModel || loadedModelVersion != requestedModelVersion
@@ -78,7 +78,7 @@ final class CategoryClassifier {
     /// Loads the classifier model and its class list once per asset version.
     /// Throws `EmbedderError.modelResourcesMissing` when the asset is not
     /// installed yet or carries no usable class list.
-    func prepare(modelVersion: Int) async throws {
+    package func prepare(modelVersion: Int) async throws {
         guard Self.shouldLoadModel(
             hasModel: model != nil,
             loadedModelVersion: loadedModelVersion,
@@ -112,7 +112,7 @@ final class CategoryClassifier {
 
     /// Classifies L2-normalized 768-d embeddings, one prediction per input in
     /// order. Splits the work into `maxBatchSize` chunks internally.
-    func classify(_ embeddings: [[Float]], modelVersion: Int) async throws -> [Prediction] {
+    package func classify(_ embeddings: [[Float]], modelVersion: Int) async throws -> [Prediction] {
         guard !embeddings.isEmpty else {
             return []
         }

@@ -537,7 +537,7 @@ final class CoreMLEmbeddingEngine {
                 NSNumber(value: descriptor.imageSize),
             ],
             dataType: .float32,
-            maxRetainedBuffers: IndexingQueue.maxRetainedImageBatchBuffers,
+            maxRetainedBuffers: min(max(ProcessInfo.processInfo.activeProcessorCount - 1, 2), 3),
         )
         imageInputName = Self.resolveImageInputName(on: loaded, preferring: model.imageInputPreferredSubstrings)
         imageOutputFeatureName = Self.resolveOutputFeatureName(on: loaded)

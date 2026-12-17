@@ -71,7 +71,7 @@ actor SearchStore {
     // MARK: Lifecycle
 
     init(database: any DatabaseWriter,
-         corpusSignature: String = SigLIP2BasePatch16_224EmbeddingModel.modelCorpusSignature,
+         corpusSignature: String = Embedder.siglip2CorpusSignature,
          now: @escaping @Sendable () -> Date = { Date() }) {
         self.database = database
         self.corpusSignature = corpusSignature

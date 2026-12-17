@@ -9,24 +9,24 @@ import Foundation
 /// runner-up), which sidesteps SigLIP's need for absolute logit calibration;
 /// auto-album matching additionally gates on an absolute floor calibrated from
 /// member self-scores.
-struct ZeroShotScorer: Sendable {
+package struct ZeroShotScorer: Sendable {
 
-    struct Score: Sendable {
+    package struct Score: Sendable {
         /// How clearly the top category beats the next best.
-        var margin: Float {
+        package var margin: Float {
             topScore - runnerUpScore
         }
 
-        let category: String
-        let topScore: Float
-        let runnerUpScore: Float
+        package let category: String
+        package let topScore: Float
+        package let runnerUpScore: Float
     }
 
-    static var empty: ZeroShotScorer {
+    package static var empty: ZeroShotScorer {
         ZeroShotScorer(concepts: [], prototypes: [], dimension: 0)
     }
 
-    var isEmpty: Bool {
+    package var isEmpty: Bool {
         concepts.isEmpty
     }
 
@@ -35,7 +35,7 @@ struct ZeroShotScorer: Sendable {
     private let transposedPrototypes: [Float]
     private let dimension: Int
 
-    init(concepts: [Concept], prototypes: [Float], dimension: Int) {
+    package init(concepts: [Concept], prototypes: [Float], dimension: Int) {
         self.concepts = concepts
         self.dimension = dimension
 
@@ -49,7 +49,7 @@ struct ZeroShotScorer: Sendable {
     }
 
     /// Scores a batch of L2-normalized embeddings, one `Score?` per input.
-    func scoreBatch(_ embeddings: [[Float]]) -> [Score?] {
+    package func scoreBatch(_ embeddings: [[Float]]) -> [Score?] {
         let count = embeddings.count
         guard count > 0, !concepts.isEmpty, dimension > 0 else {
             return Array(repeating: nil, count: count)
@@ -122,7 +122,7 @@ extension ZeroShotScorer {
     /// into one L2-normalized prototype. Concepts whose prompts produce no
     /// usable embedding are skipped.
     @EmbeddingActor
-    static func make(embedder: Embedder, concepts: [Concept]) async throws -> ZeroShotScorer {
+    package static func make(embedder: Embedder, concepts: [Concept]) async throws -> ZeroShotScorer {
         // `embed(text:)` requires the text model to be loaded; it does not load
         // on demand. Load it up front so prompt embedding does not throw.
         try await embedder.loadTextModel()
@@ -149,7 +149,7 @@ extension ZeroShotScorer {
     }
 
     @EmbeddingActor
-    static func prototype(for prompts: [String], embedder: Embedder) async throws -> [Float]? {
+    package static func prototype(for prompts: [String], embedder: Embedder) async throws -> [Float]? {
         var sum = [Float]()
         var count = 0
         for prompt in prompts {

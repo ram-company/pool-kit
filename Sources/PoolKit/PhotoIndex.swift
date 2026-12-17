@@ -243,6 +243,23 @@ public final class PhotoIndex: Sendable, Observable {
         try await starting(with: query) { () async throws(PhotoIndexError) in try await index() }
     }
 
+    /// Runs one pass that lists the library and embeds only the photos `query`'s filters leave in, newest first,
+    /// stopping once those photos are embedded instead of continuing through the rest of the library.
+    /// Its texts, order and paging are not used; a filter by person is refused, and filters that cancel each other
+    /// out are refused as `.search(.invalidQuery(…))`. When `config.faces` is set and `indexOptions.readsFaces` is
+    /// true, faces are read for the same photos only. `IndexProgress.isComplete` stays false while photos outside
+    /// `query` remain unembedded. Until it ends well, `unfinished` holds an `.index` entry with `scope` set, so
+    /// resumption continues only over those photos.
+    @discardableResult
+    @concurrent public func index(in query: PhotoQuery) async throws(PhotoIndexError) -> IndexSummary {
+        try query.requireJobScope(byPerson: "Indexing a person's photos is not built yet.")
+        let filters = query.jobFilters
+        if filters == PhotoQuery() { return try await index() }
+        var options = config.indexOptions
+        options.scopeQuery = filters
+        return try await index(options: options, owner: PassOwner(), origin: .app)
+    }
+
     /// Runs `pass` with `query` as where the directory's passes start.
     func starting(with query: PhotoQuery, _ pass: () async throws(PhotoIndexError) -> IndexSummary) async throws(PhotoIndexError) -> IndexSummary {
         try query.requireJobScope(byPerson: "Starting with a person's photos is not built yet.")
@@ -328,16 +345,33 @@ public final class PhotoIndex: Sendable, Observable {
     ) async throws(PhotoIndexError) -> IndexSummary {
         try await writer.pass(for: owner ?? (origin == .app ? self : ownPasses), time: time, open: opener(.writing), progress: progress) { [self] store, publish in
             let intents = WorkIntents(directory: config.directory)
-            // A pass that was cut goes on where it was asked to start, unless a call has named other photos since.
-            if let stored = intents.all.last(where: { $0.kind == .index })?.startingWith { writer.goOn(with: stored) }
-            let noted = NotedStart(writer.startingWith)
+            let scopeQuery = options.scopeQuery
+            // A library-wide pass that was cut goes on where it was asked to start, unless a call has named other photos since.
+            if scopeQuery == nil, let stored = intents.all.last(where: { $0.kind == .index && $0.coversLibrary })?.startingWith {
+                writer.goOn(with: stored)
+            }
+            let noted = NotedStart(scopeQuery == nil ? writer.startingWith : nil)
             // keepsCurrent's passes skip iCloud: they write no entry and end a cut pass's only once nothing waits on iCloud.
             let skipsICloud = options.remoteWorkers == 0 && config.indexOptions.remoteWorkers > 0
-            let owned = skipsICloud
-                ? intents.all.filter { $0.kind == .index } : [UnfinishedWork(kind: .index, startingWith: noted.value, started: .now)]
-            if !skipsICloud { for work in owned { intents.begin(work) } }
+            let owned: [UnfinishedWork]
+            if skipsICloud {
+                owned = intents.all.filter { $0.kind == .index && (scopeQuery == nil || $0.scope?.jobFilters == scopeQuery) }
+            } else if let scopeQuery {
+                // A narrower pass does not downgrade an unfinished library-wide pass.
+                if intents.all.contains(where: { $0.kind == .index && $0.coversLibrary }) {
+                    owned = []
+                } else {
+                    let work = UnfinishedWork(kind: .index, scope: scopeQuery, started: .now)
+                    intents.begin(work)
+                    owned = [work]
+                }
+            } else {
+                let work = UnfinishedWork(kind: .index, startingWith: noted.value, started: .now)
+                intents.begin(work)
+                owned = [work]
+            }
             // Its own entry, or the cut pass's that a pass skipping iCloud goes on with and ends: either way the one a turn is written into.
-            let entry = owned.first
+            let entry = scopeQuery == nil ? owned.first : nil
             let pass = IndexingSignposts.begin("Pass")
             defer { IndexingSignposts.end(pass) }
             do throws(PhotoIndexError) {
@@ -351,21 +385,25 @@ public final class PhotoIndex: Sendable, Observable {
                     options.loadsModelWhileListing = false
                     summary = summary.followed(by: try await onePass(store, options: options, origin: origin, publish: publish, noting: entry, noted))
                 }
-                // Faces once the photos are embedded, in the same run: never in a wake, and only from the device when the pass is.
-                let faces = summary.paused == nil && origin != .backgroundWake && options.job.isStills ? passFaces : nil
-                let owedFaces = faces.flatMap { _ in owedFacesInPass(intents) }
+                // Faces once the photos are embedded, in the same run: never in a wake, skipped when `readsFaces` is off.
+                let faces = summary.paused == nil && origin != .backgroundWake && options.job.isStills && options.readsFaces ? passFaces : nil
+                let faceScope = scopeQuery ?? PhotoQuery()
+                let owedFaces = faces.flatMap { _ in owedFacesInPass(intents, scope: faceScope) }
                 if summary.paused == nil, !skipsICloud || summary.unavailable == 0 {
                     owned.forEach(intents.end)
-                    writer.endStart(noted.value)
+                    if scopeQuery == nil { writer.endStart(noted.value) }
                 }
                 if let pause = summary.paused { IndexingSignposts.paused(pause, left: summary.progress.remaining) }
                 if let faces {
-                    summary.paused = try await facesInPass(store, setup: faces, owned: owedFaces, network: options.remoteWorkers > 0, origin: origin, publish: publish)
+                    summary.paused = try await facesInPass(
+                        store, setup: faces, scopeQuery: faceScope, owned: owedFaces, network: options.remoteWorkers > 0, origin: origin, publish: publish)
                 }
                 return .success(summary)
             } catch PhotoIndexError.index(.cancelled) {
                 return .failure(.indexing(.cancelled))
             } catch {
+                // A scoped pass refused for an unknown album/place/event leaves no entry behind.
+                if scopeQuery != nil, !error.isRetryable { owned.forEach(intents.end) }
                 return .failure(error)
             }
         }
@@ -389,7 +427,12 @@ public final class PhotoIndex: Sendable, Observable {
         var options = options
         options.pause = await powerCheck(origin: origin)
         options.heard = { [writer] in writer.heardWork() }
-        options.startingWith = startOrder(in: store, noting: entry, noted)
+        if let scopeQuery = options.scopeQuery {
+            options.scope = { () throws(IndexError) in try store.settled(scopeQuery) }
+            options.startingWith = nil
+        } else {
+            options.startingWith = startOrder(in: store, noting: entry, noted)
+        }
         try saveRegisteredWatches(in: store)
         let indexer = try indexer(on: store)
         let summary = try await following(indexer, publish: publish) { await self.pass(indexer, options: options) }.get()

@@ -279,7 +279,7 @@ enum Resumption {
         let maintained = index.keepsCurrent && scheduler?.bundleIdentifier.flatMap { Maintenance.existing(identifier: Maintenance.identifier(bundle: $0)) } != nil
         // With keepsCurrent on, the activation pass reads text and faces; this owns only the pass.
         let owned = { index.unfinished.filter { !maintained || $0.kind == .index }.count }
-        let owesPass = index.unfinished.contains { $0.kind == .index }
+        let passEntry = index.unfinished.first { $0.kind == .index }
         let ownedBefore = owned()
         guard ownedBefore > 0 else { return .done }
         let before = await index.storedProgress()
@@ -292,9 +292,18 @@ enum Resumption {
         }
         // Started while the app is open: each job's writer asks for the time to finish should the person leave.
         IndexingSignposts.started("Resumption")
-        if owesPass {
+        if let passEntry {
+            var options = index.config.indexOptions
+            if let scope = passEntry.scope, scope.jobFilters != PhotoQuery() {
+                options.scopeQuery = scope.jobFilters
+            }
             let result: Result<IndexSummary, PhotoIndexError>
-            do throws(PhotoIndexError) { result = .success(try await index.index(options: index.config.indexOptions, origin: .poolKit)) } catch { result = .failure(error) }
+            do throws(PhotoIndexError) {
+                result = .success(try await index.index(
+                    options: options, owner: options.scopeQuery == nil ? nil : PassOwner(), origin: .poolKit))
+            } catch {
+                result = .failure(error)
+            }
             IndexingSignposts.ended("Resumption", result)
             switch result {
             case .success(let summary) where summary.paused != nil: return owned() > 0 ? .paused : .done

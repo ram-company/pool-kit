@@ -148,6 +148,28 @@ try await photos.index(startingWith: favourites)
 - The query's texts, order and paging are not used. A filter by person throws `not_supported`; filters that cancel each other out throw `search.invalid_query`.
 - `indexContinuingInBackground(title:subtitle:startingWith:)` does the same for a first index the person starts (iOS 26).
 
+## Index only a subset
+
+`index(in:)` lists the library and embeds only the photos `query`'s filters leave in, newest first, then stops instead of continuing through the rest of the library.
+
+```swift
+// Embed only this year's photos.
+var thisYear = PhotoQuery()
+thisYear.from = startOfYear
+try await photos.index(in: thisYear)
+
+// Embed only one album.
+var trip = PhotoQuery()
+trip.albums = ["Summer 2026"]
+try await photos.index(in: trip)
+```
+
+- When `config.faces` is set and `indexOptions.readsFaces` is true, faces are read for the same matching photos only.
+- `IndexProgress.isComplete` stays false while photos outside the query remain unembedded.
+- Until the pass finishes, `unfinished` records the query in `UnfinishedWork.scope`, so automatic resumption continues only over those photos.
+- The query's texts, order and paging are not used. A filter by person throws `not_supported`; filters that cancel each other out or name an unknown album, place or event throw `search.invalid_query` or the matching index error.
+- `indexContinuingInBackground(title:subtitle:in:)` does the same for a continued background pass (iOS 26).
+
 ## Stop and resume
 
 Cancel the task that called `index()`. The call throws `indexing.cancelled` (the case `.indexing(.cancelled)`, whatever was under way), also when you cancel after `.ready` while auto albums still run. A cancel that comes after the pass has finished its work can still return its summary. The pass writes nothing more and rolls back what it was writing, so nothing saved is lost. A listing of the Photos library that was under way stops too, and is never saved as if it were the whole library. The next `index()` resumes from the last saved batch: it embeds only the photos that have no vector for their current pixels, the ones the stopped pass never reached and the batches it was still encoding (one with the standard setup on iOS and visionOS, one per encoder in `IndexOptions.encoders` otherwise). While the app is open, PoolKit tries a stopped pass again by itself after a short wait, unless `config.resumesUnfinishedWork` is off (see below).
@@ -242,7 +264,7 @@ An app with its own picture pipeline gives any `ImageLoading` instead. The sourc
 
 ## Options
 
-`PoolConfig.indexOptions` says how a pass schedules its work: how many photos load at once (`localWorkers`, `remoteWorkers`), how many encoders run (`encoders`), whether photos that failed before are tried again (`retryFailures`) and how many photos one pass embeds at most (`limit`). The standard setup picks them by platform: on iOS and visionOS a pass runs one encoder on the Neural Engine, and on a Mac it keeps the defaults of `IndexOptions`. On iOS and visionOS the GPU is used only in the foreground, and only until the Neural Engine model's first compile after an install or update ends: see [The first load](doc:Models#The-first-load). A count set below the least a pass can run with is kept as that least: one local read, one encoder and no iCloud fetch. With `remoteWorkers` at 0 nothing is fetched from iCloud, by a pass or by `readText` and `readFaces`: photos only there stay pending, and their text and faces unread.
+`PoolConfig.indexOptions` says how a pass schedules its work: how many photos load at once (`localWorkers`, `remoteWorkers`), how many encoders run (`encoders`), whether photos that failed before are tried again (`retryFailures`), how many photos one pass embeds at most (`limit`), and whether a pass reads faces after embedding when `config.faces` is set (`readsFaces`, true by default). The standard setup picks them by platform: on iOS and visionOS a pass runs one encoder on the Neural Engine, and on a Mac it keeps the defaults of `IndexOptions`. On iOS and visionOS the GPU is used only in the foreground, and only until the Neural Engine model's first compile after an install or update ends: see [The first load](doc:Models#The-first-load). A count set below the least a pass can run with is kept as that least: one local read, one encoder and no iCloud fetch. With `remoteWorkers` at 0 nothing is fetched from iCloud, by a pass or by `readText` and `readFaces`: photos only there stay pending, and their text and faces unread.
 
 ```swift
 var config = PoolConfig.standard(directory: directory)
