@@ -115,8 +115,10 @@ Sources/PoolModels                  Interface: SearchModel and its Runtime (`.ex
                                     vector with its model's signature, and the cosine that compares two of one model)
 Sources/PoolModelsSigLIP            Implementation: Pool's SigLIP 2 export through the engine. Models installs its files from
                                     the model manifest through a Downloader, asking for every missing file at once and
-                                    placing each only once its checksum matches; SigLIPBackend reads them from the data folder
-                                    it is given, and its `gpu` says when an encoder may run on the GPU: `.always` (a second encoder,
+                                    placing each only once its checksum matches. The mark of a complete install lists its files: a whole
+                                    install counts as one of the image model alone too, and an install of that alone never shrinks the mark.
+                                    SigLIPBackend reads them from the data folder it is given (an image encoder needs the image model's
+                                    files installed, a text all of them), and its `gpu` says when an encoder may run on the GPU: `.always` (a second encoder,
                                     and a copy that embeds while the Neural Engine compiles), `.standInInForeground` (only that copy,
                                     only in the foreground: in the background it takes no batch, and a memory warning lets it go) or
                                     `.never` (one encoder, on the Neural Engine in the engine's background mode); `init(in:usesGPU:)`
@@ -225,7 +227,9 @@ Sources/PoolKit                     Composition root. Re-exports PoolSources, Po
                                     in the directory, opened on call), IndexOptions, the downloader on URLSession, the installed
                                     GeoNames places, Vision's text reader and both category labelers, with `standard(directory:)`
                                     as the default (`modelDirectory:` puts the model files in a folder of the app's choosing, which two
-                                    of its apps may share; each keeps its own index); nothing is read until a piece is used. On iOS and visionOS the standard setup indexes with
+                                    of its apps may share; each keeps its own index; `searchesText: false` installs the image model alone and no
+                                    category head, makes no labeler, and refuses every text in `ModelBackend.embed(text:)` and `watch`);
+                                    nothing is read until a piece is used. On iOS and visionOS the standard setup indexes with
                                     one encoder on the Neural Engine, and in the foreground a GPU copy embeds until the model's first
                                     compile there ends (`.standInInForeground`, never in the background; the engine's screenshot
                                     classifier still takes Core ML's default units)

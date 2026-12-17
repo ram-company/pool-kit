@@ -89,6 +89,10 @@ public enum PhotoIndexError: Error, LocalizedError {
         }
     }
 
+    /// What a config made with `searchesText: false` answers to whatever would embed a text.
+    static let searchesNoText = PhotoIndexError.notSupported(
+        "This config searches no text: make it with searchesText on, the default of PoolConfig.standard, then call prepare().")
+
     /// A model's error; missing files are `.installsNothing` for a config without an installer.
     static func lifted(_ error: ModelError, installs: Bool) -> PhotoIndexError {
         if !installs, case .notInstalled(let model) = error { return .installsNothing(model: model) }

@@ -55,6 +55,8 @@ Your app asks for access to Photos first (`PHPhotoLibrary.requestAuthorization(f
 
 To download the model once for two of your own apps, give both the same folder they can reach: `PoolConfig.standard(directory: …, modelDirectory: sharedFolder)`. Choosing and sharing that folder is your app's part; each app keeps its own index in its `directory`. Ship the same PoolKit version in both: a build with other model files fetches the files that differ.
 
+An app that only compares pictures (similar photos, groups of lookalikes, embeddings of images) can leave the text model out: `PoolConfig.standard(directory: …, searchesText: false)` downloads 93 MB instead of 376 MB. Searching by text, watches and categories need the text model; turn it on later and the index stays, and `prepare()` fetches only the rest.
+
 [Quickstart](https://docs.pool.day/quickstart) walks through each step, and [`Examples/PhotoSearch`](Examples/PhotoSearch) is a one-screen sample app with pictures, reasons and people.
 
 | Guide | What it covers |
