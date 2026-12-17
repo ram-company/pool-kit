@@ -158,7 +158,7 @@ extension Places {
     /// A two-letter country code, or a country's name in any language the system knows ("Georgia",
     /// "Грузия") or as GeoNames writes it ("Turkey", where macOS says "Türkiye"): these match by
     /// country, since the outlines hold no countries and a town may share the name.
-    public static func isCountry(_ name: String, places directory: URL) -> Bool {
+    @_spi(PoolCLI) public static func isCountry(_ name: String, places directory: URL) -> Bool {
         isCountryCode(name) || countryKeys(in: directory).contains(key(name))
     }
 

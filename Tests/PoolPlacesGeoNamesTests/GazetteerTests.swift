@@ -1,6 +1,6 @@
 import Foundation
 import PoolDownloadsTesting
-import PoolPlaces
+@_spi(PoolCLI) import PoolPlaces
 @_spi(PoolCLI) @testable import PoolPlacesGeoNames
 import PoolSources
 import Testing

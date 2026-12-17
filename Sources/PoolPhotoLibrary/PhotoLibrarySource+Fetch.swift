@@ -9,7 +9,7 @@ import Synchronization
 extension PhotoLibrarySource {
     /// The ways PhotoKit hands over one photo's pixels, for a benchmark to compare on photos that
     /// are only in iCloud.
-    public enum FetchStrategy: String, Sendable, Codable, CaseIterable {
+    @_spi(PoolCLI) public enum FetchStrategy: String, Sendable, Codable, CaseIterable {
         /// `requestImage` resized exactly: what the jobs use.
         case image
         /// `requestImage` with the fast resize, which may answer a little larger than asked.
@@ -23,7 +23,7 @@ extension PhotoLibrarySource {
         case derivative
     }
 
-    public struct Fetched: Sendable {
+    @_spi(PoolCLI) public struct Fetched: Sendable {
         public var image: CGImage
         /// Bytes PhotoKit handed over, for the strategies that give the encoded file.
         public var bytes: Int?
@@ -110,7 +110,7 @@ extension PhotoLibrarySource {
     /// or the timeout passed. Every strategy reads through the loader; the two encoded ones differ
     /// only on PhotoKit's.
     @concurrent
-    public func fetch(_ asset: PhotoRecord, shortSide: CGFloat, strategy: FetchStrategy, network: Bool, timeout: Duration) async -> Fetched? {
+    @_spi(PoolCLI) public func fetch(_ asset: PhotoRecord, shortSide: CGFloat, strategy: FetchStrategy, network: Bool, timeout: Duration) async -> Fetched? {
         if let photoKit = loader as? PhotoKitImageLoader {
             guard let resolved = try? await resolvedAsset(asset.id, timeout: timeout) else { return nil }
             let sized = PhotoKitImageLoader.sized(asset, by: resolved)
