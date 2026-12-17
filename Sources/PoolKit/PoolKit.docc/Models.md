@@ -36,7 +36,14 @@ Until `prepare()` has run, a call that needs the model throws `model.not_install
 
 ## The first load
 
-The first time the search model loads after your app is installed or updated, Core ML compiles it for the device; later loads are quick. `prepare()` does that load, so the person waits for it with the download rather than at the first pass or search. It does not wait for the whole download: the compile needs only the image model's files, so it starts as soon as those are placed and checked and runs beside the rest of the download. `modelLoad` can therefore read `.compiling` while `modelDownload` still reads `.downloading`, and `prepare()` returns when both have ended. If the download fails while the compile is under way, `prepare()` reports the download error without waiting for the compile to finish. `photos.modelLoad` says where it stands:
+The first time the search model loads on the Neural Engine after your app is installed or updated, Core ML compiles it for the device; later loads are quick. On a Mac, and on iOS and visionOS when your app calls it in the background, `prepare()` does that load, so the person waits for it with the download rather than at the first pass or search. It does not wait for the whole download: the compile needs only the image model's files, so it starts as soon as those are placed and checked and runs beside the rest of the download. `modelLoad` can therefore read `.compiling` while `modelDownload` still reads `.downloading`, and `prepare()` returns when both have ended. If the download fails while the compile is under way, `prepare()` reports the download error without waiting for the compile to finish.
+
+On iOS and visionOS with the standard setup, `prepare()` called in the foreground does not wait for the compile. It returns once the download ends, and the first pass embeds on a GPU copy of the model while the Neural Engine model compiles, then moves to the Neural Engine when the compile ends. `modelLoad` goes from `.loading` to `.loaded` without `.compiling`. The first photos are embedded within seconds of launch instead of after the compile, and the GPU copy takes more memory while it is loaded.
+
+- The GPU copy embeds only while your app is in the foreground. A load made in the background loads the Neural Engine model directly. When the person leaves the app, the copy is kept but embeds nothing; when they come back, it embeds again until the Neural Engine model is there. A memory warning releases it.
+- On a Mac, a pass that starts before the compile ends already embeds on a CPU and GPU copy until it does.
+
+`photos.modelLoad` says where the load stands:
 
 | State | Meaning |
 |---|---|
@@ -44,10 +51,12 @@ The first time the search model loads after your app is installed or updated, Co
 | `.compiling(expected:)` | The first load since an install. Core ML says nothing while it compiles, so `expected` is when it began and when it usually ends. It can run past the end. |
 | `.loading` | A load of a model compiled before. |
 | `.loaded` | The model has loaded in this process. |
-| `.failed(error)` | The last load failed with `error`, which the call that started it threw too. |
+| `.failed(error)` | The last load failed with `error`. A pass or an embeddings call that started it threw it too; `prepare()` does not. |
 
 - A compile that fails does not fail `prepare()`: `modelLoad` reads `.failed`, and the first pass loads the model as before.
-- Cancel `prepare()` during the compile and Core ML goes on compiling while the app runs; the next call finds it done if it finished.
+- Calls of `prepare()` that overlap on one model directory share one compile and all wait for it. A failed compile reads `.failed` in `modelLoad` for each of them, and a later call tries again.
+- Cancel `prepare()` during the compile and the compile goes on while the app runs, so `modelLoad` reads `.compiling` until it ends. The next call waits for it, or finds it done.
+- Model loads take turns in a process, but a search's text model never waits behind the image model's compile. A load that has not returned after 660 s of running time gives up its turn, so the loads behind it go on.
 - `modelLoad` follows every load of the image model in the process: `prepare()`'s, a pass's and the [embeddings](doc:Search#Embeddings) calls'. When they overlap, it settles once the last one ends. A search loads only the text model, which it does not follow.
 - `ProgressView(timerInterval: expected, countsDown: false)` shows a compile as a bar that fills over the time it usually takes.
 
@@ -137,9 +146,9 @@ The photo categories file fails with its own codes: `category.download_failed`, 
 
 A cancelled or failed install never looks complete, and no file is installed before its SHA-256 matches: the next `prepare()` picks up the files that are missing.
 
-## Faster compile on the M6 and A20 Pro
+## A compile that may be faster on the M6 and A20 Pro
 
-The M6 and A20 Pro have two Neural Engines. There Core ML compiles each model twice the first time it loads, once for one engine and once split across both. PoolKit asks Core ML to compile only the split version, on one thread. This is on unless your app turns it off, and it changes nothing on other chips or for models that run on the CPU or GPU alone.
+The M6 and A20 Pro have two Neural Engines. There Core ML compiles each model twice the first time it loads, once for one engine and once split across both. PoolKit asks Core ML to compile only the split version, on one thread, which may make a model's first load faster. This is on unless your app turns it off, and it changes nothing on other chips or for models that run on the CPU or GPU alone.
 
 It goes through a Core ML option Apple does not document, the one place PoolKit uses one, and an undocumented option can draw questions in App Store review. To turn it off:
 
@@ -148,7 +157,7 @@ var config = PoolConfig.standard(directory: directory)
 config.fasterNeuralEngineCompile = false
 ```
 
-Set it before you make the `PhotoIndex`. Once a `PhotoIndex` is made with it off, it stays off for every model the process loads after that, whatever later configs say. How much faster the first load of PoolKit's models is has not been measured yet. A system that drops the option loads the models as before, and if a load with the option fails, PoolKit loads that model again without it and leaves the option off until the app quits.
+Set it before you make the `PhotoIndex`. Once a `PhotoIndex` is made with it off, it stays off for every model the process loads after that, whatever later configs say. Whether the first load of PoolKit's models is faster has not been measured. A system that drops the option loads the models as before, and if a load with the option fails, PoolKit loads that model again without it and leaves the option off until the app quits.
 
 ## Another model
 

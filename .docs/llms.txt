@@ -5,8 +5,8 @@
 > the photos show. It is the engine of the Pool app and of the `pool` command-line tool.
 
 Platforms: iOS 18, visionOS 2 and macOS 15 on Apple silicon, Swift 6.2, the standard setup and the Photos source
-included. Package: https://github.com/ram-company/pool-kit, released as tagged 0.x versions: a patch release (0.5.x) never breaks the API, though it
-may add calls, and a breaking change always raises the minor version, so pin `.upToNextMinor(from: "0.6.4")`.
+included. Package: https://github.com/ram-company/pool-kit, released as tagged 0.x versions: a patch release (0.6.x) never breaks the API, though it
+may add calls, and a breaking change always raises the minor version, so pin `.upToNextMinor(from: "0.6.5")`.
 Licence: Pool Source-Available License 1.0 (https://pool.day/sdk/license): free to build and test; production use needs a free publishable key; free up to 100,000 monthly active devices.
 
 ## Quickstart
@@ -20,7 +20,7 @@ config.publishableKey = Bundle.main.object(forInfoDictionaryKey: "PoolKitPublish
 let photos = PhotoIndex(config: config)
 try await photos.prepare()
 try await photos.index()
-let results = try await photos.search("dog on a beach")
+let results = try await photos.search(text: "dog on a beach")
 for match in results.matches { print(match.photo.id, match.score ?? 0) }
 ```
 
@@ -158,8 +158,9 @@ and in Info.plist:
   without `keepsCurrent` (`config.resumesUnfinishedWork`, on by default); with `keepsCurrent` a wake goes on
   too, reading text only from photos on the device. A kill redoes at most one batch per
   encoder; a power cut may also redo the last batches reported saved.
-- `config.power` decides when indexing may use the device: `.pauseOnLowPower` (default; Low Power Mode, critical
-  heat, serious heat on battery), `.onlyWhileCharging` (wakes also ask for the charger), `.always`, or
+- `config.power` decides when indexing may use the device: `.pauseOnLowPower` (default; serious or critical heat,
+  and Low Power Mode for the work PoolKit starts itself, never a pass the app starts), `.onlyWhileCharging` (wakes
+  also ask for the charger), `.unrestricted`, or
   `.custom { conditions in … ? .pause : .run }` over `PowerConditions`. A paused pass keeps what it embedded,
   returns `IndexSummary.paused`, and `status` is `.paused(reason, progress)`; search keeps working.
 - `lastBackgroundPass` says what the last wake did: `.finished`, `.interrupted`, `.deferred(code:)`
@@ -269,12 +270,11 @@ says to put the files in `directory` or pass an installer. `.standard(directory:
   visionOS the standard downloader refuses expensive networks.
 - The standard index lives in the directory you give, as `index.sqlite`.
 - One undocumented Core ML option: on the M6 and A20 Pro, models compile only the program split across both
-  Neural Engines. On unless the app sets `config.fasterNeuralEngineCompile = false`; an undocumented option
-  can draw questions in App Store review. Its speed gain for PoolKit's models is not measured yet.
+  Neural Engines, which may make a model's first load faster; nobody has measured it. On unless the app sets
+  `config.fasterNeuralEngineCompile = false`; App Store review may ask about an undocumented option.
 
 ## Not built yet
 
-- Searching by person through `PhotoIndex`: a query that names people throws `.notSupported`.
-- The other opt-in jobs through `PhotoIndex`: reading faces, the app that made a photo (`creators`) and
-  descriptions. Only a host with its own composition runs them, on `Indexer`.
+- The other opt-in jobs through `PhotoIndex`: the app that made a photo (`creators`) and descriptions. Only a
+  host with its own composition runs them, on `Indexer`.
 - Applying what a search text names without the person choosing it: `interpret` only offers candidates.

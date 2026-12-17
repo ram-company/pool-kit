@@ -242,7 +242,7 @@ An app with its own picture pipeline gives any `ImageLoading` instead. The sourc
 
 ## Options
 
-`PoolConfig.indexOptions` says how a pass schedules its work: how many photos load at once (`localWorkers`, `remoteWorkers`), how many encoders run (`encoders`), whether photos that failed before are tried again (`retryFailures`) and how many photos one pass embeds at most (`limit`). The standard setup picks them by platform: on iOS and visionOS a pass runs one encoder and never uses the GPU, and on a Mac it keeps the defaults of `IndexOptions`.
+`PoolConfig.indexOptions` says how a pass schedules its work: how many photos load at once (`localWorkers`, `remoteWorkers`), how many encoders run (`encoders`), whether photos that failed before are tried again (`retryFailures`) and how many photos one pass embeds at most (`limit`). The standard setup picks them by platform: on iOS and visionOS a pass runs one encoder on the Neural Engine, and on a Mac it keeps the defaults of `IndexOptions`. On iOS and visionOS the GPU is used only in the foreground, and only until the Neural Engine model's first compile after an install or update ends: see [The first load](doc:Models#The-first-load). A count set below the least a pass can run with is kept as that least: one local read, one encoder and no iCloud fetch. With `remoteWorkers` at 0 nothing is fetched from iCloud, by a pass or by `readText` and `readFaces`: photos only there stay pending, and their text and faces unread.
 
 ```swift
 var config = PoolConfig.standard(directory: directory)
@@ -327,4 +327,4 @@ What to expect from the system:
 
 A pass is safe to stop at any point, so a wake that expires loses nothing: the next one resumes.
 
-PoolKit keeps the files in the config's directory readable and writable while the device is locked, once it has been unlocked after starting. Before that first unlock the index cannot be opened, and a call throws `protected_data`, which is retryable: nothing changed, so call again after the person unlocks the device.
+PoolKit keeps its own files in the config's directory readable and writable while the device is locked, once it has been unlocked after starting. Before that first unlock the index cannot be opened, and a call throws `protected_data`, which is retryable: nothing changed, so call again after the person unlocks the device. `setKeepsCurrent(_:)` throws it too, and changes nothing.

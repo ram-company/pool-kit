@@ -55,7 +55,7 @@ Prefetching loads at a low priority and asks the source to get those pictures re
 
 ### Photos the index has not listed yet
 
-A grid of the whole Photos library shows photos taken since the last index pass. Make their record with `PhotoLibrarySource.record(for:)`: it is the record the index lists for that photo, keyed and signed the same way, so its pictures load through `PhotoIndex` and are kept under the key the index uses later.
+A grid of the whole Photos library shows photos taken since the last index pass. Make their record with `PhotoLibrarySource.record(for:)`: it is the record the index lists for that photo, keyed and signed the same way, so its pictures load through `PhotoIndex` and are kept under the key the index uses later. Its caption, keywords and rating are left empty, since Photos looks them up one photo at a time.
 
 ```swift
 let photo = PhotoLibrarySource.record(for: allPhotos.object(at: indexPath.item))  // a PHAsset from your fetch
