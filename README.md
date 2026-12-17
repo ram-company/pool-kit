@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="#install">
-    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.6.4" />
+    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.6.5" />
   </a>
   <a href="https://docs.pool.day/quickstart">
     <img src=".github/assets/chips/platforms.svg" alt="iOS 18, macOS 15 and visionOS 2" />
@@ -29,10 +29,14 @@ On an iPhone 17 Pro Max, a search over 50,000 photos takes 0.11 s.
 ## Install
 
 ```swift
-.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.6.4"))
+.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.6.5"))
 ```
 
-Add the `PoolKit` product to your target. You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. Releases are tagged 0.x versions. A patch release (0.5.x) never breaks the API, though it may add calls, and a breaking change always raises the minor version, so pin up to the next minor version, as above. The [changelog](https://docs.pool.day/versions) lists what each one changed.
+Add the `PoolKit` product to your target. You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. Releases are tagged 0.x versions. A patch release (0.6.x) never breaks the API, though it may add calls, and a breaking change always raises the minor version, so pin up to the next minor version, as above. The [changelog](https://docs.pool.day/versions) lists what each one changed.
+
+The first build asks you to trust three Swift macros that come with a dependency, SQLiteData: `PerceptionMacros`, `StructuredQueriesMacros` and `StructuredQueriesSQLiteMacros`. Xcode shows a "Trust & Enable" prompt for each; on a build machine, pass `-skipMacroValidation` to `xcodebuild`.
+
+On the M6 and A20 Pro, PoolKit sets a Core ML compile option Apple does not document, which may make a model's first load faster; nobody has measured it yet. App Store review may ask about an undocumented option. It is on by default, and `config.fasterNeuralEngineCompile = false` turns it off.
 
 Building, testing and evaluating need no key. An app in production needs a free publishable key: [Keys](https://docs.pool.day/keys).
 
@@ -66,7 +70,7 @@ To download the model once for two of your own apps, give both the same folder t
 
 ## How it works
 
-- **One vector per photo, made on the device.** A pass embeds photos with Google's SigLIP 2 through Core ML and keeps each photo's details and its vector in one SQLite file, never its pixels. On iOS and visionOS the standard setup uses the Neural Engine and the CPU, never the GPU.
+- **One vector per photo, made on the device.** A pass embeds photos with Google's SigLIP 2 through Core ML and keeps each photo's details and its vector in one SQLite file, never its pixels. On iOS and visionOS the standard setup uses the Neural Engine and the CPU. While the app is in the foreground and the Neural Engine model compiles for the first time, a copy on the GPU embeds in its place.
 - **A search is a comparison.** Your text becomes a vector with the same model, and the photos that pass the filters are ranked by how close their vectors are to it.
 - **Index once, then keep it current.** A pass resumes from the last saved batch after a stop or a relaunch, and later passes read what changed in the library instead of listing it whole.
 - **Replace any piece.** Each capability is an interface module with its implementations beside it. `PoolConfig.standard(directory:)` puts the defaults together, and your app injects its own or a fake.
@@ -140,7 +144,7 @@ On an iPhone 17 Pro Max with 50,409 photos, a first index embeds 77 photos a sec
 | `PoolScheduling` | What background work asks of the system: register a task id at launch, request a wake, hear the wake's end, and the Info.plist entries a task id needs. An app reaches it through `PhotoIndex` (`registerBackgroundTasks()`, `setKeepsCurrent(_:)`, `indexContinuingInBackground(title:subtitle:)`); only `SchedulingError` is in a plain `import PoolKit`. |
 | `PoolSchedulingBackgroundTasks` | On iOS and visionOS, that scheduler on BackgroundTasks' processing tasks, which never ask for the network. `@_spi(PoolCLI)`. |
 | `PoolSchedulingTesting` | A scheduler a test drives: wakes, expiries and app activations on demand. `@_spi(PoolCLI)`. |
-| `PoolKit` | The interfaces in one import, and `PoolConfig`, what an app builds Pool from: the Photos library, the people record as a JSON file, a face model when you set one (none by default), SigLIP 2, the index as one SQLite file, a downloader on `URLSession`, the offline places, Vision's text reader and the category labelers. An app replaces the Photos library, the model, the downloader, the thumbnails and the face model; replacing the people record, the index, the places, the text reader or the labelers is `@_spi(PoolCLI)`. On iOS and visionOS the standard setup embeds photos on the Neural Engine and the CPU, never the GPU, and downloads only on networks that are not expensive. |
+| `PoolKit` | The interfaces in one import, and `PoolConfig`, what an app builds Pool from: the Photos library, the people record as a JSON file, a face model when you set one (none by default), SigLIP 2, the index as one SQLite file, a downloader on `URLSession`, the offline places, Vision's text reader and the category labelers. An app replaces the Photos library, the model, the downloader, the thumbnails and the face model; replacing the people record, the index, the places, the text reader or the labelers is `@_spi(PoolCLI)`. On iOS and visionOS the standard setup embeds photos on the Neural Engine and the CPU, with a GPU copy in the foreground while the Neural Engine model first compiles, and downloads only on networks that are not expensive. |
 | `SearchEngineKit` | Embeds photos and text with SigLIP 2, keeps one vector per photo in SQLite, and searches by text, by a similar photo and by category. |
 | `IndexingPipelineKit` | Indexes a stream of items at least once and resumes where it stopped, with the queue, workers and store you give it. |
 
