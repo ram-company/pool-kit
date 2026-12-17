@@ -31,7 +31,7 @@ public struct PhotoLibrarySource: AssetSource {
         self.init(fetchesFromICloud: fetchesFromICloud, internals: nil, images: images)
     }
 
-    public init(fetchesFromICloud: Bool, internals: (any PhotoLibraryInternals)?, images: some ImageLoading = PhotoKitImageLoader()) {
+    @_spi(PoolCLI) public init(fetchesFromICloud: Bool, internals: (any PhotoLibraryInternals)?, images: some ImageLoading = PhotoKitImageLoader()) {
         self.init(fetchesFromICloud: fetchesFromICloud, internals: internals, images: images, library: .photoKit)
     }
 
@@ -306,16 +306,16 @@ public struct PhotoLibrarySource: AssetSource {
     public var readsDetails: Bool { ListingFields.current == .captionsAndRatings }
 
     /// Whether the people named in Photos can be read. Needs Photos access to answer.
-    public var readsNamedPeople: Bool {
+    @_spi(PoolCLI) public var readsNamedPeople: Bool {
         fullAccessInternals?.readsPeopleDatabase == true
     }
 
     /// Whether this host can read which app made a photo; without it `creator` answers `.unreadable`.
-    public var readsCreators: Bool { fullAccessInternals != nil }
+    @_spi(PoolCLI) public var readsCreators: Bool { fullAccessInternals != nil }
 
     /// Whether indexing reads Photos' small copies from disk; without Full Disk Access it asks
     /// PhotoKit for every photo and waits whenever Photos is busy. Needs Photos access to answer.
-    public var readsCopiesFromDisk: Bool {
+    @_spi(PoolCLI) public var readsCopiesFromDisk: Bool {
         fullAccessInternals?.readsLibraryFiles == true
     }
 
@@ -363,7 +363,7 @@ public struct PhotoLibrarySource: AssetSource {
         }
     }
 
-    public enum FetchStage: String, Sendable, CaseIterable {
+    @_spi(PoolCLI) public enum FetchStage: String, Sendable, CaseIterable {
         case localFull, localQuick, iCloud
     }
 
@@ -371,7 +371,7 @@ public struct PhotoLibrarySource: AssetSource {
     /// gives (it left the selection, or was deleted) throws, so it stays pending: the next listing
     /// drops it, or a pass indexes it once the person selects it again.
     @concurrent
-    public func indexingImage(for asset: PhotoRecord, side: CGFloat, stage: FetchStage, timeout: Duration) async throws(LoadTimedOut) -> CGImage? {
+    @_spi(PoolCLI) public func indexingImage(for asset: PhotoRecord, side: CGFloat, stage: FetchStage, timeout: Duration) async throws(LoadTimedOut) -> CGImage? {
         let loader = loader
         if let photoKit = loader as? PhotoKitImageLoader {
             switch try await Self.within(timeout, { [self] () async throws(ImageFailure) in

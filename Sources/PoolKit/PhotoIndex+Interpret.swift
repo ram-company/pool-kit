@@ -1,7 +1,7 @@
 public import Foundation
 @_spi(PoolCLI) public import PoolIndex
 @_spi(PoolCLI) public import PoolSearch
-import PoolPlaces
+@_spi(PoolCLI) import PoolPlaces
 @_spi(PoolCLI) import PoolSearchGrammar
 import PoolSources
 @_spi(PoolCLI) import PoolPeople

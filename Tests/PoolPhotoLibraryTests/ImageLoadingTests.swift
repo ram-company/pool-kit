@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-@testable import PoolPhotoLibrary
+@_spi(PoolCLI) @testable import PoolPhotoLibrary
 import PoolSources
 import PoolSourcesTesting
 import Synchronization

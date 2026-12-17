@@ -4,7 +4,7 @@ public import PoolSources
 /// Place names for located photos: what a place is, how names compare and which names are a
 /// country's. Where the places come from is an implementation's (`PoolPlacesGeoNames`).
 public enum Places: Sendable {
-    public struct Place: Sendable, Hashable {
+    @_spi(PoolCLI) public struct Place: Sendable, Hashable {
         public var id: Int64
         public var name: String
         /// Every name the place goes by, in any language or script.
@@ -34,14 +34,14 @@ public enum Places: Sendable {
     }
 
     /// How names compare: any case, accents and dotless i ignored ("Kadıköy" is "kadikoy").
-    public static func key(_ name: String) -> String {
+    @_spi(PoolCLI) public static func key(_ name: String) -> String {
         name.replacingOccurrences(of: "ı", with: "i")
             .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// A country's name in every language the system knows ("Грузия", "Gürcistan"), offline.
-    public static func countryNames(_ code: String) -> Set<String> {
+    @_spi(PoolCLI) public static func countryNames(_ code: String) -> Set<String> {
         Set(languages.compactMap { $0.localizedString(forRegionCode: code) })
     }
 
@@ -49,7 +49,7 @@ public enum Places: Sendable {
         .map { Locale(identifier: $0) }
 
     /// Whether `name` is a two-letter country code ("GE", "tr").
-    public static func isCountryCode(_ name: String) -> Bool {
+    @_spi(PoolCLI) public static func isCountryCode(_ name: String) -> Bool {
         name.count == 2 && Locale.Region(name.uppercased()).isISORegion
     }
 }

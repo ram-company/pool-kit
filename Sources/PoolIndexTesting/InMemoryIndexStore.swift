@@ -1,7 +1,7 @@
 @_spi(PoolCLI) public import PoolCategories
 public import PoolFaces
 @_spi(PoolCLI) public import PoolIndex
-public import PoolPlaces
+@_spi(PoolCLI) public import PoolPlaces
 public import PoolSearch
 public import PoolSources
 public import Foundation
@@ -21,7 +21,7 @@ import Synchronization
         public var failure: String?
         public var frames: [(time: Double, vector: [Float])]?
         public var framesUnreadable = false
-        public var place: Places.Place??
+        @_spi(PoolCLI) public var place: Places.Place??
         public var text: String??
         public var creatorDepth = 0
         public var creator: String?
