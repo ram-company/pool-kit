@@ -21,6 +21,42 @@ A face model sits behind two protocols in `PoolFaces`, so a model from any lab f
 
 `FaceSetup.vision(source:makeEmbedder:)` pairs Apple Vision, which finds the faces, with any `FaceEmbedder`, and groups with PoolKit's own grouping. An adapter package can give a whole setup of its own, its own grouping included.
 
+### Desert Ant Labs' Face (`PoolKitFaces`)
+
+To use Desert Ant Labs' on-device [Face](https://github.com/Desert-Ant-Labs/desert-ant-core) model with PoolKit, add the [PoolKitFaces](https://github.com/ram-company/pool-kit-faces) package beside PoolKit, pinned to the same minor version:
+
+```swift
+.package(url: "https://github.com/ram-company/pool-kit-faces", .upToNextMinor(from: "0.7.0"))
+```
+
+Face comes under Desert Ant Labs' own source-available licence ([license.desertant.com](https://license.desertant.com)), not PoolKit's. It runs without a key while you build and test locally. An app in production needs a Desert Ant API key from [platform.desertant.com](https://platform.desertant.com) (and attribution per [license.desertant.com/attribution](https://license.desertant.com/attribution)): call `DesertAnt.configure(apiKey:)` at launch before the first `readFaces()` or `index()` (see Desert Ant's [SDK setup guide](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/setup.md)).
+
+```swift
+import DesertAnt
+import PoolKit
+import PoolKitFaces
+
+// Production apps configure a Desert Ant API key at launch.
+if let apiKey = Bundle.main.object(forInfoDictionaryKey: "DAL_API_KEY") as? String, !apiKey.isEmpty {
+    DesertAnt.configure(apiKey: apiKey)
+}
+
+try await FaceSetup.downloadDesertAnt(into: directory) { fraction in
+    progress = fraction   // about 26 MB, once
+}
+
+var config = PoolConfig.standard(directory: directory)
+config.faces = .desertAnt(directory: directory)
+let photos = PhotoIndex(config: config)
+try await photos.readFaces()
+```
+
+- **Network and privacy:** the first time Face loads in a process, the Desert Ant library asks `events.desertant.com` for a licence unless a stored one still covers that model (carrying an install id, your app id, platform, and SDK/model versions — never a photo, face, or faceprint). PoolKit itself sends nothing about faces, and background wakes never load Face.
+- **Public Core ML APIs only:** on the M6 and A20 Pro, Desert Ant uses a private Core ML compile option by default. Set `DesertAnt.fasterNeuralEngineCompile = false` before the first `readFaces()` to use public interfaces only.
+
+> Note:
+> Face reading and grouping are 10x+ slower in Debug builds (`-Onone`) because Swift optimizations are off in the face and grouping packages. Measure face speed in a Release build (`-O`).
+
 ## Read faces
 
 ```swift
@@ -41,7 +77,7 @@ An app that only needs people sets `config.faces` and calls `readFaces()`: no `p
 - A photo that cannot be loaded or read now counts as `unreadable` and waits for the next call.
 - A background wake never reads faces. Call `readFaces()` or `index()` while the app is open.
 
-An app that searches and finds people calls `index()` alone. With `config.faces` set, a pass reads faces once its photos are embedded: in the same run, it reads the faces of every still but screenshots, newest first, and groups them into people, and `faces` follows it from `.reading(read:of:faces:)`: a pass sets no `.listingLibrary`.
+An app that searches and finds people calls `index()` alone. With `config.faces` set, a pass reads faces once its photos are embedded: in the same run, it reads the faces of every still but screenshots, newest first, and groups them into people, and `faces` follows it from `.reading(read:of:faces:)`: a pass sets no `.listingLibrary`. To finish embedding first and read faces on your own schedule instead, set `config.indexOptions.readsFaces = false`: `index()` then skips the face stage and returns once embedding and auto albums are done, while `readFaces()`, `people()`, and person search keep working as usual.
 
 - The power setting pauses the faces as it pauses the embedding. The pass returns with `paused` set, the faces read so far stay, and grouping waits for the run that reads the rest.
 - While the face model is not installed (`FaceSetup.isInstalled` returns false) or cannot load, the pass leaves the faces out and ends well. They stay owed in `unfinished`, and a later pass reads them. A model that cannot load sets `faces` to `.failed` with the reason. Any other face failure fails the call, with every photo it embedded saved.
@@ -54,12 +90,14 @@ let people = try await photos.people()           // named people first, then gro
 try await photos.name(people[0], as: "Maya")
 let faces = try await photos.faces(of: people[0])
 let avatar = try await photos.image(of: faces[0], fitting: CGSize(width: 180, height: 180))
+let current = try await photos.person(containing: faces[0])   // follows a face across regrouping
 try await photos.reject(faces[3], from: people[0])   // "this is not Maya"
 try await photos.merge(people[4], into: people[0])   // "these are one person"
 ```
 
 - `image(of:fitting:)` gives a face's picture for people to look at: a square around the face with a margin, upright and kept inside the photo (a face at the edge is then off centre), as large as fits the size without enlarging the photo. The photo loads once for it and is not stored: a small face in a large photo comes from a picture at most 2,048 pixels long, or four times the side asked for when that is larger. It throws `picture.missing` for a photo the person no longer shares.
 - `people()` lists the people named, most photos first, then the groups nobody named yet that are in two photos or more. A group's id, such as `g12`, holds only until faces are grouped again.
+- `person(containing:)` resolves any `PersonFace` (such as a tapped face or a group's `cover`) to the `PersonSummary` that currently holds it — whether it kept its group id, merged or split into a new group id, or was named. It returns nil if the face is ungrouped, ignored, in a hidden person, in a group of one photo, or its photo is no longer shared.
 - `reject(_:from:)` works for someone named and for a group nobody named. From a group nobody named, the face leaves before the call returns and stays out when faces are grouped again, so a wrong face can be taken out before the group is named. A group of one face cannot lose it: the call throws `people.invalid`. That call groups faces again through the same writer as `readFaces()`, so it waits for a pass your app is running.
 - Each `PersonSummary` remembers what was shown. An edit made from it throws `people.changed` once the group or the people have changed since, and writes nothing: read `people()` again.
 - A name someone else has is refused with `people.name_taken`. To say a group is someone already named, merge it into them.
@@ -84,6 +122,6 @@ query.people = [person.id]                       // "p3", or "g12" for a group n
 
 `query.peopleMatch = .any` finds photos of any of the people named, where the default `.all` asks for every one of them. With `alone`, a photo that shows only people from the list, two of them say, is still theirs alone.
 
-A group's id holds only until faces are grouped again, after `readFaces()` reads new photos or after an edit. Then the id has either gone or names the group as it is now, which may hold more faces or fewer than the row showed. Naming a group also retires its id: search by the name. Read `people()` again for the ids as they are.
+A group's id holds only until faces are grouped again, after `readFaces()` reads new photos or after an edit. Then the id has either gone or names the group as it is now, which may hold more faces or fewer than the row showed. Naming a group also retires its id: search by the name. Call `person(containing:)` with a `PersonFace` (such as the row's `cover`) to find the person or group that currently holds that face, or read `people()` again for the ids as they are.
 
 A name or id nobody goes by throws `people.unknown_person`. Without `config.faces`, a query that names someone throws `not_supported`.

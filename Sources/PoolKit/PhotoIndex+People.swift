@@ -1,4 +1,7 @@
 public import Foundation
+#if DEBUG
+import OSLog
+#endif
 @_spi(PoolCLI) public import PoolFaces
 @_spi(PoolCLI) import PoolFaceGrouping
 @_spi(PoolCLI) public import PoolIndex
@@ -304,6 +307,10 @@ extension PhotoIndex {
         return summary
     }
 
+    #if DEBUG
+    private static let warnedDebugFaces = Mutex(false)
+    #endif
+
     /// The face job over `unread` photos, with `faces` and `counts` following it.
     private func readFaces(
         _ store: OpenedIndex, unread: Int, of source: any AssetSource, in scope: PhotoQuery, through oldest: PendingCursor?,
@@ -311,6 +318,12 @@ extension PhotoIndex {
         counts: (@Sendable (_ read: Int, _ unread: Int) -> Void)?, network: Bool, pause: (@Sendable (_ remaining: Int) -> IndexPause?)?,
         alsoText: Bool, publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> FaceSummary {
+        #if DEBUG
+        if unread > 0, Self.warnedDebugFaces.withLock({ warned in guard !warned else { return false }; warned = true; return true }) {
+            Logger(subsystem: "day.pool.kit", category: "faces").notice(
+                "Reading faces in a Debug build is 10x+ slower than in Release because Swift optimizations are off. Measure face speed in a Release build.")
+        }
+        #endif
         writer.facesAre(.reading(read: 0, of: unread, faces: 0))
         publish(.readingFaces(read: 0, faces: 0))
         let done = Mutex(0)
@@ -341,24 +354,33 @@ extension PhotoIndex {
         return try result.get()
     }
 
-    /// The whole-library face entry a pass that reads faces owns, written before the pass ends its own entry so the
-    /// faces are never left unowed: an earlier pass's or a face call's over the library, or a new one. A narrower call's stays that call's.
-    func owedFacesInPass(_ intents: WorkIntents) -> UnfinishedWork? {
+    /// The face entry a pass that reads faces owns, written before the pass ends its own entry so the
+    /// faces are never left unowed: an earlier pass's or a face call's over the library, or a new one. A narrower call's
+    /// stays that call's unless this pass covers only `scope`.
+    func owedFacesInPass(_ intents: WorkIntents, scope: PhotoQuery = PhotoQuery()) -> UnfinishedWork? {
+        let filters = scope.jobFilters
+        let coversLibrary = filters == PhotoQuery()
         switch intents.all.first(where: { $0.kind == .faces }) {
         case nil:
-            let owned = UnfinishedWork(kind: .faces, scope: PhotoQuery(), started: .now)
+            let owned = UnfinishedWork(kind: .faces, scope: filters, started: .now)
             intents.begin(owned)
             return owned
-        case let entry? where entry.coversLibrary: return entry
+        case let entry? where coversLibrary && entry.coversLibrary: return entry
+        case let entry? where !coversLibrary && entry.coversLibrary && !filters.kinds.contains(.screenshot): return nil
+        case let entry? where !coversLibrary && entry.scope?.jobFilters == filters && entry.newest == nil: return entry
+        case _? where !coversLibrary:
+            let owned = UnfinishedWork(kind: .faces, scope: filters, started: .now)
+            intents.begin(owned)
+            return owned
         case _?: return nil
         }
     }
 
-    /// The pass's own face stage, once its embedding is saved: every still of the library, newest first, on the pass's
-    /// network and power rules. It ends `owned` once it ends well; a model whose files are not there yet leaves the
-    /// faces owed. Returns why the power setting paused it, or nil. Any other failure fails the pass.
+    /// The pass's own face stage, once its embedding is saved: every still matching `scopeQuery`, newest first, on the
+    /// pass's network and power rules. It ends `owned` once it ends well; a model whose files are not there yet leaves
+    /// the faces owed. Returns why the power setting paused it, or nil. Any other failure fails the pass.
     func facesInPass(
-        _ store: OpenedIndex, setup: FaceSetup, owned: UnfinishedWork?, network: Bool, origin: PowerConditions.Origin,
+        _ store: OpenedIndex, setup: FaceSetup, scopeQuery: PhotoQuery = PhotoQuery(), owned: UnfinishedWork?, network: Bool, origin: PowerConditions.Origin,
         publish: @escaping IndexWriter.Publish,
     ) async throws(PhotoIndexError) -> IndexPause? {
         guard setup.isInstalled() else {
@@ -367,7 +389,7 @@ extension PhotoIndex {
         }
         do throws(PhotoIndexError) {
             let scope: PhotoQuery
-            do throws(IndexError) { scope = try store.settled(PhotoQuery()) } catch { throw .index(error) }
+            do throws(IndexError) { scope = try store.settled(scopeQuery) } catch { throw .index(error) }
             let revision = config.photoLibrary?.changeRevision
             let pause = await powerCheck(origin: origin)
             // A model that cannot load yet (not downloaded, an adapter's own install) leaves the faces owed, not the pass failed.
@@ -410,19 +432,42 @@ extension PhotoIndex {
     /// row's `id` searches its photos through `PhotoQuery.people`; a group's id holds until faces are grouped again.
     @concurrent public func people() async throws(PhotoIndexError) -> [PersonSummary] {
         let (people, record) = try await current()
-        let named = people.people.filter { !$0.hidden }.map { view in
-            PersonSummary(
-                id: view.id, name: view.name, photoCount: view.photoRows.count, faceCount: view.faces.count,
-                cover: people.bestShots(of: view.faces, limit: 1).first.map(Self.face),
-                seen: .init(faces: [], revision: record.revision, person: Self.reference(view)))
-        }
-        let unnamed = people.groups.filter(Self.isListed).map { group in
-            PersonSummary(
-                id: Self.id(of: group), name: nil, photoCount: group.photoCount, faceCount: group.faces.count,
-                cover: people.bestShots(of: group.faces, limit: 1).first.map(Self.face),
-                seen: .init(faces: Set(group.faces.compactMap { people.faces[$0]?.anchor }), revision: record.revision, person: nil))
-        }
+        let named = people.people.filter { !$0.hidden }.map { Self.summary(for: $0, in: people, revision: record.revision) }
+        let unnamed = people.groups.filter(Self.isListed).map { Self.summary(for: $0, in: people, revision: record.revision) }
         return named + unnamed
+    }
+
+    /// The person or listed group that currently holds `face`, or nil when the face is ungrouped, ignored, in a
+    /// hidden person, in a group of one photo, or its photo is no longer shared. Use this after faces are grouped
+    /// again to follow a tapped face or a group's `cover` to its current `PersonSummary` and id.
+    @concurrent public func person(containing face: PersonFace) async throws(PhotoIndexError) -> PersonSummary? {
+        let (people, record) = try await current()
+        let found = People.Anchors(Array(people.faces.values), resolving: [face.anchor]).face(at: face.anchor)
+        guard let found else { return nil }
+        if let personID = people.facePerson[found],
+           let view = people.person(matching: personID),
+           !view.hidden
+        {
+            return Self.summary(for: view, in: people, revision: record.revision)
+        }
+        if let group = people.groups.first(where: { Self.isListed($0) && $0.faces.contains(found) }) {
+            return Self.summary(for: group, in: people, revision: record.revision)
+        }
+        return nil
+    }
+
+    private static func summary(for view: People.PersonView, in people: People, revision: Int) -> PersonSummary {
+        PersonSummary(
+            id: view.id, name: view.name, photoCount: view.photoRows.count, faceCount: view.faces.count,
+            cover: people.bestShots(of: view.faces, limit: 1).first.map(Self.face),
+            seen: .init(faces: [], revision: revision, person: Self.reference(view)))
+    }
+
+    private static func summary(for group: People.GroupView, in people: People, revision: Int) -> PersonSummary {
+        PersonSummary(
+            id: Self.id(of: group), name: nil, photoCount: group.photoCount, faceCount: group.faces.count,
+            cover: people.bestShots(of: group.faces, limit: 1).first.map(Self.face),
+            seen: .init(faces: Set(group.faces.compactMap { people.faces[$0]?.anchor }), revision: revision, person: nil))
     }
 
     /// The faces of `person`, best pictures first and one a photo while there are others, up to `limit`.

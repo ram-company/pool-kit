@@ -1,10 +1,10 @@
 import Foundation
 
-enum CoreMLPredictionError {
+package enum CoreMLPredictionError {
 
-    static let asynchronousBatchPredictionFailurePrefix =
+    package static let asynchronousBatchPredictionFailurePrefix =
         "Unable to compute the asynchronous prediction using ML Program."
 
-    static let backgroundExecutionNotPermittedMarker =
+    package static let backgroundExecutionNotPermittedMarker =
         "kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted"
 }

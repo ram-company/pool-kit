@@ -1,7 +1,7 @@
 import Foundation
 @_spi(PoolCLI) import PoolModels
 @_spi(PoolCLI) @testable import PoolModelsSigLIP
-@testable import SearchEngineKit
+@testable import SearchEmbeddingKit
 import Testing
 
 /// The GPU copy that serves the first photos while the Neural Engine version compiles.

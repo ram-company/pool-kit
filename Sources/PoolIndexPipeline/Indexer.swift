@@ -443,6 +443,14 @@ import os
     /// first of them while the rest are listed. Nil otherwise: the library is listed and saved before anything is embedded.
     private func earlyListing(of sources: [any AssetSource], options: Options) throws(IndexingError<Failure>) -> EarlyListing? {
         guard options.job.isStills else { return nil }
+        // A scope that filters by albums, events, places, categories, creators or words needs the full listing saved
+        // before it can settle against the index.
+        if let raw = options.scopeQuery,
+           !raw.albums.isEmpty || !raw.events.isEmpty || !raw.places.isEmpty || !raw.placeCandidates.isEmpty
+               || !raw.categories.isEmpty || !raw.creators.isEmpty || !raw.words.isEmpty
+        {
+            return nil
+        }
         var early = Set<String>()
         for source in sources where source is any ChunkedListing && !Self.isFolder(source) {
             if try indexed({ () throws(IndexError) in try store.listingReach(source: source.id) }) != .whole { early.insert(source.id) }
@@ -526,7 +534,7 @@ import os
             let failure = Mutex<IndexError?>(nil)
             let reach = Mutex(Reach())
             let expected = tally?.counted(source: index)
-            let chunked = Chunked(start: options.startingWith?().flatMap(ListingStart.init)) { chunk in
+            let chunked = Chunked(start: (options.scopeQuery ?? options.startingWith?()).flatMap(ListingStart.init)) { chunk in
                 guard failure.withLock({ $0 == nil }) else { return }
                 let open = ListingReach.Open(after: reach.withLock { $0.advanced(by: chunk) }, expected: expected)
                 do throws(IndexError) {
@@ -632,12 +640,20 @@ import os
 
         // The job that asked for the listing says when it is done.
         guard options.embeds else { return try listed(library, since: start) }
+        let settledScope: PhotoQuery? = if let resolve = options.scope {
+            try indexed { () throws(IndexError) in try resolve() }
+        } else {
+            nil
+        }
         // A pass with nothing to embed must not load the model to find that out: the watching service
         // runs one for every change in the library, and the Neural Engine takes 25 s to load.
         let hasWork: Bool = switch options.job {
         // The count first: finding that nothing is pending with the paged query scans and sorts every photo.
         case .stills: try indexed { () throws(IndexError) in
             guard try store.remaining() > 0 else { return false }
+            if let settledScope {
+                return try self.hasPendingEmbeddings(matching: settledScope, from: sourceIDs)
+            }
             return try !store.pendingEmbeddings(from: sourceIDs, after: nil, limit: 1).isEmpty
         }
         case .videoFrames(let query): try !indexed { () throws(IndexError) in try store.pendingFrames(query, from: sourceIDs, after: nil, limit: 1) }.isEmpty
@@ -657,8 +673,19 @@ import os
         state.send(.loadingModel)
         let state = state
         let encoders = try await encoders(preloaded ?? load()) { state.send(.loadingModel) }
-        let embedded = try await embed(byID, from: { sourceIDs }, options: options, encoders: encoders, early: nil, gate: gate)
+        let embedded = try await embed(byID, from: { sourceIDs }, options: options, scope: settledScope, encoders: encoders, early: nil, gate: gate)
         return try finished(library, embedded, since: start)
+    }
+
+    /// Whether any still matching `scope` (including its exact region filters) waits for a vector.
+    private func hasPendingEmbeddings(matching scope: PhotoQuery, from sourceIDs: Set<String>?) throws(IndexError) -> Bool {
+        var cursor: PendingCursor?
+        while true {
+            let rows = try store.pendingEmbeddings(matching: scope, from: sourceIDs, after: cursor, limit: scope.hasRegion ? Self.shortPage : 1)
+            if rows.contains(where: { scope.containsRegion($0.record) }) { return true }
+            guard let last = rows.last else { return false }
+            cursor = last.cursor
+        }
     }
 
     /// The summary of a pass that lists and stops there.
@@ -679,6 +706,11 @@ import os
         since start: ContinuousClock.Instant,
     ) async throws(IndexingError<Failure>) -> IndexSummary {
         if options.retryFailures { try indexed { () throws(IndexError) in try store.clearFailures() } }
+        let settledScope: PhotoQuery? = if let resolve = options.scope {
+            try indexed { () throws(IndexError) in try resolve() }
+        } else {
+            nil
+        }
         let byID = Dictionary(sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let library = Mutex(Library())
         let embedded = Mutex(Embedded())
@@ -703,13 +735,18 @@ import os
                         while true {
                             let arrival = await early.arrival(after: seen)
                             try Task.checkCancellation()
-                            if try preloaded != nil || !store.pendingEmbeddings(from: nil, after: nil, limit: 1).isEmpty { break }
+                            let ready = if let settledScope {
+                                try self.hasPendingEmbeddings(matching: settledScope, from: nil)
+                            } else {
+                                try preloaded != nil || !store.pendingEmbeddings(from: nil, after: nil, limit: 1).isEmpty
+                            }
+                            if ready { break }
                             guard let arrival else { return }
                             seen = arrival
                         }
                         // The model's wait shows only once the library has nothing more to say.
                         let encoders = try await self.encoders(preloaded ?? load()) { if early.isClosed { gate.library(.loadingModel) } }
-                        let done = try await self.embed(byID, from: feedable, options: options, encoders: encoders, early: early, gate: gate)
+                        let done = try await self.embed(byID, from: feedable, options: options, scope: settledScope, encoders: encoders, early: early, gate: gate)
                         embedded.withLock { $0 = done }
                     } catch {
                         // A model that cannot load must not take the listing with it: the library is saved first, as it
@@ -765,7 +802,7 @@ import os
     /// names first, then the rest, each newest first. With `early`, beside a listing that is still handing photos
     /// to the index: the lanes wait for it when they have caught up, and look once more from the top when it ends.
     private func embed(
-        _ byID: [String: any AssetSource], from sources: @escaping @Sendable () -> Set<String>, options: Options,
+        _ byID: [String: any AssetSource], from sources: @escaping @Sendable () -> Set<String>, options: Options, scope: PhotoQuery?,
         encoders: [any ImageEncoding<Failure>], early: EarlyListing?, gate: StatusGate,
     ) async throws(IndexingError<Failure>) -> Embedded {
         if Task.isCancelled { throw .cancelled }
@@ -882,7 +919,7 @@ import os
                             feed: while !Task.isCancelled {
                                 let room = options.limit.map { $0 - counters.withLock(\.scheduled) } ?? Self.page
                                 guard room > 0 else { break }
-                                let asked = job.isStills ? options.startingWith?() : nil
+                                let asked = scope == nil && job.isStills ? options.startingWith?() : nil
                                 if asked != start { (start, first, firstEnded) = (asked, nil, nil) }
                                 let limit = min(early != nil || options.startingWith != nil ? Self.shortPage : Self.page, room)
                                 let sourceIDs = sources()
@@ -900,13 +937,19 @@ import os
                                 }
                                 if page == nil {
                                     let rows: Page = switch job {
-                                    case .stills: try store.pendingEmbeddings(from: sourceIDs, after: rest, limit: limit)
+                                    case .stills:
+                                        if let scope {
+                                            try store.pendingEmbeddings(matching: scope, from: sourceIDs, after: rest, limit: limit)
+                                        } else {
+                                            try store.pendingEmbeddings(from: sourceIDs, after: rest, limit: limit)
+                                        }
                                     case .videoFrames(let query): try store.pendingFrames(query, from: sourceIDs, after: rest, limit: limit)
                                     }
                                     if let last = rows.last {
                                         rest = last.cursor
                                         page = switch job {
-                                        case .stills: rows
+                                        case .stills:
+                                            if let scope { rows.filter { scope.containsRegion($0.record) } } else { rows }
                                         case .videoFrames(let query): rows.filter { query.containsRegion($0.record) }
                                         }
                                     }

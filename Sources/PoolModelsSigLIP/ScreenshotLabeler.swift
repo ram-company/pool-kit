@@ -1,7 +1,7 @@
 public import Foundation
 @_spi(PoolCLI) public import PoolCategories
 @_spi(PoolCLI) public import PoolModels
-internal import SearchEngineKit
+internal import SearchEmbeddingKit
 import Synchronization
 
 /// The screenshot category head and zero-shot vote, trained on SigLIP 2 B/16 vectors. Reused per

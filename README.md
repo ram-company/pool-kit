@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="#install">
-    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.7.0" />
+    <img src=".github/assets/chips/swift-package.svg" alt="Swift package: pool-kit 0.7.1" />
   </a>
   <a href="https://docs.pool.day/quickstart">
     <img src=".github/assets/chips/platforms.svg" alt="iOS 18, macOS 15 and visionOS 2" />
@@ -29,12 +29,10 @@ On an iPhone 17 Pro Max, a search over 50,000 photos takes 0.11 s.
 ## Install
 
 ```swift
-.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.7.0"))
+.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.7.1"))
 ```
 
 Add the `PoolKit` product to your target. You need iOS 18, visionOS 2, or macOS 15 on Apple silicon, and Swift 6.2. Releases are tagged 0.x versions. A patch release (0.7.x) never breaks the API, though it may add calls, and a breaking change always raises the minor version, so pin up to the next minor version, as above. The [changelog](https://docs.pool.day/versions) lists what each one changed.
-
-The first build asks you to trust three Swift macros that come with a dependency, SQLiteData: `PerceptionMacros`, `StructuredQueriesMacros` and `StructuredQueriesSQLiteMacros`. Xcode shows a "Trust & Enable" prompt for each; on a build machine, pass `-skipMacroValidation` to `xcodebuild`.
 
 On the M6 and A20 Pro, PoolKit sets a Core ML compile option Apple does not document, which may make a model's first load faster; nobody has measured it yet. App Store review may ask about an undocumented option. It is on by default, and `config.fasterNeuralEngineCompile = false` turns it off.
 
@@ -123,7 +121,7 @@ On an iPhone 17 Pro Max with 50,409 photos, a first index embeds 77 photos a sec
 | `PoolDownloadsURLSession` | A downloader on `URLSession`: with the session or configuration you give it, or on a background session that goes on when the person leaves the app. |
 | `PoolDownloadsTesting` | A downloader with canned replies for tests and previews, which records what it was asked for. |
 | `PoolModels` | Search models: the catalog of models that run on the device and the signature each model's vectors are stored under. The `EmbeddingBackend`, `ImageEncoding` and tokenizer protocols a model adopts to embed photos and text are `@_spi(PoolCLI)`. |
-| `PoolModelsSigLIP` | Pool's SigLIP 2 model: installs its files through a downloader and embeds photos and text with them through `SearchEngineKit`, with or without the GPU, and labels screenshots with the engine's screenshot head. Its compute-unit choices were measured on a Mac. The backend and the screenshot labeler are `@_spi(PoolCLI)`. |
+| `PoolModelsSigLIP` | Pool's SigLIP 2 model: installs its files through a downloader and embeds photos and text with them through `SearchEmbeddingKit`, with or without the GPU, and labels screenshots with the engine's screenshot head. Its compute-unit choices were measured on a Mac. The backend and the screenshot labeler are `@_spi(PoolCLI)`. |
 | `PoolModelsCoreML` | Models converted to Core ML from their authors' weights, or brought as a folder in the same layout: checks an install against the original model, compiles and copies it, and embeds photos and text. It reads Unigram and CLIP tokenizers itself; your app hands in any other. Calibration times text in fresh processes, which only a Mac host can start, and until a model is calibrated its text runs on the GPU in the order measured on a Mac. `@_spi(PoolCLI)`. |
 | `PoolModelsTesting` | A backend that gives fixed vectors to photos and texts, for tests and previews. `@_spi(PoolCLI)`. |
 | `PoolCategories` | Auto albums: the errors of a labeler. A photo's category label, an album's summary, the gate a label passes to join its album, and the `CategoryLabeling` protocol that turns stored image vectors into labels are `@_spi(PoolCLI)`. |

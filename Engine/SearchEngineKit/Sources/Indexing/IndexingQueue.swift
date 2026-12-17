@@ -1,16 +1,16 @@
-import Foundation
+package import Foundation
 
 // MARK: - IndexingQueue
 
-enum IndexingQueue {
+package enum IndexingQueue {
 
     // MARK: Types
 
-    enum Owner: Equatable, Sendable {
+    package enum Owner: Equatable, Sendable {
         case foreground(UUID)
         case background(UUID)
 
-        var rawValue: String {
+        package var rawValue: String {
             switch self {
             case .foreground(let id):
                 "\(IndexingQueue.processOwnerPrefix)-foreground-\(id.uuidString)"
@@ -20,19 +20,19 @@ enum IndexingQueue {
         }
     }
 
-    enum OwnerContext: Equatable, Sendable {
+    package enum OwnerContext: Equatable, Sendable {
         case foreground
         case background
     }
 
     // MARK: Static Properties
 
-    static let maxRetainedImageBatchBuffers = min(
+    package static let maxRetainedImageBatchBuffers = min(
         max(ProcessInfo.processInfo.activeProcessorCount - 1, 2),
         3,
     )
-    static let maxConcurrentAssetPreparations = 10
-    static let assetLeaseDuration: TimeInterval = 120
+    package static let maxConcurrentAssetPreparations = 10
+    package static let assetLeaseDuration: TimeInterval = 120
 
     private static let ownerPrefix = "pool-local-search"
     /// A launch-scoped namespace distinguishes live in-process owners from
@@ -41,7 +41,7 @@ enum IndexingQueue {
 
     // MARK: Static Functions
 
-    static func makeOwner(context: OwnerContext) -> Owner {
+    package static func makeOwner(context: OwnerContext) -> Owner {
         switch context {
         case .foreground:
             .foreground(UUID())
@@ -50,7 +50,7 @@ enum IndexingQueue {
         }
     }
 
-    static func isOwnedByCurrentProcess(_ owner: String?) -> Bool {
+    package static func isOwnedByCurrentProcess(_ owner: String?) -> Bool {
         owner?.hasPrefix("\(processOwnerPrefix)-") == true
     }
 

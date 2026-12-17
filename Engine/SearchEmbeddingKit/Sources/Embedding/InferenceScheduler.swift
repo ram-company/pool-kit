@@ -6,7 +6,7 @@ private let signposter = OSSignposter(subsystem: "com.pool.local-search", catego
 // MARK: - InferenceScheduler
 
 @EmbeddingActor
-final class InferenceScheduler {
+package final class InferenceScheduler {
 
     // MARK: Types
 

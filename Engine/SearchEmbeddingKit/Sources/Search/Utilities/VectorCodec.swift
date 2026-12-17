@@ -1,16 +1,16 @@
 import Accelerate
-import Foundation
+package import Foundation
 
 // MARK: - VectorCodec
 
-enum VectorCodec {
-    static func data(from vector: [Float]) -> Data {
+package enum VectorCodec {
+    package static func data(from vector: [Float]) -> Data {
         vector.withUnsafeBufferPointer { buffer in
             Data(buffer: UnsafeBufferPointer(start: buffer.baseAddress, count: buffer.count))
         }
     }
 
-    static func vector(from data: Data) -> [Float] {
+    package static func vector(from data: Data) -> [Float] {
         let count = data.count / MemoryLayout<Float>.stride
         return data.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.bindMemory(to: Float.self).baseAddress else {
@@ -20,13 +20,13 @@ enum VectorCodec {
         }
     }
 
-    static func normalized(_ vector: [Float]) -> [Float] {
+    package static func normalized(_ vector: [Float]) -> [Float] {
         var copy = vector
         normalizeInPlace(&copy)
         return copy
     }
 
-    static func normalizeInPlace(_ vector: inout [Float]) {
+    package static func normalizeInPlace(_ vector: inout [Float]) {
         guard !vector.isEmpty else {
             return
         }
@@ -42,7 +42,7 @@ enum VectorCodec {
         }
     }
 
-    static func dot(_ lhs: [Float], _ rhs: [Float]) -> Float {
+    package static func dot(_ lhs: [Float], _ rhs: [Float]) -> Float {
         guard lhs.count == rhs.count, !lhs.isEmpty else {
             return 0
         }
@@ -51,7 +51,7 @@ enum VectorCodec {
         return result
     }
 
-    static func normalizedCentroid(of embeddings: [[Float]]) -> [Float]? {
+    package static func normalizedCentroid(of embeddings: [[Float]]) -> [Float]? {
         guard let dimension = embeddings.first?.count, dimension > 0 else {
             return nil
         }

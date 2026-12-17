@@ -5,9 +5,14 @@ import Foundation
 /// A zero-shot concept: a category (matching a head class, or "Other") with its
 /// SigLIP text prompts. The score for a photo is the max cosine across the
 /// prompts, so visual variants of one category stay together.
-struct Concept: Sendable {
-    let category: String
-    let prompts: [String]
+package struct Concept: Sendable {
+    package let category: String
+    package let prompts: [String]
+
+    package init(category: String, prompts: [String]) {
+        self.category = category
+        self.prompts = prompts
+    }
 }
 
 // MARK: - CategoryPrompts
@@ -18,12 +23,12 @@ struct Concept: Sendable {
 /// Category names match the head's classes so the two votes compare directly;
 /// "Other" is a generic competitor so a photo matching no real category does not
 /// win a class by default.
-enum CategoryPrompts {
+package enum CategoryPrompts {
     /// Bump whenever the prompts below change so already-scored photos get
     /// re-scored with the new prompts on the next pass.
-    static let revision = 1
+    package static let revision = 1
 
-    static let concepts: [Concept] = [
+    package static let concepts: [Concept] = [
         Concept(category: "Music", prompts: [
             "a music streaming app like Spotify",
             "a now playing screen with playback controls and a progress bar",

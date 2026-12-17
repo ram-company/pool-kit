@@ -1,4 +1,4 @@
-@preconcurrency import CoreML
+@preconcurrency package import CoreML
 import Foundation
 
 // MARK: - ImageBatchInput
@@ -9,9 +9,9 @@ import Foundation
 /// hands ownership of that buffer from packer → predictor strictly: while
 /// in flight, exactly one task touches it. The shared pool reclaims it
 /// only after predict completes.
-struct ImageBatchInput: @unchecked Sendable {
-    let multiArray: MLMultiArray
-    let inputName: String
-    let realCount: Int
-    let fixedBatchSize: Int
+package struct ImageBatchInput: @unchecked Sendable {
+    package let multiArray: MLMultiArray
+    package let inputName: String
+    package let realCount: Int
+    package let fixedBatchSize: Int
 }

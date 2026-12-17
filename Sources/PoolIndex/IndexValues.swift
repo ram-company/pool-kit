@@ -113,6 +113,9 @@ public struct IndexOptions: Sendable {
     public var encoders = 3 { didSet { encoders = max(1, encoders) } }
     public var retryFailures = false
     public var limit: Int?
+    /// When `PoolConfig.faces` is set, whether `index()` reads and groups faces after embedding.
+    /// Set to `false` to finish indexing first and call `readFaces()` separately.
+    public var readsFaces = true
     @_spi(PoolCLI) public var job = IndexJob.stills
     /// Asked before a pass starts, once the library is listed, and before each photo it loads, with the photos
     /// left to embed: a reason stops the pass after the loads and batches in flight, and it returns with
@@ -123,6 +126,13 @@ public struct IndexOptions: Sendable {
     /// first. The query is settled for the index it is asked of; its texts, order and paging are not used. Nil, or
     /// a nil answer, starts with the newest.
     package var startingWith: (@Sendable () -> PhotoQuery?)?
+    /// When set, the pass embeds only the photos this settled query's filters leave in, newest first, and stops there
+    /// instead of embedding the rest of the library. Asked once the library is listed (or up front when its filters need
+    /// no names from the listing).
+    package var scope: (@Sendable () throws(IndexError) -> PhotoQuery)?
+    /// The raw query behind `scope`, used to decide whether a first listing can overlap embedding and to read its dates,
+    /// kinds and favourites ahead of the rest.
+    package var scopeQuery: PhotoQuery?
     /// Loads the model while the library is listed, for a pass the person asked for: a pass with nothing
     /// to embed then loads it for nothing.
     package var loadsModelWhileListing = false

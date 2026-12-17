@@ -1,4 +1,4 @@
-@testable import SearchEngineKit
+@testable import SearchEmbeddingKit
 import Testing
 
 /// Model loads take turns; a Core ML load cannot be cancelled, so one that never returns must not keep its turn for good.

@@ -112,15 +112,12 @@ let package = Package(
             swiftSettings: engineSwiftSettings
         ),
         .target(
-            name: "SearchEngineKit",
+            name: "SearchEmbeddingKit",
             dependencies: [
                 "IndexingPipelineKit",
                 "Sentencepiece",
-                .product(name: "GRDB", package: "GRDB.swift"),
-                .product(name: "SQLiteData", package: "sqlite-data"),
-                .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
             ],
-            path: "Engine/SearchEngineKit",
+            path: "Engine/SearchEmbeddingKit",
             sources: ["Sources"],
             resources: [
                 .copy("Resources/ModelAssets/siglip2_tokenizer.model"),
@@ -128,6 +125,22 @@ let package = Package(
             ],
             swiftSettings: engineSwiftSettings,
             linkerSettings: [.linkedLibrary("c++")]
+        ),
+        .target(
+            name: "SearchEngineKit",
+            dependencies: [
+                "IndexingPipelineKit",
+                "SearchEmbeddingKit",
+                .product(name: "GRDB", package: "GRDB.swift"),
+                .product(name: "SQLiteData", package: "sqlite-data"),
+                .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
+            ],
+            path: "Engine/SearchEngineKit",
+            sources: ["Sources"],
+            resources: [
+                .copy("PrivacyInfo.xcprivacy"),
+            ],
+            swiftSettings: engineSwiftSettings
         ),
         // An interface holds protocols, values and errors on system frameworks only; an implementation
         // depends on interfaces only, never on another implementation.
@@ -160,7 +173,7 @@ let package = Package(
         .target(name: "PoolDownloadsURLSession", dependencies: ["PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolDownloadsTesting", dependencies: ["PoolDownloads"], swiftSettings: strict),
         .target(name: "PoolModels", swiftSettings: strict),
-        .target(name: "PoolModelsSigLIP", dependencies: ["PoolModels", "PoolDownloads", "PoolCategories", "SearchEngineKit"], swiftSettings: strict),
+        .target(name: "PoolModelsSigLIP", dependencies: ["PoolModels", "PoolDownloads", "PoolCategories", "SearchEmbeddingKit"], swiftSettings: strict),
         .target(name: "PoolModelsCoreML", dependencies: ["PoolModels", "PoolDownloads", "IndexingPipelineKit"], swiftSettings: strict),
         .target(name: "PoolModelsTesting", dependencies: ["PoolModels"], swiftSettings: strict),
         .target(name: "PoolCategories", swiftSettings: strict),
@@ -236,7 +249,7 @@ let package = Package(
             name: "PoolDownloadsURLSessionTests", dependencies: ["PoolDownloadsURLSession", "PoolDownloads", "PoolModelsSigLIP", "PoolModels"],
             swiftSettings: strict),
         .testTarget(name: "PoolModelsTests", dependencies: ["PoolModels", "PoolModelsTesting"], swiftSettings: strict),
-        .testTarget(name: "PoolModelsSigLIPTests", dependencies: ["PoolModelsSigLIP", "PoolModels", "PoolDownloads", "PoolDownloadsTesting", "SearchEngineKit"], swiftSettings: strict),
+        .testTarget(name: "PoolModelsSigLIPTests", dependencies: ["PoolModelsSigLIP", "PoolModels", "PoolDownloads", "PoolDownloadsTesting", "SearchEmbeddingKit"], swiftSettings: strict),
         .testTarget(name: "PoolModelsCoreMLTests", dependencies: ["PoolModelsCoreML", "PoolModels", "PoolDownloads"], swiftSettings: strict),
         .testTarget(name: "PoolCategoriesHeadTests", dependencies: ["PoolCategoriesHead", "PoolCategories", "PoolDownloads", "PoolDownloadsTesting"], swiftSettings: strict),
         .testTarget(name: "PoolProfileTests", dependencies: ["PoolProfile"], swiftSettings: strict),

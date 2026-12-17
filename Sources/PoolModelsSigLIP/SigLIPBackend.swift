@@ -1,7 +1,7 @@
 public import CoreGraphics
 public import Foundation
 @_spi(PoolCLI) public import PoolModels
-internal import SearchEngineKit
+internal import SearchEmbeddingKit
 #if canImport(UIKit)
 internal import UIKit
 #endif

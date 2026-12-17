@@ -2,7 +2,7 @@ public import Foundation
 public import PoolDownloads
 public import PoolModels
 import Synchronization
-internal import SearchEngineKit
+internal import SearchEmbeddingKit
 
 /// Pool's SigLIP 2 files, each fetched from its pinned address and checked against the SHA-256 pinned here.
 public enum Models: Sendable {

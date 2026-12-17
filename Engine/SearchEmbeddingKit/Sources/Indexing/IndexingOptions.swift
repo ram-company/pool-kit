@@ -9,7 +9,7 @@ public enum IndexingBudget: Equatable, Sendable {
     case unlimited
     case maximumAssetCount(Int)
 
-    var maximumAssetCount: Int? {
+    package var maximumAssetCount: Int? {
         switch self {
         case .unlimited:
             nil
