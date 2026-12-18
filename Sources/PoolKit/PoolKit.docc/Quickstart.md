@@ -21,7 +21,7 @@ Add on-device photo search to this app with PoolKit. First read https://docs.poo
 ## 1. Add the package
 
 ```swift
-.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.7.1"))
+.package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.7.2"))
 ```
 
 In a Swift package of your own, the whole manifest reads:
@@ -34,7 +34,7 @@ let package = Package(
     name: "MyApp",
     platforms: [.iOS(.v18), .macOS(.v15), .visionOS(.v2)],
     dependencies: [
-        .package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.7.1")),
+        .package(url: "https://github.com/ram-company/pool-kit", .upToNextMinor(from: "0.7.2")),
     ],
     targets: [
         .target(name: "MyApp", dependencies: [.product(name: "PoolKit", package: "pool-kit")]),

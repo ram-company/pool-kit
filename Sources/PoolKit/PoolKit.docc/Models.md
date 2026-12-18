@@ -34,6 +34,19 @@ The model files are 376 MB, and they live in the config's model directory. A sec
 
 Until `prepare()` has run, a call that needs the model throws `model.not_installed`.
 
+## Image model alone
+
+An app that only compares pictures needs a quarter of the download. Pass `searchesText: false` to install SigLIP 2's image model alone (93 MB instead of 376 MB) and leave out the text model and the photo categories file:
+
+```swift
+let config = PoolConfig.standard(directory: directory, searchesText: false)
+```
+
+- **What works:** `index()`, `similarTo`, `similarGroups`, `embedding(of:)` for an image or a photo, `profile(_:)`, people, and every filter except categories.
+- **What throws `not_supported`:** `search(text:)`, a query's `texts` and `excludedTexts`, `embedding(of:)` for a text, `similarities(of:to:)`, a text item in `fit(of:)`, and `watch`. No photo gets a category or an auto album.
+- **Turning text on later:** the vectors are the same, so the index stays. Call `prepare()` with `searchesText: true` to fetch only the missing files; the next pass adds categories and runs any watches waiting in the index.
+- **Shared model folders:** a whole install serves an app with `searchesText: false`, and an image-only install or repair never undoes another app's whole install.
+
 ## The first load
 
 The first time the search model loads on the Neural Engine after your app is installed or updated, Core ML compiles it for the device; later loads are quick. On a Mac, and on iOS and visionOS when your app calls it in the background, `prepare()` does that load, so the person waits for it with the download rather than at the first pass or search. It does not wait for the whole download: the compile needs only the image model's files, so it starts as soon as those are placed and checked and runs beside the rest of the download. `modelLoad` can therefore read `.compiling` while `modelDownload` still reads `.downloading`, and `prepare()` returns when both have ended. If the download fails while the compile is under way, `prepare()` reports the download error without waiting for the compile to finish.
