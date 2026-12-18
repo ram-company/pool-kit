@@ -27,10 +27,12 @@ extension PhotoIndex {
     /// Registering an id again replaces its text and sensitivity; the watch keeps its start and its inbox.
     ///
     /// `.strict`, `.standard` and `.loose` need a bar for the config's search model (SigLIP 2's are measured on public images); on a model without one
-    /// this throws `.unmeasuredBar` and registers nothing, and `.minimumScore(_:)` works with any model.
+    /// this throws `.unmeasuredBar` and registers nothing, and `.minimumScore(_:)` works with any model. A config made with
+    /// `searchesText: false` has nothing to read `text` with: this throws `.notSupported`.
     public func watch(
         _ id: String, for text: String, sensitivity: WatchSensitivity = .standard, onMatch: (@Sendable ([WatchMatch]) async -> Void)? = nil,
     ) throws(PhotoIndexError) {
+        guard config.searchesText else { throw .searchesNoText }
         guard WatchBars.minimumScore(sensitivity, model: config.model) != nil else {
             throw .unmeasuredBar(model: config.model.id)
         }
@@ -100,7 +102,8 @@ extension PhotoIndex {
     /// is asked for the watches' texts only when a photo waits.
     func checkNewPhotosAgainstWatches(in store: OpenedIndex, after summary: IndexSummary) async throws(PhotoIndexError) {
         try saveQueuedReads(in: store)
-        guard summary.paused == nil else { return }
+        // Watches an earlier config stored stay, and so do the photos waiting for them, until one that reads text runs a pass.
+        guard summary.paused == nil, config.searchesText else { return }
         let stored: [Watch]
         do throws(IndexError) { stored = try store.watches() } catch { throw .index(error) }
         guard !stored.isEmpty else { return }

@@ -40,6 +40,12 @@ The key is optional while you build and test: PoolKit never checks it in Debug b
   the config's downloader. Calling it again fetches nothing that is there. Calls on one directory run one
   at a time, also across processes (an install holds a lock file there); one cancelled while it waits
   throws `model.cancelled`.
+- `PoolConfig.standard(directory:searchesText: false)` is for an app that only compares pictures: `prepare()` then
+  installs SigLIP 2's image model alone, 93 MB instead of 376 MB. `index()`, `similarTo`, `similarGroups`,
+  `embedding(of:)` for an image, `profile` and every filter but categories work as with it on. Whatever embeds a text
+  throws `.notSupported` (code `not_supported`): `search(text:)`, a query's `texts` and `excludedTexts`, `embedding(of:)`
+  for a text, `similarities(of:to:)`, a text in `fit(of:)` and `watch`. No photo gets a category or an auto album. Turn it on
+  later and the index stays: `prepare()` fetches only the missing files, and the next pass adds the categories.
 - `index()` runs one pass over the config's photo library with the config's `IndexOptions`,
   then puts photos into auto albums. It returns an `IndexSummary`.
 - `readText(in: PhotoQuery = PhotoQuery())` reads the text in the stills the index holds that the

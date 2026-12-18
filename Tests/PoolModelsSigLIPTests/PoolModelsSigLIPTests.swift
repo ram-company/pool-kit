@@ -125,7 +125,12 @@ final class HeldDownloader: Downloader {
         let pins = try Self.pins()
         try await install(downloader())
         #expect(Models.isInstalled(in: data, pins: pins))
-        #expect(!Models.isInstalled(in: data, pins: Array(pins.dropFirst())))
+        // Fewer of the same files are there too; a file more, or another build's version of one, is not.
+        #expect(Models.isInstalled(in: data, pins: Array(pins.dropFirst())))
+        let more = Models.Pin(relativePath: "more.bin", url: Self.url("more.bin"), byteCount: 4, sha256: try Self.hash("more"))
+        #expect(!Models.isInstalled(in: data, pins: pins + [more]))
+        let other = Models.Pin(relativePath: pins[0].relativePath, url: pins[0].url, byteCount: pins[0].byteCount, sha256: try Self.hash("noisiv"))
+        #expect(!Models.isInstalled(in: data, pins: [other] + pins.dropFirst()))
 
         // An empty mark is what 0.4 wrote over these files: it counts while each file has its pinned size.
         let mark = Models.directory(in: data).appending(path: ".complete-2")

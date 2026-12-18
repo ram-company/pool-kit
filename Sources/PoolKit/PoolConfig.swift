@@ -34,6 +34,9 @@ public struct PoolConfig: Sendable {
     /// The folder the search model and the photo categories head are downloaded to and loaded from: `directory`
     /// unless `standard(directory:modelDirectory:)` was given another. Set with the pieces that read it, so it is fixed here.
     public let modelDirectory: URL
+    /// Whether the config's model reads text. Without it, what embeds a text throws `.notSupported`: searching by text
+    /// and leaving out by text, a text's embedding or fit, and watches. Set with the pieces that read it, as `modelDirectory` is.
+    public let searchesText: Bool
     /// The Photos library, or nil for a host without one.
     public var photoLibrary: (any AssetSource)?
     /// What the person said about people.
@@ -136,10 +139,12 @@ public struct PoolConfig: Sendable {
         ) async throws(PhotoIndexError) -> Void)? = nil,
         scheduler: (any BackgroundScheduler)? = nil,
         thumbnails: (any ThumbnailStore)? = nil,
-        modelDirectory: URL? = nil
+        modelDirectory: URL? = nil,
+        searchesText: Bool = true
     ) {
         self.directory = directory
         self.modelDirectory = modelDirectory ?? directory
+        self.searchesText = searchesText
         self.photoLibrary = photoLibrary
         self.people = people
         self.model = model
@@ -176,7 +181,14 @@ public struct PoolConfig: Sendable {
     /// download them once by giving the same folder, one both can reach; choosing and sharing it is the app's
     /// part. Each keeps its own index in its `directory`. Every file is placed whole once its SHA-256 matches,
     /// a file already there is not fetched again, and a model loads only from a complete install of this build's files.
-    public static func standard(directory: URL, modelDirectory: URL? = nil) -> PoolConfig {
+    ///
+    /// `searchesText: false` is for an app that only compares pictures: `prepare()` then fetches SigLIP 2's image model
+    /// alone, 93 MB instead of 376 MB. Similar photos, similar groups, pictures' embeddings, `profile(_:)` and the
+    /// filters (dates, places, kinds, people, words read in photos) work as with it on. What embeds a text throws
+    /// `.notSupported` (see `searchesText`), and no photo gets a category or an auto album, since the labelers need the
+    /// text model too. The vectors are the same, so an app that turns text on later keeps its index: the next `prepare()`
+    /// fetches only the files that are missing, and the next pass gives the photos their categories.
+    public static func standard(directory: URL, modelDirectory: URL? = nil, searchesText: Bool = true) -> PoolConfig {
         let models = modelDirectory ?? directory
         let places = directory.appending(path: Places.folderName)
         let platform = Platform.current
@@ -199,30 +211,39 @@ public struct PoolConfig: Sendable {
             downloader: platform.downloader,
             places: InstalledPlaces(directory: places),
             textReader: TextReader(),
-            makeScreenshotLabeler: { model throws(ModelError) -> (any CategoryLabeling)? in try ScreenshotLabeler(model: model, in: models)?.ready() },
+            makeScreenshotLabeler: { model throws(ModelError) -> (any CategoryLabeling)? in
+                // Its vote embeds texts, so without them nothing is labelled, whatever another install left in the folder.
+                searchesText ? try ScreenshotLabeler(model: model, in: models)?.ready() : nil
+            },
             makePhotoLabeler: { PhotoCategoryHead.installed(in: models) },
             installMissing: { model, downloader, progress throws(PhotoIndexError) in
                 guard model.isBuiltIn else { throw .model(.invalidArgument("The standard setup installs SigLIP 2 only, not \(model.id).")) }
-                try await installStandard(in: models, downloader: downloader, progress: progress)
+                // Photos are labelled only together with screenshots, so without text the categories head has no use either.
+                if searchesText {
+                    try await installStandard(in: models, downloader: downloader, progress: progress)
+                } else {
+                    try await installStandard(in: models, downloader: downloader, models: Models.imageModel(), head: nil, progress: progress)
+                }
             },
             scheduler: platform.scheduler,
-            modelDirectory: models)
+            modelDirectory: models,
+            searchesText: searchesText)
         config.continuedProcessing = platform.continuedProcessing
         return config
     }
 
-    /// SigLIP 2's files and the photo categories head, with progress over the bytes of what is missing:
-    /// all of SigLIP 2's files while its install is not complete (those already there count as done as
-    /// they are checked, so they are hashed once) and the head when it is missing. It starts at 0, ends
-    /// at that total, and reports nothing when nothing is missing.
+    /// SigLIP 2's files (`models`) and the photo categories head, with progress over the bytes of what is missing:
+    /// all of `models` while their install is not complete (those already there count as done as
+    /// they are checked, so they are hashed once) and the head, unless it is nil, when it is missing. It starts at 0,
+    /// ends at that total, and reports nothing when nothing is missing.
     static func installStandard(
         in directory: URL, downloader: some Downloader, models: [Models.Pin] = Models.published,
-        head: PhotoCategoryHead.Pin = PhotoCategoryHead.published, progress: @escaping @Sendable (_ done: Int64, _ total: Int64) -> Void,
+        head: PhotoCategoryHead.Pin? = PhotoCategoryHead.published, progress: @escaping @Sendable (_ done: Int64, _ total: Int64) -> Void,
     ) async throws(PhotoIndexError) {
         let modelsMissing = !Models.isInstalled(in: directory, pins: models)
-        let headMissing = !PhotoCategoryHead.isInstalled(in: directory, pin: head)
+        let missingHead = head.flatMap { PhotoCategoryHead.isInstalled(in: directory, pin: $0) ? nil : $0 }
         let modelBytes = modelsMissing ? models.reduce(0) { $0 + $1.byteCount } : 0
-        let total = modelBytes + (headMissing ? Int64(head.byteCount) : 0)
+        let total = modelBytes + Int64(missingHead?.byteCount ?? 0)
         guard total > 0 else { return }
         progress(0, total)
         // Reported under the lock, so the two installs' counts reach `progress` in order.
@@ -240,7 +261,7 @@ public struct PoolConfig: Sendable {
             if modelsMissing {
                 group.addTask { .models(await fetchModels(in: directory, pins: models, downloader: downloader) { done in count { $0.models = done } }) }
             }
-            if headMissing { group.addTask { .head(await fetchHead(head, downloader: downloader)) } }
+            if let missingHead { group.addTask { .head(await fetchHead(missingHead, downloader: downloader)) } }
             var fetched: (models: Result<Void, ModelError>?, head: Result<URL, CategoryError>?) = (nil, nil)
             for await part in group {
                 switch part {

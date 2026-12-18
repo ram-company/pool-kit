@@ -22,7 +22,7 @@ extension PhotoIndex {
     /// jobs keep their newest-first order. The prompts are embedded once per process and model, by a text model loaded
     /// for that alone and let go at once, so a face job does not keep the search model's text encoder.
     func likelyScores(_ store: OpenedIndex, scope: PhotoQuery, candidates: [PhotoRecord], prompts: [String]) async -> [String: Float]? {
-        guard !candidates.isEmpty, ((try? store.progress())?.embedded ?? 0) > 0 else { return nil }
+        guard config.searchesText, !candidates.isEmpty, ((try? store.progress())?.embedded ?? 0) > 0 else { return nil }
         guard let queries = await promptVectors(prompts) else { return nil }
         let start = ContinuousClock.now
         let wanted = Set(candidates.map(\.id))

@@ -34,7 +34,7 @@ extension PhotoIndex {
         }
     }
 
-    /// `text`'s embedding, as a search embeds its text.
+    /// `text`'s embedding, as a search embeds its text. A config made with `searchesText: false` throws `.notSupported`.
     @concurrent public func embedding(of text: String) async throws(PhotoIndexError) -> Embedding {
         license.noteUse()
         guard let embedding = Embedding(model: config.model.signature, values: try await model().embed(text: text)) else {

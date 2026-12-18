@@ -873,7 +873,8 @@ public final class PhotoIndex: Sendable, Observable {
         try backend.withLock { backend throws(PhotoIndexError) in
             if let backend { return backend }
             do throws(ModelError) {
-                let made = ModelBackend(base: try config.makeEmbedding(config.model), installs: installs, loads: installation)
+                let made = ModelBackend(
+                    base: try config.makeEmbedding(config.model), installs: installs, searchesText: config.searchesText, loads: installation)
                 backend = made
                 return made
             } catch {
@@ -890,6 +891,8 @@ struct ModelBackend: EmbeddingBackend {
     let base: any EmbeddingBackend<ModelError>
     /// Whether the config has an installer, which decides what missing files mean.
     let installs: Bool
+    /// Whether the config's model reads text; one that does not refuses every text here, where they all pass.
+    let searchesText: Bool
     /// Told of every image-encoder load, a pass's, an embeddings call's or `prepare()`'s compile, as it starts and ends.
     var loads: ModelInstallation?
     /// The passes' encoder load under way, which a pass after one stopped during it takes over.
@@ -931,6 +934,7 @@ struct ModelBackend: EmbeddingBackend {
     }
 
     func embed(text: String) async throws(PhotoIndexError) -> [Float] {
+        guard searchesText else { throw .searchesNoText }
         do throws(ModelError) { return try await base.embed(text: text) } catch { throw .lifted(error, installs: installs) }
     }
 

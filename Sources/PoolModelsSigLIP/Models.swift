@@ -23,7 +23,15 @@ public enum Models: Sendable {
 
     /// Every pinned file's path and SHA-256, one per line: what a complete install of these files holds in its mark.
     package static func signature(of pins: [Pin]) -> String {
-        pins.map { "\($0.relativePath) \($0.sha256)" }.sorted().joined(separator: "\n")
+        pins.map(line).sorted().joined(separator: "\n")
+    }
+
+    private static func line(of pin: Pin) -> String { "\(pin.relativePath) \(pin.sha256)" }
+
+    /// The lines of the mark in the folder: none in the empty mark of 0.4, nil where no install ever completed.
+    private static func markedLines(in data: URL) -> Set<String>? {
+        guard let mark = try? String(contentsOf: completeMarker(in: data), encoding: .utf8) else { return nil }
+        return Set(mark.split(separator: "\n").map(String.init))
     }
 
     /// Whether the folder holds a complete install of this build's files. Apps may share a model folder: one another
@@ -32,10 +40,11 @@ public enum Models: Sendable {
         isInstalled(in: data, pins: published)
     }
 
-    /// The mark names exactly `pins`, and each file is there at its pinned size; each was checked against its SHA-256 as it was placed.
+    /// The mark names every one of `pins`, and each file is there at its pinned size; each was checked against its SHA-256 as it was placed.
+    /// The mark may name more: a whole install holds the image model's files for an app that asks for those alone.
     /// An empty mark is what 0.4 wrote over the same files: it counts while every size matches, and the next install writes the list.
     package static func isInstalled(in data: URL, pins: [Pin]) -> Bool {
-        guard let mark = try? String(contentsOf: completeMarker(in: data), encoding: .utf8), mark.isEmpty || mark == signature(of: pins) else { return false }
+        guard let marked = markedLines(in: data), marked.isEmpty || marked.isSuperset(of: pins.map(line)) else { return false }
         let folder = directory(in: data)
         return pins.allSatisfy { pin in
             (try? folder.appending(path: pin.relativePath).resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) == pin.byteCount
@@ -44,11 +53,16 @@ public enum Models: Sendable {
 
     /// Points the engine at the installed files once they are this build's install. The engine keeps one list of folders for the whole process.
     public static func activate(in data: URL) throws(ModelError) {
-        guard isInstalled(in: data) else { throw .notInstalled(SearchModel.siglip2.id) }
+        try activate(in: data, pins: published)
+    }
+
+    /// Points the engine at the installed files once an install of `pins` is complete: the image encoder reads only the image model's.
+    static func activate(in data: URL, pins: [Pin]) throws(ModelError) {
+        guard isInstalled(in: data, pins: pins) else { throw .notInstalled(SearchModel.siglip2.id) }
         ModelAssetSearchPaths.setInstalledDirectories([directory(in: data)])
     }
 
-    /// The image model's files among `pins`: all a Neural Engine compile of the image encoder reads.
+    /// The image model's files among `pins`: all the image encoder reads, and all an app that searches no text installs.
     package static func imageModel(among pins: [Pin] = published) -> [Pin] {
         pins.filter { $0.relativePath.hasPrefix("siglip2_base_patch16_224_image_batch.mlmodelc/") }
     }
@@ -57,10 +71,10 @@ public enum Models: Sendable {
     /// way. Sizes first, then checksums: another build's files of the same sizes, left in a shared folder or about to
     /// be replaced by an update, are not this build's image model.
     package static func isImageModelPlaced(in data: URL, pins: [Pin] = published) -> Bool {
-        if isInstalled(in: data, pins: pins) { return true }
         let folder = directory(in: data)
         let files = imageModel(among: pins)
         guard !files.isEmpty else { return false }
+        if isInstalled(in: data, pins: files) { return true }
         let sized = files.allSatisfy { pin in
             (try? folder.appending(path: pin.relativePath).resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) == pin.byteCount
         }
@@ -83,7 +97,7 @@ public enum Models: Sendable {
     }
 
     /// Points the engine at the folder for the image model's compile alone, once `isImageModelPlaced(in:)` holds: every
-    /// other load still goes through `activate(in:)`, which refuses until the install is complete.
+    /// other load still goes through `activate`, which refuses until an install of the files it reads is complete.
     static func activateImageModel(in data: URL) {
         ModelAssetSearchPaths.setInstalledDirectories([directory(in: data)])
     }
@@ -194,7 +208,9 @@ public enum Models: Sendable {
     }
 
     /// Marks the files `fetch` placed as a complete install of `pins`, in one step: a process reading the mark meanwhile finds the old one or this.
+    /// A mark that already names them all stays: in a shared folder, an app that needs the image model alone must not undo another's whole install.
     package static func markComplete(in data: URL, pins: [Pin]) throws(ModelError) {
+        if let marked = markedLines(in: data), marked.isSuperset(of: pins.map(line)) { return }
         let marker = completeMarker(in: data)
         do {
             try Data(signature(of: pins).utf8).write(to: marker, options: .atomic)

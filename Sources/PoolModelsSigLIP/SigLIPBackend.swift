@@ -68,8 +68,9 @@ final class SigLIPImageEncoder: ImageEncoding {
 
     public var encoderOrder: [ComputeUnits] { gpu == .always ? [.neuralEngine, .gpu] : [.neuralEngine] }
 
+    /// It needs an install of the image model's files alone; `embed(text:)` needs the whole one.
     public func imageEncoder(_ units: ComputeUnits) async throws(ModelError) -> any ImageEncoding<ModelError> {
-        try Models.activate(in: data)
+        try Models.activate(in: data, pins: Models.imageModel())
         return try await loadImageEncoder(units)
     }
 
