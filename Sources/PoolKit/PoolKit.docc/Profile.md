@@ -3,7 +3,7 @@
 Read what a person's photos say about them on the device, rank your own items by how well they fit, and share only what the person approves. Experimental and not yet calibrated.
 
 > Warning:
-> Profile is experimental and not yet calibrated in PoolKit 0.6.0. The scorers were trained on public images. Probabilities use assumed rates, and stability on one library does not establish accuracy. Nothing here is a measure of accuracy for real people. The values and their names may change in a later release without a major version.
+> Profile is experimental and not yet calibrated. The scorers were trained on public images. Probabilities use assumed rates, and stability on one library does not establish accuracy. Nothing here is a measure of accuracy for real people. The values and their names may change in a later release without a major version.
 
 `PhotoIndex.profile(_:)` reads what a person's photos say about the traits of a fixed catalog: whether they have a dog, cook at home, go hiking. `PhotoIndex.fit(of:)` ranks your app's own items by how alike the person's photos are to each. Both run on the device, and nobody is asked anything to make them. Only what the person approves can leave the phone.
 
