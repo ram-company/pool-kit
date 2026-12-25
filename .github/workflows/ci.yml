@@ -128,6 +128,8 @@ jobs:
           set -euo pipefail
           echo "Lowest versions, from Package.swift: $(grep -oE '\.(iOS|macOS|visionOS)\(\.v[0-9_]+\)' Package.swift | tr '\n' ' ')"
           # The engine's packages bring macros a fresh runner has never trusted.
+          # The engine first, in an empty folder: apps take it alone, so it must not lean on the rest of the package.
+          xcodebuild build -scheme SearchEngineKit -destination "generic/platform=${{ matrix.platform }}" -derivedDataPath "$RUNNER_TEMP/devices" -skipMacroValidation CODE_SIGNING_ALLOWED=NO -quiet
           xcodebuild build-for-testing -scheme PoolKit-Package -destination "generic/platform=${{ matrix.platform }}" -derivedDataPath "$RUNNER_TEMP/devices" -skipMacroValidation CODE_SIGNING_ALLOWED=NO -quiet
 
       - name: Check every library product was built
