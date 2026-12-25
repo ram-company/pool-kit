@@ -31,6 +31,7 @@ jobs:
           swift --version
 
       # A pull request starts from the last build of `main`; `main` itself always builds from nothing.
+      # The key holds the version chip, so a pull request that prepares a release builds from nothing too.
       - name: Give each file a time made from its content
         run: python3 .github/scripts/content-times.py
 
@@ -39,8 +40,8 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .build
-          key: swift-debug-xcode-27.2-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: swift-debug-xcode-27.2-${{ hashFiles('Package.resolved') }}-
+          key: swift-debug-xcode-27.2-${{ hashFiles('Package.resolved', '.github/assets/chips/swift-package.svg') }}-${{ github.sha }}
+          restore-keys: swift-debug-xcode-27.2-${{ hashFiles('Package.resolved', '.github/assets/chips/swift-package.svg') }}-
 
       - name: Test
         run: |
@@ -55,7 +56,7 @@ jobs:
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .build
-          key: swift-debug-xcode-27.2-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: swift-debug-xcode-27.2-${{ hashFiles('Package.resolved', '.github/assets/chips/swift-package.svg') }}-${{ github.sha }}
 
       - name: Check the privacy manifests name every required-reason API
         run: .github/scripts/privacy-manifests.sh
@@ -80,6 +81,7 @@ jobs:
         run: sudo xcode-select --switch /Applications/Xcode_27.2.app
 
       # A pull request starts from the last build of `main`; `main` itself always builds from nothing.
+      # The key holds the version chip, so a pull request that prepares a release builds from nothing too.
       - name: Give each file a time made from its content
         run: python3 .github/scripts/content-times.py
 
@@ -88,8 +90,8 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .build
-          key: swift-release-xcode-27.2-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: swift-release-xcode-27.2-${{ hashFiles('Package.resolved') }}-
+          key: swift-release-xcode-27.2-${{ hashFiles('Package.resolved', '.github/assets/chips/swift-package.svg') }}-${{ github.sha }}
+          restore-keys: swift-release-xcode-27.2-${{ hashFiles('Package.resolved', '.github/assets/chips/swift-package.svg') }}-
 
       - name: Test in release mode
         run: |
@@ -102,7 +104,7 @@ jobs:
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .build
-          key: swift-release-xcode-27.2-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: swift-release-xcode-27.2-${{ hashFiles('Package.resolved', '.github/assets/chips/swift-package.svg') }}-${{ github.sha }}
 
   # A job of its own, beside the device builds: it builds the package once more, for the Simulator.
   sample-test:
