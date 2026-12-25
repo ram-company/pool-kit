@@ -168,6 +168,15 @@ import Testing
         #expect(read == ["late"])
     }
 
+    @Test func aRemovedSourceLeavesNoAlbums() throws {
+        for source in ["a", "b"] {
+            _ = try store.sync([record("\(source)1", source: source)], source: source)
+            try store.syncAlbums([PhotoAlbum(id: "trip", title: source, kind: .album, photoIDs: ["\(source)1"])], source: source)
+        }
+        #expect(try store.removeSource("a") == 1)
+        #expect(try store.albums().map(\.title) == ["b"])
+    }
+
     @Test func categoriesArePendingPerVersionAndOtherPhotosOnlyWithAPhotoHead() throws {
         var screenshot = record("screen")
         screenshot.isScreenshot = true

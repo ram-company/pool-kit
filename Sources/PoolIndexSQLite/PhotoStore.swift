@@ -584,6 +584,7 @@ extension String {
             try db.execute(sql: "DELETE FROM source_position WHERE source = ?", arguments: [id])
             try db.execute(sql: "DELETE FROM source_listed WHERE source = ?", arguments: [id])
             try db.execute(sql: "DELETE FROM listing_reach WHERE source = ?", arguments: [id])
+            try db.execute(sql: "DELETE FROM album WHERE source = ?", arguments: [id])
             try db.execute(sql: "DELETE FROM photo WHERE source = ?", arguments: [id])
             return db.changesCount
         }
