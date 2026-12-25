@@ -98,9 +98,17 @@ jobs:
 
   # The products ship in iOS and visionOS apps too; the tests above build them for macOS only.
   devices:
-    name: Build for iOS and visionOS
+    name: Build for ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: iOS
+            sdk: iphoneos
+          - platform: visionOS
+            sdk: xros
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -112,30 +120,43 @@ jobs:
           sudo xcode-select --switch /Applications/Xcode_27.2.app
           xcodebuild -showsdks
 
-      - name: Build the products
-        run: |
-          set -euo pipefail
-          # Every library product: a new one is built without a change here.
-          schemes="$(swift package dump-package | python3 -c 'import json, sys; print(" ".join(p["name"] for p in json.load(sys.stdin)["products"] if "library" in p["type"]))')"
-          [ -n "$schemes" ]
-          for platform in iOS visionOS; do
-            for scheme in $schemes; do
-              # The engine's packages bring macros a fresh runner has never trusted.
-              xcodebuild -scheme "$scheme" -destination "generic/platform=$platform" -derivedDataPath "$RUNNER_TEMP/devices" -skipMacroValidation build -quiet
-            done
-          done
-
+      # One build of the whole package: a build per product spends most of its time starting xcodebuild.
       # A test with no availability mark is an app at the package's lowest OS versions: it builds only while what it
       # calls works from there. `swift test` builds them for the lowest macOS; they run on the newest OS alone.
-      - name: Build the tests for the lowest iOS and visionOS
+      - name: Build the products and the tests for the lowest version
         run: |
           set -euo pipefail
           echo "Lowest versions, from Package.swift: $(grep -oE '\.(iOS|macOS|visionOS)\(\.v[0-9_]+\)' Package.swift | tr '\n' ' ')"
-          for platform in iOS visionOS; do
-            xcodebuild build-for-testing -scheme PoolKit-Package -destination "generic/platform=$platform" -derivedDataPath "$RUNNER_TEMP/devices" -skipMacroValidation CODE_SIGNING_ALLOWED=NO -quiet
-          done
+          # The engine's packages bring macros a fresh runner has never trusted.
+          xcodebuild build-for-testing -scheme PoolKit-Package -destination "generic/platform=${{ matrix.platform }}" -derivedDataPath "$RUNNER_TEMP/devices" -skipMacroValidation CODE_SIGNING_ALLOWED=NO -quiet
 
-      # The sample app takes the package from its own folder, as an app that adds PoolKit does.
+      - name: Check every library product was built
+        run: |
+          set -euo pipefail
+          modules="$(swift package dump-package | python3 -c 'import json, sys; print("\n".join(sorted({t for p in json.load(sys.stdin)["products"] if "library" in p["type"] for t in p["targets"]})))')"
+          [ -n "$modules" ]
+          products="$RUNNER_TEMP/devices/Build/Products/Debug-${{ matrix.sdk }}"
+          missing=0
+          for module in $modules; do
+            [ -e "$products/$module.swiftmodule" ] || { echo "::error::$module was not built for ${{ matrix.platform }}"; missing=1; }
+          done
+          echo "$(echo "$modules" | wc -l) modules checked"
+          exit "$missing"
+
+  # The sample app takes the package from its own folder, as an app that adds PoolKit does.
+  sample-build:
+    name: Build the sample app for iOS
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.2
+        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+
       - name: Build the sample app for iOS
         working-directory: Examples/PhotoSearch
         run: xcodebuild -project PhotoSearch.xcodeproj -scheme PhotoSearch -destination generic/platform=iOS -derivedDataPath "$RUNNER_TEMP/sample" -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet
