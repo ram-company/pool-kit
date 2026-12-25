@@ -129,6 +129,8 @@ import Synchronization
             }
             let gone = state.photos.values.filter { $0.record.source == source && !listed.contains($0.record.id) }.map(\.rowID)
             for row in gone { state.photos[row] = nil }
+            state.awaitingWatches.subtract(gone)
+            state.watchMatches.removeAll { gone.contains($0.rowID) }
             state.positions[source] = position
             state.reaches[source] = nil
             return SyncSummary(inserted: inserted, updated: updated, deleted: gone.count, total: records.count)
@@ -175,6 +177,8 @@ import Synchronization
             }
             let gone = next.photos.values.filter { $0.record.source == source && changes.removed.contains($0.record.id) }.map(\.rowID)
             for row in gone { next.photos[row] = nil }
+            next.awaitingWatches.subtract(gone)
+            next.watchMatches.removeAll { gone.contains($0.rowID) }
             guard next.photos.values.count(where: { $0.record.source == source }) == changes.total else { return nil }
             next.positions[source] = changes.position
             state = next
