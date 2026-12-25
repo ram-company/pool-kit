@@ -84,6 +84,8 @@ import Synchronization
     public func fail(with failure: IndexError?) { state.withLock { $0.failure = failure } }
 
     private static func insert(_ record: PhotoRecord, firstStored: Date? = nil, into state: inout State) {
+        // One row per id, as in the SQLite index.
+        guard state.rows[record.id] == nil else { return }
         state.photos[state.nextRow] = StoredPhoto(rowID: state.nextRow, record: record, firstStored: firstStored)
         state.rows[record.id] = state.nextRow
         state.nextRow += 1

@@ -49,7 +49,7 @@ import Testing
         let lookups = PhotoLibrarySource.makeLookups()
         defer { photos.release() }
         let start = ContinuousClock.now
-        for _ in 0..<8 { await Self.givenUp(photos, on: lookups) }
+        for _ in 0..<20 { await Self.givenUp(photos, on: lookups) }
         #expect(ContinuousClock.now - start < .seconds(5))
         try? await Task.sleep(for: .milliseconds(200))
         #expect(photos.most == PhotoLibrarySource.lookupLimit)
@@ -59,7 +59,7 @@ import Testing
         let photos = StalledPhotos()
         let lookups = PhotoLibrarySource.makeLookups()
         defer { photos.release() }
-        for _ in 0..<6 { await Self.givenUp(photos, on: lookups) }
+        for _ in 0..<10 { await Self.givenUp(photos, on: lookups) }
         let cancelled = Task { await PhotoLibrarySource.lookUp(on: lookups) { photos.read() } }
         try await Task.sleep(for: .milliseconds(50))
         cancelled.cancel()
