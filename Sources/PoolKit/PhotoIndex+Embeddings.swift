@@ -97,7 +97,9 @@ actor EncoderLease {
             // A load that failed is tried again by the next call.
             if encoder == loading { encoder = nil }
             throw error
-        case nil: throw .model(.cancelled)
+        case nil:
+            Task { await dropIfFailed(loading) }
+            throw .model(.cancelled)
         }
         let batch = max(loaded.batchSize, 1)
         var vectors = [[Float]?]()
@@ -107,6 +109,11 @@ actor EncoderLease {
             vectors += try await loaded.embed(Array(images[start..<min(start + batch, images.count)]))
         }
         return vectors
+    }
+
+    /// A load its caller left has nobody to see it fail: the next call would be given the old failure.
+    private func dropIfFailed(_ loading: Task<Result<any ImageEncoding<PhotoIndexError>, PhotoIndexError>, Never>) async {
+        if case .failure = await loading.value, encoder == loading { encoder = nil }
     }
 
     private func letGoWhenIdle() {
