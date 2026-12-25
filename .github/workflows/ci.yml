@@ -30,6 +30,18 @@ jobs:
           sudo xcode-select --switch /Applications/Xcode_27.2.app
           swift --version
 
+      # A pull request starts from the last build of `main`; `main` itself always builds from nothing.
+      - name: Give each file a time made from its content
+        run: python3 .github/scripts/content-times.py
+
+      - name: Restore the last build of main
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .build
+          key: swift-debug-xcode-27.2-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: swift-debug-xcode-27.2-${{ hashFiles('Package.resolved') }}-
+
       - name: Test
         run: |
           set -o pipefail
@@ -37,6 +49,13 @@ jobs:
           swift test --no-parallel --force-resolved-versions 2>&1 | tee "$RUNNER_TEMP/test.log"
           # A run that tested nothing must fail.
           grep -Eq "Test run with [1-9][0-9]* tests? in [0-9]+ suites? passed" "$RUNNER_TEMP/test.log"
+
+      - name: Keep the build for pull requests
+        if: github.event_name == 'push'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .build
+          key: swift-debug-xcode-27.2-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
       - name: Check the privacy manifests name every required-reason API
         run: .github/scripts/privacy-manifests.sh
@@ -60,11 +79,30 @@ jobs:
       - name: Select Xcode 27.2
         run: sudo xcode-select --switch /Applications/Xcode_27.2.app
 
+      # A pull request starts from the last build of `main`; `main` itself always builds from nothing.
+      - name: Give each file a time made from its content
+        run: python3 .github/scripts/content-times.py
+
+      - name: Restore the last build of main
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .build
+          key: swift-release-xcode-27.2-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: swift-release-xcode-27.2-${{ hashFiles('Package.resolved') }}-
+
       - name: Test in release mode
         run: |
           set -o pipefail
           swift test -c release --no-parallel --force-resolved-versions 2>&1 | tee "$RUNNER_TEMP/test.log"
           grep -Eq "Test run with [1-9][0-9]* tests? in [0-9]+ suites? passed" "$RUNNER_TEMP/test.log"
+
+      - name: Keep the build for pull requests
+        if: github.event_name == 'push'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .build
+          key: swift-release-xcode-27.2-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
   # A job of its own, beside the device builds: it builds the package once more, for the Simulator.
   sample-test:
