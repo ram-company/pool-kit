@@ -168,6 +168,15 @@ actor SearchStore {
         }
     }
 
+    /// Whether `stored` is still the photo that was embedded: nil once removed, other metadata once edited.
+    private static func isStillEmbedded(_ embedded: SearchAssetRow, as stored: SearchAssetRow?) -> Bool {
+        guard let stored else { return false }
+        return stored.pixelWidth == embedded.pixelWidth
+            && stored.pixelHeight == embedded.pixelHeight
+            && datesAreEffectivelyEqual(stored.creationDate, embedded.creationDate)
+            && datesAreEffectivelyEqual(stored.modificationDate, embedded.modificationDate)
+    }
+
     private static func readCurrentIndexStatusSnapshotSync(database: any DatabaseReader,
                                                            corpusSignature: String) throws -> IndexStatus {
         try database.read { db in
@@ -965,7 +974,7 @@ actor SearchStore {
         try await database.write { db in
             for document in normalizedDocuments {
                 let id = document.asset.id
-                guard try SearchAssetRow.find(id).fetchOne(db) != nil else {
+                guard try Self.isStillEmbedded(document.asset, as: SearchAssetRow.find(id).fetchOne(db)) else {
                     continue
                 }
                 try SearchAssetRow.find(id).update {
@@ -1022,11 +1031,13 @@ actor SearchStore {
             }
         }
 
-        vectorCache.upsertBatch(normalizedDocuments.map { document in
+        // The caches follow the table, and a removal or an edit may have reached them during the write.
+        let stored = normalizedDocuments.filter { Self.isStillEmbedded($0.asset, as: assetCache[$0.asset.id]) }
+        vectorCache.upsertBatch(stored.map { document in
             (id: document.asset.id, vector: document.embedding)
         })
 
-        for document in normalizedDocuments {
+        for document in stored {
             let id = document.asset.id
             let oldState = indexStateCache[id]
             let newState = SearchAssetIndexStateRow(
