@@ -93,6 +93,8 @@ jobs:
               return (int(found.group(1)), int(found.group(2))) if found else None
           newest = sorted((name for name in runtimes if version(name)), key=version, reverse=True)
           print(next(device["udid"] for name in newest for device in runtimes[name] if device["name"].startswith("iPhone")))')"
+          # A fresh runner's first boot takes minutes: it runs beside the build.
+          xcrun simctl boot "$simulator" &
           # One simulator: the runner has three cores and 7 GB, and the tests are values, with nothing to run side by side.
           xcodebuild test -project PhotoSearch.xcodeproj -scheme PhotoSearch -destination "platform=iOS Simulator,id=$simulator" -derivedDataPath "$RUNNER_TEMP/sample" -skipMacroValidation -parallel-testing-enabled NO -quiet
 
