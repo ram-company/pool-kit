@@ -105,8 +105,16 @@ public struct FolderSource: AssetSource {
             }
         }
         // A cancelled read can give a record without its place or date.
-        if !Task.isCancelled { lastListing.entries.withLock { [listed] in $0 = listed } }
+        if !Task.isCancelled {
+            let kept = listed.filter { Self.isReadInFull($0.value.record, of: $0.value.file) }
+            lastListing.entries.withLock { $0 = kept }
+        }
         return listed.values.map(\.record)
+    }
+
+    /// Reading a video leaves out what it could not load; such a one is opened again next time.
+    private static func isReadInFull(_ record: PhotoRecord, of file: File) -> Bool {
+        !file.isVideo || (record.location != nil && record.duration != .zero && record.creationDate != file.modified)
     }
 
     /// Every subfolder is an album of the files under it, titled by its path inside the root.

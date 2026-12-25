@@ -97,6 +97,24 @@ let never: FolderSource.Sleep = { _ in
         #expect(second.map(\.contentSignature).sorted() == ["one", "two"])
     }
 
+    @Test func aVideoReadWithoutItsPlaceIsOpenedAgain() async throws {
+        try Data("video".utf8).write(to: root.appending(path: "clip.mov"))
+        let place = Mutex<Coordinate?>(nil), opened = Mutex(0)
+        let source = try FolderSource(root: root, answerLimit: .seconds(10), probe: { _ in }, read: { file, source in
+            opened.withLock { $0 += 1 }
+            return PhotoRecord(
+                id: file.url.path, source: source, contentSignature: "", creationDate: .distantPast, modificationDate: file.modified,
+                location: place.withLock(\.self), kind: .video, isScreenshot: false, isFavorite: false,
+                pixelWidth: 1, pixelHeight: 1, duration: .seconds(1), contentType: file.type,
+            )
+        })
+        _ = try await source.assets()
+        place.withLock { $0 = Coordinate(latitude: 1, longitude: 2) }
+        #expect(try await source.assets().first?.location != nil)
+        _ = try await source.assets()
+        #expect(opened.withLock(\.self) == 2)
+    }
+
     @Test func listsImagesWithTheirCaptureDateAndPlace() async throws {
         try writeJPEG(to: root.appending(path: "area.jpg"), width: 400, height: 300, properties: [
             kCGImagePropertyExifDictionary: [
