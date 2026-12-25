@@ -706,8 +706,8 @@ extension String {
             for video in videos {
                 for frame in video.frames {
                     try db.execute(
-                        sql: "INSERT OR REPLACE INTO video_frame (photoID, signature, time, vector) VALUES (?, ?, ?, ?)",
-                        arguments: [video.rowID, signature, frame.time, VectorCoding.encode(frame.vector)],
+                        sql: "INSERT OR REPLACE INTO video_frame (photoID, signature, time, vector) SELECT ?, ?, ?, ? \(Self.whilePhotoIsHeld)",
+                        arguments: [video.rowID, signature, frame.time, VectorCoding.encode(frame.vector), video.rowID],
                     )
                 }
                 try db.execute(sql: "UPDATE photo SET framesIndexed = 1 WHERE rowid = ?", arguments: [video.rowID])
