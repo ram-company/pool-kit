@@ -4,7 +4,7 @@ import ImageIO
 @_spi(PoolCLI) import PoolCategoriesTesting
 import PoolDownloadsTesting
 @_spi(PoolCLI) import PoolIndexTesting
-@_spi(PoolCLI) import PoolKit
+@_spi(PoolCLI) @testable import PoolKit
 @_spi(PoolCLI) import PoolPeopleTesting
 import PoolSourcesTesting
 import Synchronization
@@ -355,6 +355,26 @@ final class GatedSource: AssetSource {
         // The next caller loads again: the cancelled load kept nothing.
         _ = try await photos.thumbnail(for: source.record("red"), fitting: size)
         #expect(source.loads == 2)
+    }
+
+    @available(macOS 26, iOS 26, visionOS 26, *)
+    @Test func aPrefetchCancelledAtOnceIsNotJoinedByTheNextCaller() async throws {
+        let names = (0..<40).map { "p\($0)" }
+        let source = GatedSource(Dictionary(uniqueKeysWithValues: names.map { ($0, 60) }))
+        let photos = index(source)
+        let size = CGSize(width: 300, height: 300)
+        source.close()
+        let next = try names.map { name in
+            let photo = source.record(name), key = try photos.pictures.key(photo, fitting: size)
+            photos.prefetchThumbnails(for: [photo], fitting: size)
+            photos.cancelPrefetch(for: [photo], fitting: size)
+            return photos.pictures.join(photo, key: key)
+        }
+        // Closed until all have come: a cancelled load that comes late would find the next caller's picture stored.
+        for _ in 0..<200 where source.loads < names.count * 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(source.loads == names.count * 2)
+        source.open()
+        for ticket in next { _ = try await photos.pictures.wait(ticket).get() }
     }
 
     @available(macOS 26, iOS 26, visionOS 26, *)
