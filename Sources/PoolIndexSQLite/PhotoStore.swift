@@ -227,6 +227,7 @@ extension String {
         } catch let error as IndexError {
             throw error
         } catch {
+            if stopping.isSet { throw .cancelled }
             throw Self.storageFailure(error)
         }
     }

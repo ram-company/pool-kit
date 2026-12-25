@@ -1,9 +1,11 @@
 import CoreGraphics
 import Foundation
+import GRDB
 @_spi(PoolCLI) import PoolCategoriesTesting
 import PoolDownloadsTesting
 @_spi(PoolCLI) import PoolFaceGrouping
 import PoolFacesTesting
+@_spi(PoolCLI) @testable import PoolIndexSQLite
 @_spi(PoolCLI) import PoolIndexTesting
 @_spi(PoolCLI) @testable import PoolKit
 @_spi(PoolCLI) import PoolPeopleTesting
@@ -150,6 +152,29 @@ private final class ScopedLibrary: AssetSource {
         #expect(faceReads.withLock { $0 } == 2)
         #expect(try await photos.people().first?.photoCount == 2)
         #expect(photos.unfinished.isEmpty)
+    }
+
+    /// As when the system ends an app's time: the store is told to stop while a statement runs.
+    @Test func aScopedPassCutWhileItReadsTheIndexStaysToBeResumed() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var cfg = config(try library())
+        let open = cfg.openIndex
+        cfg.openIndex = { (signature, people, access) throws(IndexError) in
+            let index = try open(signature, people, access)
+            if access == .writing, let store = index as? PhotoStore {
+                try store.read { db in
+                    db.trace { [weak store] event in if event.description.contains("embedding.photoID IS NULL") { store?.stopWriting() } }
+                }
+            }
+            return index
+        }
+        let photos = PhotoIndex(config: cfg)
+        var trip = PhotoQuery()
+        trip.albums = ["Trip"]
+
+        let error = await #expect(throws: PhotoIndexError.self) { try await photos.index(in: trip) }
+        #expect(error?.code == "indexing.cancelled")
+        #expect(photos.unfinished.map(\.scope?.albums) == [["Trip"]])
     }
 
     @Test func unfinishedScopedPassResumesOnlyItsScope() async throws {

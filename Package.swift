@@ -287,6 +287,7 @@ let package = Package(
                 "PoolIndexSQLite", "PoolIndexTesting", "PoolCategoriesTesting", "PoolDownloadsTesting", "PoolPlacesTesting", "PoolSearchGrammar",
                 "PoolScheduling", "PoolSchedulingTesting", "PoolModelsSigLIP", "PoolCategoriesHead",
                 "PoolLicensing", "PoolLicensingURLSession", "PoolFacesTesting", "PoolFaceGrouping", "PoolProfile", "PoolProfileHead",
+                .product(name: "GRDB", package: "GRDB.swift"),
             ],
             swiftSettings: strict),
         .binaryTarget(
