@@ -9,9 +9,12 @@ public enum Checksum: Sendable {
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
             var hasher = SHA256()
-            while let chunk = try handle.read(upToCount: 4 << 20), !chunk.isEmpty {
+            // `read` autoreleases its buffer: without a pool, the whole file stays in memory until the caller returns.
+            while try autoreleasepool(invoking: {
+                guard let chunk = try handle.read(upToCount: 4 << 20), !chunk.isEmpty else { return false }
                 hasher.update(data: chunk)
-            }
+                return true
+            }) { }
             return hasher.finalize().map { String(format: "%02x", $0) }.joined()
         } catch {
             throw .failed(error.localizedDescription)
