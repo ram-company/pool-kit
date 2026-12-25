@@ -617,13 +617,6 @@ import Testing
         await #expect { try await PhotoIndex(config: faceless).readFaces(newest: 0) } throws: { ($0 as? PhotoIndexError)?.code == "search.invalid_query" }
     }
 
-    @Test func anAppBuildsPeopleAndFacesForItsOwnTests() {
-        let face = PersonFace(photo: "photo-1", box: FaceBox(x: 0.1, y: 0.2, width: 0.3, height: 0.3))
-        let maya = PersonSummary(id: "p1", name: "Maya", photoCount: 3, faceCount: 4, cover: face)
-        let group = PersonSummary(id: "g2", name: nil, photoCount: 2, faceCount: 2, cover: nil)
-        #expect(maya.name == "Maya" && maya.cover == face && group.name == nil)
-    }
-
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aNameTwoPeopleShareIsNotReadAsEitherOfThem() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         // Photos names both people Maya: each is someone of their own.

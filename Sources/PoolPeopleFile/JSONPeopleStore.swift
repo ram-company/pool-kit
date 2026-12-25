@@ -6,6 +6,8 @@ import PoolSources
 /// The people record as one JSON file, readable by the person alone; the host picks the folder (`fileURL(in:)`).
 @_spi(PoolCLI) public struct JSONPeopleStore: PeopleStore {
     public var url: URL
+    /// How often a save asks for a held lock, 20 ms apart.
+    package var lockAttempts = 100
 
     static let fileName = "people.json"
     static let lockSuffix = ".lock"
@@ -59,7 +61,7 @@ import PoolSources
         defer { close(lock) }
         // A writer holds the lock for milliseconds; one that is stopped must not hang every other command.
         var locked = flock(lock, LOCK_EX | LOCK_NB) == 0
-        for _ in 0..<100 where !locked {
+        for _ in 0..<lockAttempts where !locked {
             usleep(20_000)
             locked = flock(lock, LOCK_EX | LOCK_NB) == 0
         }

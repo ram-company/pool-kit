@@ -166,7 +166,7 @@ final class HeldLoadBackend: EmbeddingBackend, Sendable {
     }
 
     /// A second load of the model beside the first compiles it twice: calls that overlap wait for the one compile, and
-    /// both leave with how it ended.
+    /// both leave with how it ended. A failed compile does not fail them: a Mac's GPU stand-in still serves the pass.
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func overlappingPreparesShareOneCompileAndHowItEnded() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let backend = CompilingBackend(base: SlowBackend(delay: .zero, batches: .init()), failure: .loadFailed("no Neural Engine"))
@@ -248,16 +248,6 @@ final class HeldLoadBackend: EmbeddingBackend, Sendable {
         let photos = PhotoIndex(config: config)
         let error = await #expect(throws: PhotoIndexError.self) { try await photos.prepare() }
         #expect(error?.code == "model.download_failed" && backend.compiles == 1)
-    }
-
-    /// A Mac's GPU stand-in still serves a pass whose Neural Engine compile failed: prepare() says so and goes on.
-    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aCompileThatFailsIsSaidAndPrepareStillEndsWell() async throws {
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let backend = CompilingBackend(base: SlowBackend(delay: .zero, batches: .init()), failure: .loadFailed("no Neural Engine"))
-        let photos = try index(backend)
-        try await photos.prepare()
-        guard case .failed(let error) = photos.modelLoad else { Issue.record("modelLoad \(photos.modelLoad)"); return }
-        #expect(error.code == "model.load_failed")
     }
 
     /// Without prepare(), the pass pays the compile itself, and says so while it loads.
