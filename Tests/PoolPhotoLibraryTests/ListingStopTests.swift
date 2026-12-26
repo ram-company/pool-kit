@@ -36,7 +36,7 @@ struct ListingStopTests {
     }
 
     @Test func aListingNobodyCancelsGivesItsList() async {
-        #expect(await PhotoLibrarySource.listing(Self.slowListing(Progress())) == .success(Self.steps))
+        #expect(await PhotoLibrarySource.listing { stop in .success(stop.isSet ? 0 : 1) } == .success(1))
     }
 
     @Test func theFlagEndsAnEnumeration() {

@@ -33,7 +33,10 @@ extension PhotoStore {
             for (rowID, text) in results {
                 // A delete, not INSERT OR REPLACE: a replace skips the delete trigger that keeps the FTS index in step.
                 try db.execute(sql: "DELETE FROM photo_description WHERE photoID = ? AND describer = ?", arguments: [rowID, describer])
-                try db.execute(sql: "INSERT INTO photo_description (photoID, describer, text) VALUES (?, ?, ?)", arguments: [rowID, describer, text])
+                try db.execute(
+                    sql: "INSERT INTO photo_description (photoID, describer, text) SELECT ?, ?, ? \(Self.whilePhotoIsHeld)",
+                    arguments: [rowID, describer, text, rowID],
+                )
             }
         }
     }
@@ -316,8 +319,8 @@ extension PhotoStore {
             for (rowID, label) in labels {
                 try db.execute(sql: """
                     INSERT OR REPLACE INTO photo_category (photoID, version, category, inPool, confidence, margin, zeroShotCategory)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, arguments: [rowID, version, label.category, label.inPool, label.confidence, label.margin, label.zeroShotCategory])
+                    SELECT ?, ?, ?, ?, ?, ?, ? \(Self.whilePhotoIsHeld)
+                    """, arguments: [rowID, version, label.category, label.inPool, label.confidence, label.margin, label.zeroShotCategory, rowID])
             }
         }
     }
@@ -607,18 +610,19 @@ extension PhotoStore {
         }
     }
 
+    /// A photo a listing removed while a lane held it has no row any more: what was made for it is dropped.
+    static let whilePhotoIsHeld = "WHERE EXISTS (SELECT 1 FROM photo WHERE rowid = ?)"
+
     public func saveEmbeddings(_ vectors: [(rowID: Int64, vector: [Float])], failures: [(rowID: Int64, reason: String)]) throws(IndexError) {
         try write { db in
-            // A photo a listing removed while a lane held it has no row any more: what was made for it is dropped.
-            let held = "WHERE EXISTS (SELECT 1 FROM photo WHERE rowid = ?)"
-            let insertEmbedding = try db.cachedStatement(sql: "INSERT OR REPLACE INTO embedding (photoID, signature, vector) SELECT ?, ?, ? \(held)")
+            let insertEmbedding = try db.cachedStatement(sql: "INSERT OR REPLACE INTO embedding (photoID, signature, vector) SELECT ?, ?, ? \(Self.whilePhotoIsHeld)")
             for (rowID, vector) in vectors {
                 try insertEmbedding.execute(arguments: [rowID, signature, VectorCoding.encode(vector), rowID])
             }
             try Self.awaitWatches(vectors.map(\.rowID), db)
             for (rowID, reason) in failures {
                 try db.execute(
-                    sql: "INSERT OR REPLACE INTO embedding_failure (photoID, signature, reason) SELECT ?, ?, ? \(held)",
+                    sql: "INSERT OR REPLACE INTO embedding_failure (photoID, signature, reason) SELECT ?, ?, ? \(Self.whilePhotoIsHeld)",
                     arguments: [rowID, reason == Self.unavailable ? "" : signature, reason, rowID],
                 )
             }
