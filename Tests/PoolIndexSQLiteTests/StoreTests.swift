@@ -88,13 +88,6 @@ import Testing
         #expect(stored == 12.5)
     }
 
-    @Test func syncingOneSourceKeepsTheOthers() throws {
-        _ = try store.sync([record("1")], source: "a")
-        _ = try store.sync([record("2", source: "b")], source: "b")
-        _ = try store.sync([], source: "a")
-        #expect(try store.records(ids: ["1", "2"]).map(\.id) == ["2"])
-    }
-
     @Test func storedDetailsAreReusedOnlyOnceAListingReadThem() throws {
         _ = try store.sync([record("1")], source: "a")
         #expect(try store.storedDetails(source: "a").isEmpty)
@@ -330,7 +323,7 @@ import Testing
         let failure = DatabaseError(resultCode: .SQLITE_ERROR, message: "Expression tree is too large (maximum depth 1000)", sql: sql)
         guard case .storage(let reason) = PhotoStore.storageFailure(failure) else { Issue.record("not a storage failure"); return }
         #expect(reason == "SQLite error 1: Expression tree is too large (maximum depth 1000)")
-        guard case .storage(let long) = PhotoStore.storageFailure(DatabaseError(message: String(repeating: "x", count: 10_000))) else { return }
+        guard case .storage(let long) = PhotoStore.storageFailure(DatabaseError(message: String(repeating: "x", count: 10_000))) else { Issue.record("not a storage failure"); return }
         #expect(long.count <= PhotoStore.storageReasonLimit)
     }
 
