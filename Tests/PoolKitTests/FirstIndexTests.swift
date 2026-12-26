@@ -244,7 +244,7 @@ import Testing
         let ticker = Ticker()
         let pass = Task {
             try await PhotoIndex(config: config).indexContinuingInBackground(
-                title: "Indexing", subtitle: nil, through: processing, ticks: ticker.next, stoppedAfterQuietTicks: 3)
+                title: "Indexing", subtitle: nil, through: processing, ticks: ticker.next, stoppedAfterQuietTicks: 2)
         }
         // A tick after each report: the model's wait reports the same status every second, which is not work.
         let ticking = Task {

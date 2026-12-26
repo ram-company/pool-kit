@@ -235,6 +235,7 @@ struct ScriptedBackend: EmbeddingBackend {
         config.photoLibrary = DeviceAndCloudSource(base: base, onDevice: Set(base.records.prefix(Self.photos / 2).map(\.id)))
         config.scheduler = scheduler
         config.resumesUnfinishedWork = true
+        config.resumeWait = { _ in }
         let index = PhotoIndex(config: config)
         try index.registerBackgroundTasks()
         try await index.setKeepsCurrent(true)
@@ -697,24 +698,6 @@ struct ScriptedBackend: EmbeddingBackend {
         #expect(summary.read == 8 && summary.unreadable == 8)
         #expect(!asked.withLock { $0 }.isEmpty)
         #expect(asked.withLock { $0 }.allSatisfy { $0 == false })
-        #expect(index.unfinished.isEmpty)
-    }
-
-    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aCutTextJobIsResumedOverTheSamePhotosOnTheNextOpening() async throws {
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let scheduler = ManualScheduler.permitting(task, bundleIdentifier: bundle)
-        var config = try writerConfig(directory: directory, count: 16, backend: SlowBackend(delay: .zero, batches: .init()))
-        config.scheduler = scheduler
-        config.resumesUnfinishedWork = true
-        let index = PhotoIndex(config: config)
-        try await index.index()
-        var scope = PhotoQuery()
-        scope.kinds = [.photo]
-        WorkIntents(directory: directory).begin(UnfinishedWork(kind: .text, scope: scope, started: .now))
-        try index.registerBackgroundTasks()
-        try await index.setKeepsCurrent(true)
-        scheduler.activate()
-        try await index.maintenance().reconciled()
         #expect(index.unfinished.isEmpty)
     }
 

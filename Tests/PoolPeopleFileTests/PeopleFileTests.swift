@@ -50,7 +50,8 @@ import Testing
 
     @Test func aWriterThatHoldsTheLockMakesASaveSayLockedNotUnwritable() throws {
         let url = temporaryURL("people").appendingPathExtension("json")
-        let store = JSONPeopleStore(url: url)
+        var store = JSONPeopleStore(url: url)
+        store.lockAttempts = 2
         let holder = open(url.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         try #require(holder >= 0)
         defer { close(holder) }
