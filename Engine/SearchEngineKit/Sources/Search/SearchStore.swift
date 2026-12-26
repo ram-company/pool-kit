@@ -1071,12 +1071,13 @@ actor SearchStore {
         emitIndexStatus()
     }
 
-    func finishIndexingBatch(indexedDocuments: [IndexedDocument], failures: [String: String]) async throws {
+    func finishIndexingBatch(indexedDocuments: [IndexedDocument], failures: [String: String], claimed: [SearchAssetRow]) async throws {
         try await upsertIndexedDocuments(indexedDocuments)
-        try await markFailures(failures)
+        try await markFailures(failures, claimed: claimed)
     }
 
-    func markFailures(_ failures: [String: String]) async throws {
+    /// A photo in `claimed` that changed since keeps its state: the failure is the old picture's.
+    func markFailures(_ failures: [String: String], claimed: [SearchAssetRow] = []) async throws {
         guard !failures.isEmpty else {
             return
         }
@@ -1086,9 +1087,13 @@ actor SearchStore {
         let attemptCounts = Dictionary(uniqueKeysWithValues: failures.keys.map { id in
             (id, indexStateCache[id]?.attemptCount ?? 0)
         })
+        let claimedByID = Dictionary(claimed.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         try await database.write { db in
             for (id, reason) in failures {
                 guard let asset = cachedAssets[id] else {
+                    continue
+                }
+                if let claimed = claimedByID[id], try !Self.isStillEmbedded(claimed, as: SearchAssetRow.find(id).fetchOne(db)) {
                     continue
                 }
                 try SearchAssetRow.find(id).update {
@@ -1126,8 +1131,12 @@ actor SearchStore {
                 .execute(db)
             }
         }
-        vectorCache.removeBatch(ids: Array(failures.keys))
-        for (id, reason) in failures {
+        // The caches follow the table, and a removal or an edit may have reached them during the write.
+        let marked = failures.filter { id, _ in
+            claimedByID[id].map { Self.isStillEmbedded($0, as: assetCache[id]) } ?? true
+        }
+        vectorCache.removeBatch(ids: Array(marked.keys))
+        for (id, reason) in marked {
             guard let record = assetCache[id] else {
                 continue
             }
