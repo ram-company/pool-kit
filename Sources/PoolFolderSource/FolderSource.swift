@@ -20,17 +20,27 @@ public struct FolderSource: AssetSource {
     /// Opens a folder and reads its first entry: the call macOS holds while it asks the person for access.
     typealias Probe = @Sendable (URL) throws(SourceError) -> Void
     typealias Sleep = @Sendable (Duration) async throws -> Void
+    /// Opens a listed file and reads its record.
+    typealias Read = @Sendable (File, _ source: String) async -> PhotoRecord?
 
     public let root: URL
     private let answerLimit: Duration
     private let probe: Probe
     private let sleep: Sleep
+    private let read: Read
     private final class VerifiedFolders: Sendable {
         let timestamps = Mutex<[String: ContinuousClock.Instant]>([:])
     }
 
     /// Folders that answered on this instance recently, so reading many files from one folder probes once instead of spawning a thread per file.
     private let answeredFolders = VerifiedFolders()
+
+    private final class LastListing: Sendable {
+        let entries = Mutex<[String: (file: File, record: PhotoRecord)]>([:])
+    }
+
+    /// The last listing by path: a file that did not change since is not opened again.
+    private let lastListing = LastListing()
     public var id: String { AssetSources.folderIDPrefix + root.path }
 
     /// The id a folder at `path` has as a source, whether or not it is there: what `PhotoQuery.sources` holds.
@@ -42,7 +52,8 @@ public struct FolderSource: AssetSource {
         try self.init(root: root, answerLimit: Self.answerLimit, probe: Self.openFirstEntry)
     }
 
-    init(root: URL, answerLimit: Duration, probe: @escaping Probe, sleep: @escaping Sleep = { try await Task.sleep(for: $0) }) throws(SourceError) {
+    init(root: URL, answerLimit: Duration, probe: @escaping Probe, sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
+         read: @escaping Read = Self.record) throws(SourceError) {
         let root = root.standardizedFileURL.resolvingSymlinksInPath()
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -52,6 +63,7 @@ public struct FolderSource: AssetSource {
         self.answerLimit = answerLimit
         self.probe = probe
         self.sleep = sleep
+        self.read = read
     }
 
     public func requireAccess() throws(SourceError) {
@@ -70,20 +82,39 @@ public struct FolderSource: AssetSource {
     public func assets() async throws(SourceError) -> [PhotoRecord] {
         let files = try await files()
         let sourceID = id
-        return await withTaskGroup(of: PhotoRecord?.self) { group in
-            var iterator = files.makeIterator()
+        let known = lastListing.entries.withLock(\.self)
+        var listed = [String: (file: File, record: PhotoRecord)](minimumCapacity: files.count)
+        var changed = [File]()
+        for file in files {
+            if let held = known[file.url.path], file.isUnchanged(since: held.file) {
+                listed[file.url.path] = held
+            } else {
+                changed.append(file)
+            }
+        }
+        await withTaskGroup(of: (File, PhotoRecord?).self) { group in
+            var iterator = changed.makeIterator()
             func addNext() {
                 guard let file = iterator.next() else { return }
-                group.addTask { await Self.record(file, source: sourceID) }
+                group.addTask { [read] in (file, await read(file, sourceID)) }
             }
             for _ in 0..<Self.readWidth { addNext() }
-            var records = [PhotoRecord]()
-            for await record in group {
-                if let record { records.append(record) }
+            for await (file, record) in group {
+                if let record { listed[file.url.path] = (file, record) }
                 addNext()
             }
-            return records
         }
+        // A cancelled read can give a record without its place or date.
+        if !Task.isCancelled {
+            let kept = listed.filter { Self.isReadInFull($0.value.record, of: $0.value.file) }
+            lastListing.entries.withLock { $0 = kept }
+        }
+        return listed.values.map(\.record)
+    }
+
+    /// Reading a video leaves out what it could not load; such a one is opened again next time.
+    private static func isReadInFull(_ record: PhotoRecord, of file: File) -> Bool {
+        !file.isVideo || (record.location != nil && record.duration != .zero && record.creationDate != file.modified)
     }
 
     /// Every subfolder is an album of the files under it, titled by its path inside the root.
@@ -102,12 +133,18 @@ public struct FolderSource: AssetSource {
         }
     }
 
-    private struct File: Sendable {
+    struct File: Sendable {
         let url: URL
         let type: String
         let isVideo: Bool
         let size: Int
         let modified: Date?
+        /// Moves with every write, also one that puts the modification date back.
+        let changed: Date?
+
+        func isUnchanged(since last: File) -> Bool {
+            changed != nil && changed == last.changed && modified == last.modified && size == last.size && type == last.type
+        }
     }
 
     private func files() async throws(SourceError) -> [File] {
@@ -116,17 +153,18 @@ public struct FolderSource: AssetSource {
     }
 
     private func listing() throws(SourceError) -> [File] {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .contentTypeKey, .fileSizeKey, .contentModificationDateKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentTypeKey, .fileSizeKey, .contentModificationDateKey, .attributeModificationDateKey]
         guard let enumerator = FileManager.default.enumerator(
-            at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            at: root, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants],
         ) else { throw .unreadable("Cannot list \(root.path)") }
         var files = [File]()
         for case let url as URL in enumerator {
-            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
+            guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true,
                   let type = values.contentType else { continue }
             let isVideo = type.conforms(to: .movie)
             guard isVideo || type.conforms(to: .image) else { continue }
-            files.append(File(url: url, type: type.identifier, isVideo: isVideo, size: values.fileSize ?? 0, modified: values.contentModificationDate))
+            files.append(File(url: url, type: type.identifier, isVideo: isVideo, size: values.fileSize ?? 0, modified: values.contentModificationDate,
+                              changed: values.attributeModificationDate))
         }
         return files
     }

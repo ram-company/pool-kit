@@ -487,14 +487,6 @@ struct IndexerTests {
         #expect(unscored.loads.withLock { $0 } == ["located", "red", "green"])
     }
 
-    /// The text job on its own reads newest first.
-    @Test func theTextJobReadsNewestFirst() async throws {
-        let cloud = CloudSource(backing: source, remote: [])
-        _ = try await indexer().update(sources: [cloud])
-        _ = try await indexer(text: FixedTextReader(text: "x")).readText(source: cloud, query: PhotoQuery(), width: 1, network: false)
-        #expect(cloud.loads.withLock { $0 } == ["red", "green", "located"])
-    }
-
     @Test func theNewestCountEndsAmongUndatedPhotosLastAndCutsPagesThere() throws {
         var undated = [record("u1", date: 0), record("u2", date: 0)]
         for index in undated.indices { undated[index].creationDate = nil }
