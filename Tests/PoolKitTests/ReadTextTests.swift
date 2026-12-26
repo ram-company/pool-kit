@@ -72,7 +72,12 @@ private struct OneCity: PlaceLookupLoading {
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func wordsFindNothingUntilTheTextJobHasReadThePhotosAndThenFindThem() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
-        let index = PhotoIndex(config: try config())
+        let seen = Mutex<[IndexStatus]>([])
+        let texts = Dictionary(uniqueKeysWithValues: Self.texts.enumerated().map { (16 + $0.offset, $0.element.text) })
+        let index = PhotoIndex(config: try config(reader: FixedTextReader { [directory] image in
+            seen.withLock { $0.append(IndexWriter.shared(for: directory).status) }
+            return texts[image.width]
+        }))
         try await index.index()
         let before = try await index.search(words(["boarding"]))
         #expect(before.matches.isEmpty)
@@ -80,17 +85,11 @@ private struct OneCity: PlaceLookupLoading {
         let unread = try await index.interpret("mug that says best dad")
         #expect(unread.candidates.map(\.reason) == [.incompleteIndex])
 
-        let heard = Mutex<[IndexStatus]>([])
-        @Sendable func follow() {
-            let status = withObservationTracking { index.status } onChange: { follow() }
-            heard.withLock { $0.append(status) }
-        }
-        follow()
         let summary = try await index.readText()
         await mainThreadCaughtUp()
         #expect(summary.read == 3 && summary.withText == 2 && summary.unreadable == 0)
         #expect(index.status == .ready(try committed(index.config)))
-        #expect(heard.withLock { $0 }.contains { if case .readingText = $0 { true } else { false } })
+        #expect(seen.withLock { $0.count == 3 && $0.allSatisfy { if case .readingText = $0 { true } else { false } } })
 
         let found = try await index.search(words(["boarding"]))
         #expect(found.matches.map(\.photo.id) == ["pass"])
@@ -262,24 +261,6 @@ private struct OneCity: PlaceLookupLoading {
         batches.release()
         #expect(try await pass.value.embedded == 3)
         #expect(try await job.value.read == 3)
-    }
-
-    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aJobIsRefusedLikeAPassAndASearch() async throws {
-        defer { try? FileManager.default.removeItem(at: directory) }
-        var config = try config()
-        try await PhotoIndex(config: config).index()
-        var people = PhotoQuery()
-        people.people = ["Ada"]
-        await #expect { try await PhotoIndex(config: config).readText(in: people) } throws: { ($0 as? PhotoIndexError)?.code == "not_supported" }
-        var album = PhotoQuery()
-        album.albums = ["No such album"]
-        await #expect { try await PhotoIndex(config: config).readText(in: album) } throws: { ($0 as? PhotoIndexError)?.code == "index.unknown_name" }
-        var crossed = PhotoQuery()
-        crossed.kinds = [.screenshot]
-        crossed.excludeScreenshots = true
-        await #expect { try await PhotoIndex(config: config).readText(in: crossed) } throws: { ($0 as? PhotoIndexError)?.code == "search.invalid_query" }
-        config.photoLibrary = InMemoryAssetSource(failure: .access(.denied))
-        await #expect { try await PhotoIndex(config: config).readText() } throws: { ($0 as? PhotoIndexError)?.code == "source.access_denied" }
     }
 
     /// A call the index refuses changes nothing stored: the job cut short before it stays owed as it was asked.

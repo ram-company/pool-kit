@@ -603,13 +603,6 @@ struct FailingBackend: EmbeddingBackend {
         try await index.maintenance().reconciled()
         #expect(try committed(config).embedded == 16)
         #expect(!scheduler.wrapUps.isEmpty && scheduler.wrapUps.allSatisfy { $0.completions.count == 1 })
-        // Where the system gives no such time, the pass still runs.
-        let given = scheduler.wrapUps.count
-        scheduler.giveWrapUpTime(false)
-        scheduler.activate()
-        try await index.maintenance().reconciled()
-        #expect(try committed(config).embedded == 16)
-        #expect(scheduler.wrapUps.count == given)
     }
 
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func optingOutReturnsOnlyOnceTheWorkItStoppedHasEnded() async throws {

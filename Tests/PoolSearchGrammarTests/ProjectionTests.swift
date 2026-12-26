@@ -39,11 +39,6 @@ import Testing
         expected.people = ["Anna"]
         expected.excludeScreenshots = true
         let q = i.query(accepting: i.certain)
-        #expect(q.texts == expected.texts)
-        #expect(q.people == expected.people)
-        #expect(q.favoritesOnly == expected.favoritesOnly)
-        #expect(q.excludeScreenshots == expected.excludeScreenshots)
-        #expect(q.sort == expected.sort)
         #expect(q == expected)
         let videos = interpreter.interpret("videos from 2024", in: context).query(accepting: [1, 2])
         #expect(videos.kinds == [.video])
