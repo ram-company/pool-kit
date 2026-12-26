@@ -525,13 +525,16 @@ final class GatedSource: AssetSource {
 
     @available(macOS 26, iOS 26, visionOS 26, *)
     @Test func theMemoryPolicyStopsPrefetching() async throws {
-        let source = GatedSource(["red": 1])
+        let source = GatedSource(["red": 1, "blue": 2])
         let photos = index(source)
+        let size = CGSize(width: 88, height: 88)
+        var started = source.loadsStarted.makeAsyncIterator()
         photos.memoryPolicy = .conserving
-        photos.prefetchThumbnails(for: [source.record("red")], fitting: CGSize(width: 88, height: 88))
-        #expect(photos.memoryPolicy == .conserving)
+        photos.prefetchThumbnails(for: [source.record("red")], fitting: size)
         photos.memoryPolicy = .normal
-        _ = try await photos.thumbnail(for: source.record("red"), fitting: CGSize(width: 88, height: 88))
+        photos.prefetchThumbnails(for: [source.record("blue")], fitting: size)
+        _ = await started.next()
+        _ = try await photos.thumbnail(for: source.record("blue"), fitting: size)
         #expect(source.loads == 1)
     }
 }
