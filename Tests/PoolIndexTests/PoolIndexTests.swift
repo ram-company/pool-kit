@@ -96,3 +96,22 @@ struct InMemoryIndexStoreTests {
         #expect(await FixedTextReader(text: nil).text(in: image) == nil)
     }
 }
+
+/// The store apps test against keeps to what the SQLite index does.
+@Suite struct InMemoryWatchTests {
+    @Test(arguments: [false, true]) func aPhotoThatLeavesTheIndexLeavesTheInboxes(byChange: Bool) throws {
+        let store = InMemoryIndexStore()
+        _ = try store.sync([record("gone"), record("kept")], source: "a")
+        try store.saveWatches([Watch(id: "dogs", text: "a dog", sensitivity: .standard, since: Date(timeIntervalSince1970: 0))])
+        for (id, photo) in [("m1", "gone"), ("m2", "kept")] {
+            let row = try #require(store.photo(id: photo)?.rowID)
+            try store.saveWatchMatches([(id: id, watch: "dogs", rowID: row, score: 1)], evaluated: [row], foundAt: Date(), keeping: 10)
+        }
+        if byChange {
+            _ = try store.apply(SourceChanges(changed: [], removed: ["gone"], total: 1, position: Data()), source: "a")
+        } else {
+            _ = try store.sync([record("kept")], source: "a")
+        }
+        #expect(try store.watchMatches("dogs", unreadOnly: false).map(\.id) == ["m2"])
+    }
+}

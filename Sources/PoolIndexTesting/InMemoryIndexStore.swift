@@ -61,6 +61,8 @@ import Synchronization
             for row in gone {
                 if let photo = photos.removeValue(forKey: row) { rows[photo.record.id] = nil }
             }
+            awaitingWatches.subtract(gone)
+            watchMatches.removeAll { gone.contains($0.rowID) }
         }
     }
 
@@ -222,8 +224,6 @@ import Synchronization
         try access { state in
             let gone = state.photos.values.filter { $0.record.source == source && !ids.contains($0.record.id) }.map(\.rowID)
             state.remove(gone)
-            state.awaitingWatches.subtract(gone)
-            state.watchMatches.removeAll { gone.contains($0.rowID) }
             guard !gone.isEmpty else { return 0 }
             state.albums[source] = state.albums[source]?.compactMap { album in
                 guard !album.photoIDs.isEmpty else { return album }
