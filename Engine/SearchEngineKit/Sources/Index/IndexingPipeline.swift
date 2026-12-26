@@ -218,7 +218,7 @@ struct IndexingPipeline: Sendable {
         }
         guard !prepared.assets.isEmpty else {
             return PackedBatch(
-                assetIDs: prepared.assetIDs,
+                claimed: records,
                 assets: [],
                 failures: prepared.failures,
                 packed: nil,
@@ -228,7 +228,7 @@ struct IndexingPipeline: Sendable {
         let packed = try await embedder.prepareImageBatch(prepared.images)
         IndexingStageTimings.record(IndexingStageTimings.pack, since: packStart, items: prepared.assets.count)
         return PackedBatch(
-            assetIDs: prepared.assetIDs,
+            claimed: records,
             assets: prepared.assets,
             failures: prepared.failures,
             packed: packed,
@@ -265,7 +265,7 @@ struct IndexingPipeline: Sendable {
     private func embed(batch: PackedBatch,
                        output: AsyncStream<EmbeddedBatch>.Continuation) async throws {
         guard let packed = batch.packed else {
-            output.yield(EmbeddedBatch(documents: [], failures: batch.failures))
+            output.yield(EmbeddedBatch(claimed: batch.claimed, documents: [], failures: batch.failures))
             return
         }
 
@@ -324,7 +324,7 @@ struct IndexingPipeline: Sendable {
             }
 
             let yieldedCount = docs.count
-            output.yield(EmbeddedBatch(documents: docs, failures: failures))
+            output.yield(EmbeddedBatch(claimed: batch.claimed, documents: docs, failures: failures))
             liveEmbeddedCounter.withLock { $0 += yieldedCount }
         } catch is CancellationError {
             signposter.endInterval("stageB.embed", stageBState)
@@ -339,7 +339,7 @@ struct IndexingPipeline: Sendable {
             for asset in batch.assets {
                 failures[asset.id] = error.localizedDescription
             }
-            try await store.finishIndexingBatch(indexedDocuments: [], failures: failures)
+            try await store.finishIndexingBatch(indexedDocuments: [], failures: failures, claimed: batch.claimed)
             throw error
         }
     }
@@ -354,6 +354,7 @@ struct IndexingPipeline: Sendable {
                 try await store.finishIndexingBatch(
                     indexedDocuments: batch.documents,
                     failures: batch.failures,
+                    claimed: batch.claimed,
                 )
                 IndexingStageTimings.record(IndexingStageTimings.write, since: writeStart, items: batch.documents.count)
                 log.debug("[SearchEngineKit] Stage C SQLite write completed", context: [
@@ -530,7 +531,6 @@ struct IndexingPipeline: Sendable {
         ])
 
         return PreparedBatch(
-            assetIDs: records.map(\.id),
             assets: prepared.map(\.asset),
             images: prepared.map(\.image),
             failures: failures,
@@ -586,7 +586,6 @@ private struct ClaimedBatch: Sendable {
 // MARK: - PreparedBatch
 
 private struct PreparedBatch: Sendable {
-    let assetIDs: [String]
     let assets: [SearchAssetRow]
     let images: [PlatformImage]
     let failures: [String: String]
@@ -597,7 +596,7 @@ private struct PreparedBatch: Sendable {
 // MARK: - PackedBatch
 
 private struct PackedBatch: Sendable {
-    let assetIDs: [String]
+    let claimed: [SearchAssetRow]
     let assets: [SearchAssetRow]
     let failures: [String: String]
     let packed: ImageBatchInput?
@@ -606,6 +605,7 @@ private struct PackedBatch: Sendable {
 // MARK: - EmbeddedBatch
 
 private struct EmbeddedBatch: Sendable {
+    let claimed: [SearchAssetRow]
     let documents: [IndexedDocument]
     let failures: [String: String]
 }
