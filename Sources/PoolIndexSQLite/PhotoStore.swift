@@ -954,7 +954,7 @@ extension String {
     }
 
     /// Streams the dated photos that pass the filters with their vectors, oldest first, on the date index unless an
-    /// album, event, place, category or word filter leads: then the photos it matches are sorted.
+    /// album, event, place, area, person, category or word filter leads: then the photos it matches are sorted.
     /// `CROSS JOIN` keeps the photos leading: led by the vectors, SQLite sorts them all in a temporary file as large as they are.
     public func scanOldestFirst(_ query: PhotoQuery, _ visit: (PhotoRecord, UnsafeBufferPointer<Float16>) throws -> Void) throws(IndexError) {
         let (clauses, filterArguments) = Self.filters(for: query, preferDateOrder: true)
