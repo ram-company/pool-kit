@@ -75,6 +75,19 @@ import Testing
         #expect(try store.watchMatches("cats", unreadOnly: false).map(\.id) == ["m3"])
     }
 
+    @Test func aPhotoRemovedMeanwhileDoesNotLoseTheOthersMatches() throws {
+        let rows = try rows(["gone", "kept"])
+        try store.saveWatches([watch("dogs")])
+        let gone = try #require(rows["gone"]), kept = try #require(rows["kept"])
+        try store.saveEmbeddings([(gone, [1, 0]), (kept, [1, 0])], failures: [])
+        _ = try store.keepOnly(["kept"], source: "a")
+        try store.saveWatchMatches(
+            [(id: "m1", watch: "dogs", rowID: gone, score: 0.2), (id: "m2", watch: "dogs", rowID: kept, score: 0.2)], evaluated: [gone, kept],
+            foundAt: Date(timeIntervalSince1970: 1), keeping: 10)
+        #expect(try store.watchMatches("dogs", unreadOnly: false).map(\.id) == ["m2"])
+        #expect(try store.photosAwaitingWatches(limit: 10, vectors: false).isEmpty)
+    }
+
     @Test func anInboxKeepsItsNewestMatchesAndLosesAPhotoThatLeavesTheIndex() throws {
         let rows = try rows(["a", "b", "c"])
         try store.saveWatches([watch("dogs")])

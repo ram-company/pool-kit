@@ -139,8 +139,8 @@ extension PhotoStore: WatchIndex {
             for match in matches {
                 try db.execute(sql: """
                     INSERT OR IGNORE INTO watch_match (id, watch, photoID, score, foundAt)
-                    SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM watch WHERE id = ?)
-                    """, arguments: [match.id, match.watch, match.rowID, match.score, foundAt.timeIntervalSince1970, match.watch])
+                    SELECT ?, ?, ?, ?, ? \(Self.whilePhotoIsHeld) AND EXISTS (SELECT 1 FROM watch WHERE id = ?)
+                    """, arguments: [match.id, match.watch, match.rowID, match.score, foundAt.timeIntervalSince1970, match.rowID, match.watch])
             }
             let done = try db.cachedStatement(sql: "DELETE FROM watch_pending WHERE photoID = ?")
             for rowID in evaluated { try done.execute(arguments: [rowID]) }
