@@ -161,6 +161,16 @@ import Testing
         #expect(read == ["late"])
     }
 
+    @Test func aReadCutByAStopIsCancelledNotAStorageFailure() throws {
+        let error = #expect(throws: IndexError.self) {
+            try store.read { db in
+                store.stopWriting()
+                return try Int.fetchOne(db, sql: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000000) SELECT COUNT(*) FROM n")
+            }
+        }
+        guard case .cancelled = error else { Issue.record("reported as \(String(describing: error))"); return }
+    }
+
     @Test func categoriesArePendingPerVersionAndOtherPhotosOnlyWithAPhotoHead() throws {
         var screenshot = record("screen")
         screenshot.isScreenshot = true
