@@ -114,4 +114,16 @@ struct InMemoryIndexStoreTests {
         }
         #expect(try store.watchMatches("dogs", unreadOnly: false).map(\.id) == ["m2"])
     }
+
+    @Test func aPhotoRemovedMeanwhileDoesNotLoseTheOthersMatches() throws {
+        let store = InMemoryIndexStore()
+        _ = try store.sync([record("gone"), record("kept")], source: "a")
+        try store.saveWatches([Watch(id: "dogs", text: "a dog", sensitivity: .standard, since: Date(timeIntervalSince1970: 0))])
+        let gone = try #require(store.photo(id: "gone")?.rowID), kept = try #require(store.photo(id: "kept")?.rowID)
+        _ = try store.keepOnly(["kept"], source: "a")
+        try store.saveWatchMatches(
+            [(id: "m1", watch: "dogs", rowID: gone, score: 1), (id: "m2", watch: "dogs", rowID: kept, score: 1)], evaluated: [gone, kept],
+            foundAt: Date(), keeping: 10)
+        #expect(try store.watchMatches("dogs", unreadOnly: false).map(\.id) == ["m2"])
+    }
 }
