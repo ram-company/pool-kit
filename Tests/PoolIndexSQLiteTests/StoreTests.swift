@@ -161,6 +161,18 @@ import Testing
         #expect(read == ["late"])
     }
 
+    /// Sorted, a library's vectors would go through a temporary file as large as they are, on a phone someone is clearing.
+    @Test(arguments: [[], ["a"]] as [Set<String>]) func theOldestFirstScanSortsNothing(sources: Set<String>) throws {
+        let ran = Mutex([String]())
+        try store.read { db in db.trace { event in ran.withLock { $0.append(event.expandedDescription) } } }
+        var query = PhotoQuery()
+        query.sources = sources
+        try store.scanOldestFirst(query) { _, _ in }
+        let scan = try #require(ran.withLock { $0.first { $0.contains("embedding.vector") } })
+        let plan = try store.read { db in try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN \(scan)").map { $0["detail"] as String } }
+        #expect(!plan.contains { $0.contains("TEMP B-TREE") }, "\(plan)")
+    }
+
     @Test func aReadCutByAStopIsCancelledNotAStorageFailure() throws {
         let error = #expect(throws: IndexError.self) {
             try store.read { db in
