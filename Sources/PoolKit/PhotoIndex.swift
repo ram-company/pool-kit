@@ -559,7 +559,7 @@ public final class PhotoIndex: Sendable, Observable {
             } catch PhotoIndexError.index(.cancelled) {
                 return .failure(.indexing(.cancelled))
             } catch {
-                // A read that a stop interrupts fails as a storage error: whatever was thrown on the way out, the job was cancelled.
+                // Whatever was thrown on the way out, a cancelled task's job was cancelled.
                 return .failure(Task.isCancelled ? .indexing(.cancelled) : error)
             }
         }

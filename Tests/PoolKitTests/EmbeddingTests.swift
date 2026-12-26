@@ -93,7 +93,7 @@ private final class CountingEncoder: ImageEncoding, Sendable {
         #expect(one.map { $0?.first } == [1])
         #expect(encoder.counts.withLock { ($0.loads, $0.batches.sorted()) } == (1, [1, 1, 2, 2]))
 
-        try await Task.sleep(for: .milliseconds(400))
+        for _ in 0..<200 where encoder.counts.withLock({ $0.unloads }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(encoder.counts.withLock { $0.unloads } == 1)
 
         encoder.failNextLoad.withLock { $0 = true }

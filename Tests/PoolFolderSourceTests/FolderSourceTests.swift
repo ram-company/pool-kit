@@ -69,6 +69,52 @@ let never: FolderSource.Sleep = { _ in
         try FileManager.default.createDirectory(at: root.appending(path: "nested"), withIntermediateDirectories: true)
     }
 
+    @Test func onlyFilesThatChangedAreOpenedAgain() async throws {
+        let kept = root.appending(path: "kept.jpg"), edited = root.appending(path: "edited.jpg"), gone = root.appending(path: "gone.jpg")
+        for file in [kept, edited, gone] { try Data("one".utf8).write(to: file) }
+        // Whole seconds, which setting a file's date keeps exactly.
+        let date: [FileAttributeKey: Any] = [.modificationDate: Date(timeIntervalSince1970: 1_600_000_000)]
+        try FileManager.default.setAttributes(date, ofItemAtPath: edited.path)
+        let opened = Mutex<[String]>([])
+        let source = try FolderSource(root: root, answerLimit: .seconds(10), probe: { _ in }, read: { file, source in
+            opened.withLock { $0.append(file.url.lastPathComponent) }
+            return PhotoRecord(
+                id: file.url.path, source: source, contentSignature: (try? String(contentsOf: file.url, encoding: .utf8)) ?? "",
+                creationDate: nil, modificationDate: file.modified, location: nil, kind: .photo, isScreenshot: false, isFavorite: false,
+                pixelWidth: 1, pixelHeight: 1, duration: .zero, contentType: file.type,
+            )
+        })
+        #expect(try await source.assets().count == 3)
+        #expect(opened.withLock { $0.sorted() } == ["edited.jpg", "gone.jpg", "kept.jpg"])
+
+        // Other bytes of the same size, with the date put back.
+        try Data("two".utf8).write(to: edited)
+        try FileManager.default.setAttributes(date, ofItemAtPath: edited.path)
+        try FileManager.default.removeItem(at: gone)
+        opened.withLock { $0 = [] }
+        let second = try await source.assets()
+        #expect(opened.withLock(\.self) == ["edited.jpg"])
+        #expect(second.map(\.contentSignature).sorted() == ["one", "two"])
+    }
+
+    @Test func aVideoReadWithoutItsPlaceIsOpenedAgain() async throws {
+        try Data("video".utf8).write(to: root.appending(path: "clip.mov"))
+        let place = Mutex<Coordinate?>(nil), opened = Mutex(0)
+        let source = try FolderSource(root: root, answerLimit: .seconds(10), probe: { _ in }, read: { file, source in
+            opened.withLock { $0 += 1 }
+            return PhotoRecord(
+                id: file.url.path, source: source, contentSignature: "", creationDate: .distantPast, modificationDate: file.modified,
+                location: place.withLock(\.self), kind: .video, isScreenshot: false, isFavorite: false,
+                pixelWidth: 1, pixelHeight: 1, duration: .seconds(1), contentType: file.type,
+            )
+        })
+        _ = try await source.assets()
+        place.withLock { $0 = Coordinate(latitude: 1, longitude: 2) }
+        #expect(try await source.assets().first?.location != nil)
+        _ = try await source.assets()
+        #expect(opened.withLock(\.self) == 2)
+    }
+
     @Test func listsImagesWithTheirCaptureDateAndPlace() async throws {
         try writeJPEG(to: root.appending(path: "area.jpg"), width: 400, height: 300, properties: [
             kCGImagePropertyExifDictionary: [
