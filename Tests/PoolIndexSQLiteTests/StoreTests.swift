@@ -161,6 +161,21 @@ import Testing
         #expect(read == ["late"])
     }
 
+    @Test func aPhotoRemovedMeanwhileDoesNotFailWhatIsSavedForTheOthers() throws {
+        _ = try store.sync([record("kept"), record("gone")], source: "a")
+        let rows = try store.rowIDs()
+        let kept = try #require(rows["kept"]), gone = try #require(rows["gone"])
+        _ = try store.sync([record("kept")], source: "a")
+        let label = PhotoStore.CategoryLabel(category: "dog", inPool: true, confidence: 1, margin: 1, zeroShotCategory: nil)
+        #expect(throws: Never.self) { try store.saveCategories([(gone, label), (kept, label)], version: "v") }
+        #expect(throws: Never.self) { try store.saveFrames([(gone, [(0, [1, 0])]), (kept, [(0, [1, 0])])]) }
+        #expect(throws: Never.self) { try store.saveDescriptions([(gone, "a dog"), (kept, "a dog")], describer: "d") }
+        let saved = try store.read { db in
+            try ["photo_category", "video_frame", "photo_description"].map { try Int64.fetchAll(db, sql: "SELECT photoID FROM \($0)") }
+        }
+        #expect(saved == [[kept], [kept], [kept]])
+    }
+
     /// Sorted, a library's vectors would go through a temporary file as large as they are, on a phone someone is clearing.
     @Test(arguments: [[], ["a"]] as [Set<String>]) func theOldestFirstScanSortsNothing(sources: Set<String>) throws {
         let ran = Mutex([String]())
