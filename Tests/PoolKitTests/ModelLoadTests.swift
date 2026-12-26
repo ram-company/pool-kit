@@ -276,14 +276,14 @@ final class HeldLoadBackend: EmbeddingBackend, Sendable {
         await backend.started(1)
         first.cancel()
         await #expect(throws: PhotoIndexError.self) { try await first.value }
-        let waiting = Mutex(false)
+        let said = Mutex(0)
         let second = Task {
             try await photos.index(options: config.indexOptions, origin: .app) { status in
-                if status == .loadingModel { waiting.withLock { $0 = true } }
+                if status == .loadingModel { said.withLock { $0 += 1 } }
             }
         }
-        // It waits for its encoders, saying so once a second: by then it has decided where they come from.
-        while !waiting.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+        // It says so before it asks for its encoders, then once a second: by the second time it has decided where they come from.
+        while said.withLock({ $0 }) < 2 { try await Task.sleep(for: .milliseconds(10)) }
         backend.release()
         #expect(try await second.value.embedded == 4)
         #expect(backend.loads == 1)
