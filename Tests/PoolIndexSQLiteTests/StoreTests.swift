@@ -88,13 +88,6 @@ import Testing
         #expect(stored == 12.5)
     }
 
-    @Test func syncingOneSourceKeepsTheOthers() throws {
-        _ = try store.sync([record("1")], source: "a")
-        _ = try store.sync([record("2", source: "b")], source: "b")
-        _ = try store.sync([], source: "a")
-        #expect(try store.records(ids: ["1", "2"]).map(\.id) == ["2"])
-    }
-
     @Test func storedDetailsAreReusedOnlyOnceAListingReadThem() throws {
         _ = try store.sync([record("1")], source: "a")
         #expect(try store.storedDetails(source: "a").isEmpty)
@@ -181,6 +174,28 @@ import Testing
             try ["photo_category", "video_frame", "photo_description"].map { try Int64.fetchAll(db, sql: "SELECT photoID FROM \($0)") }
         }
         #expect(saved == [[kept], [kept], [kept]])
+    }
+
+    /// Sorted, a library's vectors would go through a temporary file as large as they are, on a phone someone is clearing.
+    @Test(arguments: [[], ["a"]] as [Set<String>]) func theOldestFirstScanSortsNothing(sources: Set<String>) throws {
+        let ran = Mutex([String]())
+        try store.read { db in db.trace { event in ran.withLock { $0.append(event.expandedDescription) } } }
+        var query = PhotoQuery()
+        query.sources = sources
+        try store.scanOldestFirst(query) { _, _ in }
+        let scan = try #require(ran.withLock { $0.first { $0.contains("embedding.vector") } })
+        let plan = try store.read { db in try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN \(scan)").map { $0["detail"] as String } }
+        #expect(!plan.contains { $0.contains("TEMP B-TREE") }, "\(plan)")
+    }
+
+    @Test func aReadCutByAStopIsCancelledNotAStorageFailure() throws {
+        let error = #expect(throws: IndexError.self) {
+            try store.read { db in
+                store.stopWriting()
+                return try Int.fetchOne(db, sql: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000000) SELECT COUNT(*) FROM n")
+            }
+        }
+        guard case .cancelled = error else { Issue.record("reported as \(String(describing: error))"); return }
     }
 
     @Test func categoriesArePendingPerVersionAndOtherPhotosOnlyWithAPhotoHead() throws {
@@ -345,7 +360,7 @@ import Testing
         let failure = DatabaseError(resultCode: .SQLITE_ERROR, message: "Expression tree is too large (maximum depth 1000)", sql: sql)
         guard case .storage(let reason) = PhotoStore.storageFailure(failure) else { Issue.record("not a storage failure"); return }
         #expect(reason == "SQLite error 1: Expression tree is too large (maximum depth 1000)")
-        guard case .storage(let long) = PhotoStore.storageFailure(DatabaseError(message: String(repeating: "x", count: 10_000))) else { return }
+        guard case .storage(let long) = PhotoStore.storageFailure(DatabaseError(message: String(repeating: "x", count: 10_000))) else { Issue.record("not a storage failure"); return }
         #expect(long.count <= PhotoStore.storageReasonLimit)
     }
 

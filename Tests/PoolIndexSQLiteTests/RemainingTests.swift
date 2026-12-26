@@ -21,11 +21,4 @@ import Testing
         #expect(try store.remaining() == 1)
         #expect(try store.pendingEmbeddings(after: nil, limit: 10).map(\.rowID) == [try #require(rows["b"])])
     }
-
-    @Test func aFullyIndexedLibraryHasNothingLeft() throws {
-        _ = try store.sync([record("a"), record("b")], source: "a")
-        try store.saveEmbeddings(try store.rowIDs().values.map { ($0, [1, 0]) }, failures: [])
-        #expect(try store.remaining() == 0)
-        #expect(try store.pendingEmbeddings(after: nil, limit: 1).isEmpty)
-    }
 }

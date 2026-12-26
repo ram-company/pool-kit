@@ -20,13 +20,13 @@ import Testing
         let database = temporaryURL("lock")
         let held = Mutex<IndexLock?>(try IndexLock(for: database))
         let waits = Mutex<[Int32]>([])
-        let lock = try await IndexLock.acquire(for: database, waiting: true, onWait: { pid in waits.withLock { $0.append(pid) } }) { wait in
+        let lock = try await IndexLock.acquire(for: database, waiting: true, retries: 0, onWait: { pid in waits.withLock { $0.append(pid) } }) { wait in
             #expect(wait == .seconds(5))
             held.withLock { $0 = nil }
         }
         #expect(waits.withLock { $0 } == [getpid()])
         await #expect(throws: IndexError.cancelled) {
-            try await IndexLock.acquire(for: database, waiting: true, onWait: { _ in }) { _ in throw CancellationError() }
+            try await IndexLock.acquire(for: database, waiting: true, retries: 0, onWait: { _ in }) { _ in throw CancellationError() }
         }
         withExtendedLifetime(lock) { }
     }

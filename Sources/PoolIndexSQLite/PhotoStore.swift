@@ -227,6 +227,7 @@ extension String {
         } catch let error as IndexError {
             throw error
         } catch {
+            if stopping.isSet { throw .cancelled }
             throw Self.storageFailure(error)
         }
     }
@@ -432,16 +433,17 @@ extension String {
     /// What the index holds of one source's photos, by id: all of them, or only `ids`.
     private static func held(_ db: Database, source: String, ids: [String]?) throws -> [String: Held] {
         var held = [String: Held]()
-        let columns = "SELECT rowid, localIdentifier, modificationDate, contentSignature, metaSignature FROM photo WHERE source = ?"
+        let columns = "SELECT rowid, localIdentifier, modificationDate, contentSignature, metaSignature FROM photo WHERE"
         func add(_ rows: [Row]) {
             for row in rows { held[row["localIdentifier"]] = (row["rowid"], row["modificationDate"], row["contentSignature"], row["metaSignature"]) }
         }
         guard let ids else {
-            add(try Row.fetchAll(db, sql: columns, arguments: [source]))
+            add(try Row.fetchAll(db, sql: "\(columns) source = ?", arguments: [source]))
             return held
         }
         for chunk in Self.statements(of: ids) {
-            add(try Row.fetchAll(db, sql: "\(columns) AND localIdentifier IN (\(Self.marks(chunk.count)))", arguments: StatementArguments([source] + chunk)))
+            // `+source`: without statistics SQLite takes the index on `source`, and reads every photo for each run of ids.
+            add(try Row.fetchAll(db, sql: "\(columns) +source = ? AND localIdentifier IN (\(Self.marks(chunk.count)))", arguments: StatementArguments([source] + chunk)))
         }
         return held
     }
@@ -953,11 +955,13 @@ extension String {
         }
     }
 
-    /// Streams the dated photos that pass the filters with their vectors, oldest first, on the date index.
+    /// Streams the dated photos that pass the filters with their vectors, oldest first, on the date index unless an
+    /// album, event, place, area, person, category or word filter leads: then the photos it matches are sorted.
+    /// `CROSS JOIN` keeps the photos leading: led by the vectors, SQLite sorts them all in a temporary file as large as they are.
     public func scanOldestFirst(_ query: PhotoQuery, _ visit: (PhotoRecord, UnsafeBufferPointer<Float16>) throws -> Void) throws(IndexError) {
-        let (clauses, filterArguments) = Self.filters(for: query)
+        let (clauses, filterArguments) = Self.filters(for: query, preferDateOrder: true)
         let sql = """
-            SELECT photo.*, embedding.vector FROM photo JOIN embedding ON embedding.photoID = photo.rowid AND embedding.signature = ?
+            SELECT photo.*, embedding.vector FROM photo CROSS JOIN embedding ON embedding.photoID = photo.rowid AND embedding.signature = ?
             WHERE \((["photo.creationDate IS NOT NULL"] + clauses).joined(separator: " AND "))
             ORDER BY photo.creationDate, photo.rowid
             """
