@@ -33,7 +33,10 @@ extension PhotoStore {
             for (rowID, text) in results {
                 // A delete, not INSERT OR REPLACE: a replace skips the delete trigger that keeps the FTS index in step.
                 try db.execute(sql: "DELETE FROM photo_description WHERE photoID = ? AND describer = ?", arguments: [rowID, describer])
-                try db.execute(sql: "INSERT INTO photo_description (photoID, describer, text) VALUES (?, ?, ?)", arguments: [rowID, describer, text])
+                try db.execute(
+                    sql: "INSERT INTO photo_description (photoID, describer, text) SELECT ?, ?, ? \(Self.whilePhotoIsHeld)",
+                    arguments: [rowID, describer, text, rowID],
+                )
             }
         }
     }
@@ -316,8 +319,8 @@ extension PhotoStore {
             for (rowID, label) in labels {
                 try db.execute(sql: """
                     INSERT OR REPLACE INTO photo_category (photoID, version, category, inPool, confidence, margin, zeroShotCategory)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, arguments: [rowID, version, label.category, label.inPool, label.confidence, label.margin, label.zeroShotCategory])
+                    SELECT ?, ?, ?, ?, ?, ?, ? \(Self.whilePhotoIsHeld)
+                    """, arguments: [rowID, version, label.category, label.inPool, label.confidence, label.margin, label.zeroShotCategory, rowID])
             }
         }
     }
@@ -607,18 +610,19 @@ extension PhotoStore {
         }
     }
 
+    /// A photo a listing removed while a lane held it has no row any more: what was made for it is dropped.
+    static let whilePhotoIsHeld = "WHERE EXISTS (SELECT 1 FROM photo WHERE rowid = ?)"
+
     public func saveEmbeddings(_ vectors: [(rowID: Int64, vector: [Float])], failures: [(rowID: Int64, reason: String)]) throws(IndexError) {
         try write { db in
-            // A photo a listing removed while a lane held it has no row any more: what was made for it is dropped.
-            let held = "WHERE EXISTS (SELECT 1 FROM photo WHERE rowid = ?)"
-            let insertEmbedding = try db.cachedStatement(sql: "INSERT OR REPLACE INTO embedding (photoID, signature, vector) SELECT ?, ?, ? \(held)")
+            let insertEmbedding = try db.cachedStatement(sql: "INSERT OR REPLACE INTO embedding (photoID, signature, vector) SELECT ?, ?, ? \(Self.whilePhotoIsHeld)")
             for (rowID, vector) in vectors {
                 try insertEmbedding.execute(arguments: [rowID, signature, VectorCoding.encode(vector), rowID])
             }
             try Self.awaitWatches(vectors.map(\.rowID), db)
             for (rowID, reason) in failures {
                 try db.execute(
-                    sql: "INSERT OR REPLACE INTO embedding_failure (photoID, signature, reason) SELECT ?, ?, ? \(held)",
+                    sql: "INSERT OR REPLACE INTO embedding_failure (photoID, signature, reason) SELECT ?, ?, ? \(Self.whilePhotoIsHeld)",
                     arguments: [rowID, reason == Self.unavailable ? "" : signature, reason, rowID],
                 )
             }
@@ -633,17 +637,19 @@ extension PhotoStore {
         }
     }
 
-    /// Counts only: the photos, those with a vector, and those with a failure and no vector, so a photo
-    /// with both is never counted twice.
+    /// The photos with a failure and no vector, so a photo with both is never counted twice.
+    private static let failedCount = """
+        SELECT COUNT(DISTINCT photoID) FROM embedding_failure
+        WHERE signature IN ('', ?)
+          AND NOT EXISTS (SELECT 1 FROM embedding WHERE embedding.photoID = embedding_failure.photoID AND embedding.signature = ?)
+        """
+
+    /// Counts only: the photos, those with a vector, and those that failed.
     public func remaining() throws(IndexError) -> Int {
         try read { db in
             let total = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo") ?? 0
             let embedded = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM embedding WHERE signature = ?", arguments: [signature]) ?? 0
-            let failed = try Int.fetchOne(db, sql: """
-                SELECT COUNT(DISTINCT photoID) FROM embedding_failure
-                WHERE signature IN ('', ?)
-                  AND NOT EXISTS (SELECT 1 FROM embedding WHERE embedding.photoID = embedding_failure.photoID AND embedding.signature = ?)
-                """, arguments: [signature, signature]) ?? 0
+            let failed = try Int.fetchOne(db, sql: Self.failedCount, arguments: [signature, signature]) ?? 0
             return max(0, total - embedded - failed)
         }
     }
@@ -654,8 +660,7 @@ extension PhotoStore {
             let total = (try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo") ?? 0) + (try Self.unlisted(db))
             let embedded = try Int.fetchOne(
                 db, sql: "SELECT COUNT(*) FROM embedding WHERE signature = ?", arguments: [signature]) ?? 0
-            let failed = try Int.fetchOne(
-                db, sql: "SELECT COUNT(DISTINCT photoID) FROM embedding_failure WHERE signature IN ('', ?)", arguments: [signature]) ?? 0
+            let failed = try Int.fetchOne(db, sql: Self.failedCount, arguments: [signature, signature]) ?? 0
             // The R*Tree holds a row for each photo with a coordinate, and is far smaller to read than the photo table.
             let located = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo_location") ?? 0
             return IndexProgress(total: total, embedded: embedded, failed: failed, located: located)
