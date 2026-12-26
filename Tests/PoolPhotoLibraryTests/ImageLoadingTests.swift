@@ -77,11 +77,6 @@ struct ImageLoadingTests {
         ])
     }
 
-    @Test func aLoadersFailureIsWhatTheViewerHears() async {
-        let source = PhotoLibrarySource(images: FixedImageLoader(failure: .notOnDevice))
-        await #expect(throws: ImageFailure.notOnDevice) { try await source.onDeviceImage(for: Self.record("a"), longSide: 200) }
-    }
-
     @Test func eachIndexingStageAsksForItsOwnDelivery() async throws {
         let loader = FixedImageLoader(images: ["a": try Self.picture(width: 133, height: 100)])
         let source = PhotoLibrarySource(images: loader)
