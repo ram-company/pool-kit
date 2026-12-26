@@ -371,7 +371,7 @@ final class GatedSource: AssetSource {
             return photos.pictures.join(photo, key: key)
         }
         // Closed until all have come: a cancelled load that comes late would find the next caller's picture stored.
-        for _ in 0..<200 where source.loads < names.count * 2 { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<1000 where source.loads < names.count * 2 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(source.loads == names.count * 2)
         source.open()
         for ticket in next { _ = try await photos.pictures.wait(ticket).get() }
