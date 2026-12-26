@@ -335,7 +335,7 @@ import Synchronization
                 sum + max(1, (reach.value.expected ?? 0) - photos.count { $0.record.source == reach.key })
             }
             return IndexProgress(
-                total: photos.count + unlisted, embedded: photos.count { $0.vector != nil }, failed: photos.count { $0.failure != nil },
+                total: photos.count + unlisted, embedded: photos.count { $0.vector != nil }, failed: photos.count { $0.failure != nil && $0.vector == nil },
                 located: photos.count { $0.record.location != nil })
         }
     }

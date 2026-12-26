@@ -637,17 +637,19 @@ extension PhotoStore {
         }
     }
 
-    /// Counts only: the photos, those with a vector, and those with a failure and no vector, so a photo
-    /// with both is never counted twice.
+    /// The photos with a failure and no vector, so a photo with both is never counted twice.
+    private static let failedCount = """
+        SELECT COUNT(DISTINCT photoID) FROM embedding_failure
+        WHERE signature IN ('', ?)
+          AND NOT EXISTS (SELECT 1 FROM embedding WHERE embedding.photoID = embedding_failure.photoID AND embedding.signature = ?)
+        """
+
+    /// Counts only: the photos, those with a vector, and those that failed.
     public func remaining() throws(IndexError) -> Int {
         try read { db in
             let total = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo") ?? 0
             let embedded = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM embedding WHERE signature = ?", arguments: [signature]) ?? 0
-            let failed = try Int.fetchOne(db, sql: """
-                SELECT COUNT(DISTINCT photoID) FROM embedding_failure
-                WHERE signature IN ('', ?)
-                  AND NOT EXISTS (SELECT 1 FROM embedding WHERE embedding.photoID = embedding_failure.photoID AND embedding.signature = ?)
-                """, arguments: [signature, signature]) ?? 0
+            let failed = try Int.fetchOne(db, sql: Self.failedCount, arguments: [signature, signature]) ?? 0
             return max(0, total - embedded - failed)
         }
     }
@@ -658,8 +660,7 @@ extension PhotoStore {
             let total = (try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo") ?? 0) + (try Self.unlisted(db))
             let embedded = try Int.fetchOne(
                 db, sql: "SELECT COUNT(*) FROM embedding WHERE signature = ?", arguments: [signature]) ?? 0
-            let failed = try Int.fetchOne(
-                db, sql: "SELECT COUNT(DISTINCT photoID) FROM embedding_failure WHERE signature IN ('', ?)", arguments: [signature]) ?? 0
+            let failed = try Int.fetchOne(db, sql: Self.failedCount, arguments: [signature, signature]) ?? 0
             // The R*Tree holds a row for each photo with a coordinate, and is far smaller to read than the photo table.
             let located = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM photo_location") ?? 0
             return IndexProgress(total: total, embedded: embedded, failed: failed, located: located)
