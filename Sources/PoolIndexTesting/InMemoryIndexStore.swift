@@ -42,6 +42,8 @@ import Synchronization
 
     private struct State {
         var photos: [Int64: StoredPhoto] = [:]
+        /// The row of each photo id.
+        var rows: [String: Int64] = [:]
         var nextRow: Int64 = 1
         var albums: [String: [PhotoAlbum]] = [:]
         var namedFaces: [String: [NamedFace]] = [:]
@@ -52,6 +54,16 @@ import Synchronization
         var watches: [String: Watch] = [:]
         var awaitingWatches: Set<Int64> = []
         var watchMatches: [(match: WatchMatch, rowID: Int64, read: Bool)] = []
+
+        func photo(_ id: String) -> StoredPhoto? { rows[id].flatMap { photos[$0] } }
+
+        mutating func remove(_ gone: [Int64]) {
+            for row in gone {
+                if let photo = photos.removeValue(forKey: row) { rows[photo.record.id] = nil }
+            }
+            awaitingWatches.subtract(gone)
+            watchMatches.removeAll { gone.contains($0.rowID) }
+        }
     }
 
     private let state = Mutex(State())
@@ -65,7 +77,7 @@ import Synchronization
     /// Every photo with what the jobs wrote, by row.
     public var photos: [StoredPhoto] { state.withLock { $0.photos.values.sorted { $0.rowID < $1.rowID } } }
 
-    public func photo(id: String) -> StoredPhoto? { state.withLock { $0.photos.values.first { $0.record.id == id } } }
+    public func photo(id: String) -> StoredPhoto? { state.withLock { $0.photo(id) } }
 
     /// The albums and person albums a source synced last.
     public func albums(source: String) -> [PhotoAlbum] { state.withLock { $0.albums[source] ?? [] } }
@@ -74,7 +86,10 @@ import Synchronization
     public func fail(with failure: IndexError?) { state.withLock { $0.failure = failure } }
 
     private static func insert(_ record: PhotoRecord, firstStored: Date? = nil, into state: inout State) {
+        // One row per id, as in the SQLite index.
+        guard state.rows[record.id] == nil else { return }
         state.photos[state.nextRow] = StoredPhoto(rowID: state.nextRow, record: record, firstStored: firstStored)
+        state.rows[record.id] = state.nextRow
         state.nextRow += 1
     }
 
@@ -128,9 +143,7 @@ import Synchronization
                 saved.row(index + 1, of: records.count)
             }
             let gone = state.photos.values.filter { $0.record.source == source && !listed.contains($0.record.id) }.map(\.rowID)
-            for row in gone { state.photos[row] = nil }
-            state.awaitingWatches.subtract(gone)
-            state.watchMatches.removeAll { gone.contains($0.rowID) }
+            state.remove(gone)
             state.positions[source] = position
             state.reaches[source] = nil
             return SyncSummary(inserted: inserted, updated: updated, deleted: gone.count, total: records.count)
@@ -141,7 +154,7 @@ import Synchronization
         try access { state in
             var summary = ListedSummary()
             for record in records {
-                let before = state.photos.values.first { $0.record.id == record.id }
+                let before = state.photo(record.id)
                 switch Self.settle(record, source: source, firstStored: nil, in: &state) {
                 case .inserted: summary.inserted += 1
                 case .updated:
@@ -176,9 +189,7 @@ import Synchronization
                 }
             }
             let gone = next.photos.values.filter { $0.record.source == source && changes.removed.contains($0.record.id) }.map(\.rowID)
-            for row in gone { next.photos[row] = nil }
-            next.awaitingWatches.subtract(gone)
-            next.watchMatches.removeAll { gone.contains($0.rowID) }
+            next.remove(gone)
             guard next.photos.values.count(where: { $0.record.source == source }) == changes.total else { return nil }
             next.positions[source] = changes.position
             state = next
@@ -190,7 +201,7 @@ import Synchronization
 
     /// One listed photo against what the index holds: a changed signature drops what was read from the pixels.
     private static func settle(_ record: PhotoRecord, source: String, firstStored: Date?, in state: inout State) -> Settled {
-        guard let photo = state.photos.values.first(where: { $0.record.id == record.id }) else {
+        guard let photo = state.photo(record.id) else {
             insert(record, firstStored: firstStored, into: &state)
             return .inserted
         }
@@ -212,9 +223,7 @@ import Synchronization
     public func keepOnly(_ ids: Set<String>, source: String) throws(IndexError) -> Int {
         try access { state in
             let gone = state.photos.values.filter { $0.record.source == source && !ids.contains($0.record.id) }.map(\.rowID)
-            for row in gone { state.photos[row] = nil }
-            state.awaitingWatches.subtract(gone)
-            state.watchMatches.removeAll { gone.contains($0.rowID) }
+            state.remove(gone)
             guard !gone.isEmpty else { return 0 }
             state.albums[source] = state.albums[source]?.compactMap { album in
                 guard !album.photoIDs.isEmpty else { return album }
@@ -326,7 +335,7 @@ import Synchronization
                 sum + max(1, (reach.value.expected ?? 0) - photos.count { $0.record.source == reach.key })
             }
             return IndexProgress(
-                total: photos.count + unlisted, embedded: photos.count { $0.vector != nil }, failed: photos.count { $0.failure != nil },
+                total: photos.count + unlisted, embedded: photos.count { $0.vector != nil }, failed: photos.count { $0.failure != nil && $0.vector == nil },
                 located: photos.count { $0.record.location != nil })
         }
     }

@@ -166,7 +166,7 @@ final class HeldLoadBackend: EmbeddingBackend, Sendable {
     }
 
     /// A second load of the model beside the first compiles it twice: calls that overlap wait for the one compile, and
-    /// both leave with how it ended.
+    /// both leave with how it ended. A failed compile does not fail them: a Mac's GPU stand-in still serves the pass.
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func overlappingPreparesShareOneCompileAndHowItEnded() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let backend = CompilingBackend(base: SlowBackend(delay: .zero, batches: .init()), failure: .loadFailed("no Neural Engine"))
@@ -250,16 +250,6 @@ final class HeldLoadBackend: EmbeddingBackend, Sendable {
         #expect(error?.code == "model.download_failed" && backend.compiles == 1)
     }
 
-    /// A Mac's GPU stand-in still serves a pass whose Neural Engine compile failed: prepare() says so and goes on.
-    @Test @available(macOS 26, iOS 26, visionOS 26, *) func aCompileThatFailsIsSaidAndPrepareStillEndsWell() async throws {
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let backend = CompilingBackend(base: SlowBackend(delay: .zero, batches: .init()), failure: .loadFailed("no Neural Engine"))
-        let photos = try index(backend)
-        try await photos.prepare()
-        guard case .failed(let error) = photos.modelLoad else { Issue.record("modelLoad \(photos.modelLoad)"); return }
-        #expect(error.code == "model.load_failed")
-    }
-
     /// Without prepare(), the pass pays the compile itself, and says so while it loads.
     @Test @available(macOS 26, iOS 26, visionOS 26, *) func aPassThatCompilesSaysSoWhileItLoads() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -286,14 +276,14 @@ final class HeldLoadBackend: EmbeddingBackend, Sendable {
         await backend.started(1)
         first.cancel()
         await #expect(throws: PhotoIndexError.self) { try await first.value }
-        let waiting = Mutex(false)
+        let said = Mutex(0)
         let second = Task {
             try await photos.index(options: config.indexOptions, origin: .app) { status in
-                if status == .loadingModel { waiting.withLock { $0 = true } }
+                if status == .loadingModel { said.withLock { $0 += 1 } }
             }
         }
-        // It waits for its encoders, saying so once a second: by then it has decided where they come from.
-        while !waiting.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+        // It says so before it asks for its encoders, then once a second: by the second time it has decided where they come from.
+        while said.withLock({ $0 }) < 2 { try await Task.sleep(for: .milliseconds(10)) }
         backend.release()
         #expect(try await second.value.embedded == 4)
         #expect(backend.loads == 1)

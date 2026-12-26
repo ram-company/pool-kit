@@ -93,7 +93,7 @@ private final class CountingEncoder: ImageEncoding, Sendable {
         #expect(one.map { $0?.first } == [1])
         #expect(encoder.counts.withLock { ($0.loads, $0.batches.sorted()) } == (1, [1, 1, 2, 2]))
 
-        try await Task.sleep(for: .milliseconds(400))
+        for _ in 0..<200 where encoder.counts.withLock({ $0.unloads }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(encoder.counts.withLock { $0.unloads } == 1)
 
         encoder.failNextLoad.withLock { $0 = true }
@@ -121,6 +121,29 @@ private final class CountingEncoder: ImageEncoding, Sendable {
         release.continuation.yield()
         #expect(try await lease.embed([image], load: load).count == 1)
         #expect(encoder.counts.withLock { $0.loads } == 1)
+    }
+
+    @Test func aLoadThatFailedAfterItsCallerLeftIsTriedAgain() async throws {
+        let lease = EncoderLease(idleTime: .seconds(60))
+        let release = AsyncStream.makeStream(of: Void.self)
+        let encoder = CountingEncoder()
+        encoder.failNextLoad.withLock { $0 = true }
+        let image = try #require(CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
+        let caller = Task {
+            try await lease.embed([image]) { () async throws(PhotoIndexError) in
+                for await _ in release.stream { break }
+                return try await encoder.load()
+            }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        caller.cancel()
+        await #expect(throws: PhotoIndexError.self) { try await caller.value }
+        release.continuation.yield()
+        while encoder.failNextLoad.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(try await lease.embed([image]) { () async throws(PhotoIndexError) in try await encoder.load() }.count == 1)
     }
 
     /// A pass stopped during its encoders' load leaves the load running for the next pass; when none comes, the
