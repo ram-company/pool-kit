@@ -255,7 +255,7 @@ final class Pictures: Sendable {
     let store: any ThumbnailStore
     private let library: (any AssetSource)?
     private let loads = Mutex(Loads())
-    private let prefetches = Mutex<[ThumbnailKey: Task<Void, Never>]>([:])
+    private let prefetches = Mutex<[ThumbnailKey: (ticket: Ticket, task: Task<Void, Never>)]>([:])
     private let currentPolicy = Mutex(ImageMemoryPolicy.normal)
     /// What the library last said the person shares, and its revision then.
     private let lastRead = Mutex<(revision: Int, readable: Shared)?>(nil)
@@ -511,19 +511,25 @@ final class Pictures: Sendable {
             prefetches.withLock { running in
                 guard running[key] == nil else { return }
                 let ticket = join(photo, key: key, priority: .utility)
-                running[key] = Task(priority: .utility) { @concurrent [self] in
+                running[key] = (ticket, Task(priority: .utility) { @concurrent [self] in
                     _ = await wait(ticket)
                     // A cancelled prefetch was taken out by whoever cancelled it.
                     if !Task.isCancelled { prefetches.withLock { $0[key] = nil } }
-                }
+                })
             }
         }
+    }
+
+    /// Leaves here too: the task leaves only once it runs, and until then the next caller would join its load.
+    private func stop(_ prefetch: (ticket: Ticket, task: Task<Void, Never>)) {
+        prefetch.task.cancel()
+        leave(prefetch.ticket)
     }
 
     func cancelPrefetch(_ photos: [PhotoRecord], fitting size: CGSize) {
         let keys = photos.compactMap { try? key($0, fitting: size) }
         let cancelled = prefetches.withLock { prefetches in keys.compactMap { prefetches.removeValue(forKey: $0) } }
-        cancelled.forEach { $0.cancel() }
+        cancelled.forEach(stop)
         let preheated = photos.filter { $0.source == library?.id }
         if let side = preheated.compactMap({ try? Self.side(of: $0, fitting: size) }).max() { library?.stopPreheating(preheated, longSide: CGFloat(side)) }
     }
@@ -536,7 +542,7 @@ final class Pictures: Sendable {
             defer { prefetches = [:] }
             return Array(prefetches.values)
         }
-        cancelled.forEach { $0.cancel() }
+        cancelled.forEach(stop)
         library?.stopPreheating()
     }
 
